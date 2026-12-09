@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import re
 import time
@@ -26,7 +27,7 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
-from kinebench.episode import Block, Episode
+from kinebench.episode import Block, Episode, InvalidArguments, _assert_valid_utf8
 from kinebench.tasks import COLOURS, TABLE
 from mcp_server import server as mcp
 
@@ -95,15 +96,22 @@ class SeeingAgent:
             return {"stop": "unsupported"}
         episode.call("stand", {})
         episode.call("point_head", {"pan_degrees": 0.0, "tilt_degrees": 34.0})
-        photo = next(b for b in episode.call("look", {"camera": "depth"}) if b.kind == "image")
+        photo = next((b for b in episode.call("look", {"camera": "depth"}) if b.kind == "image"), None)
+        if photo is None:
+            if not episode.done:
+                episode.call("finish", {"answer": "could not see it"})
+            return {"stop": "lost"}
         image = np.asarray(Image.open(io.BytesIO(base64.b64decode(photo.data))).convert("RGB"), dtype=float)
         rows, columns = np.nonzero(_colour_mask(image, wanted.group(1)))
         if rows.size < 30:
-            episode.call("finish", {"answer": "not found"})
+            if not episode.done:
+                episode.call("finish", {"answer": "not found"})
             return {"stop": "not found"}
 
         def locate(u: float, v: float) -> np.ndarray | None:
-            reply = episode.call("locate", {"u": float(u), "v": float(v)})[0].text
+            reply = next(
+                (b.text for b in episode.call("locate", {"u": float(u), "v": float(v)}) if b.kind == "text"), ""
+            )
             found = LOCATED.search(reply)
             return None if found is None else np.array([float(g) for g in found.groups()])
 
@@ -112,12 +120,14 @@ class SeeingAgent:
         left, right = locate(columns.min() + 2, v), locate(columns.max() - 2, v)
         table = locate(u, rows.max() + 8)
         if any(p is None for p in (middle, top, left, right, table)):
-            episode.call("finish", {"answer": "could not locate it"})
+            if not episode.done:
+                episode.call("finish", {"answer": "could not locate it"})
             return {"stop": "lost"}
         width = float(np.clip(abs(left[1] - right[1]), 0.01, 0.07))
         centre = (middle[0] + width / 2, middle[1], (top[2] + table[2]) / 2)
         episode.call("pick", {"x": centre[0], "y": centre[1], "z": centre[2], "width": width})
-        episode.call("finish", {"answer": "done"})
+        if not episode.done:
+            episode.call("finish", {"answer": "done"})
         return {"stop": "finish"}
 
 
@@ -162,10 +172,27 @@ class ClaudeAgent:
     """
 
     def __init__(self, model: str = "claude-opus-5-5", effort: str = "high", client: Any = None) -> None:
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("agent model must be non-empty: use 'claude:<model>[@effort]'")
+        if not isinstance(effort, str) or not effort.strip():
+            raise ValueError("agent effort must be non-empty: use 'claude:<model>[@effort]'")
+        model, effort = model.strip(), effort.strip()
         if client is None:
             import anthropic
 
-            client = anthropic.Anthropic()
+            try:
+                client = anthropic.Anthropic()
+            except anthropic.CredentialsError as exc:
+                raise RuntimeError(
+                    f"ANTHROPIC_API_KEY is not set and Anthropic credentials could not be loaded: {exc}"
+                ) from exc
+            has_key = isinstance(client.api_key, str) and bool(client.api_key.strip())
+            has_token = isinstance(client.auth_token, str) and bool(client.auth_token.strip())
+            has_creds = getattr(client, "credentials", None) is not None
+            if not (has_key or has_token or has_creds):
+                raise RuntimeError(
+                    "ANTHROPIC_API_KEY is not set in the environment (and no active `ant auth login` profile was found)"
+                )
         self.client, self.model, self.effort = client, model, effort
         self.name = f"{model}@{effort}"
         self.settings = {"thinking": "adaptive", "effort": effort, "max_tokens": CLAUDE_MAX_TOKENS}
@@ -202,6 +229,8 @@ class ClaudeAgent:
             if response.stop_reason == "max_tokens":
                 # cut off mid-thought or mid-call: nothing the model chose, and its tool call may be incomplete
                 raise AgentError(f"the response was cut off at max_tokens ({CLAUDE_MAX_TOKENS})", usage)
+            if episode.done:
+                break
             messages.append({"role": "assistant", "content": response.content})
             if response.stop_reason != "tool_use":
                 break
@@ -225,6 +254,47 @@ PROVIDERS = {
 """OpenAI-compatible chat completions endpoints: base URL and the environment variable holding the key."""
 
 
+def _parse_finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON float: {text!r}")
+    return value
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-RFC-8259 JSON constant: {token!r}")
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        out[key] = value
+    return out
+
+
+def _load_strict_json(raw: str) -> Any:
+    parsed = json.loads(
+        raw,
+        parse_float=_parse_finite_float,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
+    _assert_valid_utf8(parsed)
+    return parsed
+
+
+def _assistant_turn(message: Any) -> dict[str, Any]:
+    """Keep only request-valid assistant message fields, dropping response-only fields such as annotations."""
+    dumped = message.model_dump(exclude_none=True)
+    turn: dict[str, Any] = {"role": dumped.get("role", "assistant")}
+    for key in ("content", "tool_calls", "extra_content"):
+        if key in dumped and dumped[key] is not None:
+            turn[key] = dumped[key]
+    return turn
+
+
 class ChatCompletionsAgent:
     """Any model behind an OpenAI-compatible chat completions endpoint: OpenAI, Gemini and others.
 
@@ -234,13 +304,22 @@ class ChatCompletionsAgent:
     def __init__(
         self, model: str, provider: str = "openai", base_url: str | None = None, client: Any = None
     ) -> None:
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"agent model must be non-empty: use '{provider}:<model>'")
         if client is None:
+            if provider not in PROVIDERS:
+                raise ValueError(
+                    f"unknown provider {provider!r}: expected one of {', '.join(sorted(PROVIDERS))}"
+                )
+            default_url, key = PROVIDERS[provider]
+            api_key = os.environ.get(key, "").strip()
+            if not api_key:
+                raise RuntimeError(f"{key} is not set in the environment")
             from openai import OpenAI
 
-            default_url, key = PROVIDERS[provider]
-            client = OpenAI(base_url=base_url or default_url, api_key=os.environ[key])
-        self.client, self.model = client, model
-        self.name = f"{provider}:{model}"
+            client = OpenAI(base_url=base_url or default_url, api_key=api_key)
+        self.client, self.model = client, model.strip()
+        self.name = f"{provider}:{self.model}"
         self.settings = {"thinking": "provider default", "effort": "provider default"}
 
     def run(self, episode: Episode) -> dict[str, Any]:
@@ -272,22 +351,27 @@ class ChatCompletionsAgent:
             usage["stop"] = choice.finish_reason
             if choice.finish_reason == "length":
                 raise AgentError("the response was cut off at the provider's token limit", usage)
+            if episode.done:
+                break
             message = choice.message
-            messages.append(message.model_dump(exclude_none=True))
+            messages.append(_assistant_turn(message))
             if not message.tool_calls:
                 break
             images: list[Block] = []
             for call in message.tool_calls:
-                try:
-                    arguments = json.loads(call.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    arguments = None
-                if arguments is None:
-                    text = "Error: the arguments were not valid JSON."
+                raw = call.function.arguments
+                if raw is None or raw == "":
+                    arguments: Any = {}
+                elif isinstance(raw, str):
+                    try:
+                        arguments = _load_strict_json(raw)
+                    except (ValueError, RecursionError):
+                        arguments = InvalidArguments(raw)
                 else:
-                    blocks = episode.call(call.function.name, arguments)
-                    images += [b for b in blocks if b.kind == "image"]
-                    text = "\n".join(b.text for b in blocks if b.kind == "text") or "(the photo follows)"
+                    arguments = raw
+                blocks = episode.call(call.function.name, arguments)
+                images += [b for b in blocks if b.kind == "image"]
+                text = "\n".join(b.text for b in blocks if b.kind == "text") or "(the photo follows)"
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
             if images:
                 messages.append(
@@ -312,12 +396,20 @@ def make(spec: str) -> Agent:
     """An agent from a name: null, oracle, seer, claude:<model>[@effort], openai:<model>, gemini:<model>."""
     if spec in ("null", "oracle", "seer"):
         return {"null": NullAgent, "oracle": OracleAgent, "seer": SeeingAgent}[spec]()
-    provider, _, rest = spec.partition(":")
+    provider, sep, rest = spec.partition(":")
     if provider == "claude":
-        model, _, effort = rest.partition("@")
-        return ClaudeAgent(model or "claude-opus-5-5", effort or "high")
+        if not sep:
+            raise ValueError(f"missing model in agent spec {spec!r}: use claude:<model>[@effort]")
+        model, at_sep, effort = rest.partition("@")
+        if not model.strip():
+            raise ValueError(f"missing model in agent spec {spec!r}: use claude:<model>[@effort]")
+        if at_sep and not effort.strip():
+            raise ValueError(f"missing effort in agent spec {spec!r}: use claude:<model>[@effort]")
+        return ClaudeAgent(model.strip(), effort.strip() if at_sep else "high")
     if provider in PROVIDERS:
-        return ChatCompletionsAgent(rest, provider)
+        if not sep or not rest.strip():
+            raise ValueError(f"missing model in agent spec {spec!r}: use {provider}:<model>")
+        return ChatCompletionsAgent(rest.strip(), provider)
     raise ValueError(
-        f"unknown agent {spec!r}: use null, oracle, claude:<model>[@effort], openai:<model> or gemini:<model>"
+        f"unknown agent {spec!r}: use null, oracle, seer, claude:<model>[@effort], openai:<model> or gemini:<model>"
     )

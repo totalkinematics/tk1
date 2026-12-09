@@ -267,9 +267,15 @@ class RealHardware:
         return time.monotonic()
 
     def sleep_until(self, until: float) -> None:
+        if not math.isfinite(until):
+            return
         remaining = until - time.monotonic()
-        if remaining > 0.0:
+        if not math.isfinite(remaining) or remaining <= 0.0:
+            return
+        try:
             time.sleep(remaining)
+        except OverflowError:
+            return
 
     def pace(self, until: float) -> None:
         self.sleep_until(until)

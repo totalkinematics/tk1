@@ -14,7 +14,7 @@ import numpy as np
 from mujoco import rollout
 
 from lowlevel.control import ACTION_SCALE, GAIT_PERIOD, MIN_COMMAND, OBSERVATION_SIZE
-from sim.model import TRAINING_TIMESTEP, build_mjcf
+from sim.model import TRAINING_TIMESTEP, body_inertial, build_mjcf, set_hand_payload
 from sim.world import default_bodies
 from skills.robot import carry_pose
 from spec.robot import JOINTS, LEG_JOINTS, POLICY_RATE_HZ
@@ -38,6 +38,8 @@ the feet side by side. Paid only for both feet down, the policy stopped where th
 staggered, and the stiff hold, which leans back about 4 degrees, rolled over its heels from 3.4 cm."""
 SIDES = ("left", "right")
 """The hand that carries the payload: SIDES[variant % 2], half the variants each."""
+MAX_REWARD_WEIGHT = 1.0e6
+"""Absolute cap on CLI --reward weights so weighted float64 rewards cannot overflow float32."""
 
 
 def clock(phase: np.ndarray) -> np.ndarray:
@@ -213,6 +215,8 @@ class WalkEnv:
         self.torque_square = np.zeros((num_envs, len(LEG_JOINTS)))
         self.still_steps = np.zeros(num_envs, dtype=np.int64)
         """Policy steps since a move was last commanded."""
+        self.diverged = np.zeros(num_envs, dtype=bool)
+        """Environments that diverged on the most recent step()."""
         self.noise = True
         self._reset(np.arange(num_envs))
         self.steps[:] = self.rng.integers(0, EPISODE_STEPS, num_envs)
@@ -233,8 +237,9 @@ class WalkEnv:
             dof = m.joint(joint.name).dofadr[0]
             m.dof_armature[dof] *= rng.uniform(*r.armature)
             m.dof_frictionloss[dof] *= rng.uniform(*r.friction_loss)
+        mujoco.mj_setConst(m, mujoco.MjData(m))
         carrying = copy.copy(m)
-        carrying.body_mass[carrying.body(f"{side}_hand").id] += payload
+        set_hand_payload(carrying, None, side, payload, bare=body_inertial(m, f"{side}_hand"))
         return m, carrying
 
     def _reset(self, ids: np.ndarray) -> None:
@@ -311,7 +316,9 @@ class WalkEnv:
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Advance every environment one policy period. Returns policy obs, critic obs, reward, done, timed-out."""
-        action = np.clip(action, -4.0, 4.0)
+        raw_action = np.asarray(action, dtype=np.float64)
+        bad_action = ~np.isfinite(raw_action).all(axis=1)
+        action = np.clip(np.where(np.isfinite(raw_action), raw_action, 0.0), -4.0, 4.0)
         asked = self._default + ACTION_SCALE * action - self.encoder_offset
         target = np.clip(asked, self._lower, self._upper)
         ctrl = np.where(self.carrying[:, None], self._carry_ctrl, self._ctrl_default)
@@ -320,8 +327,22 @@ class WalkEnv:
         for delay in range(1, self.ranges.delay_substeps[1] + 1):
             late = self.delay >= delay
             control[late, delay - 1, :] = self.previous_ctrl[late]
+        bad_control = ~np.isfinite(control).all(axis=(1, 2))
+        if bad_control.any():
+            control = np.where(np.isfinite(control), control, 0.0)
         before = self.state
+        before_time = self.state[:, 0].copy()
         states, sensors = self._pool.rollout(self._models, self._data, self.state, control, nstep=SUBSTEPS)
+        # Detect non-finite action/control, silent MuJoCo auto-reset or early substep warning abort,
+        # and non-finite intermediate/final states or sensors (OPUS-R5-1, NEON-R6-2, CARBON-R6-2).
+        diverged = (
+            bad_action
+            | bad_control
+            | ~np.isfinite(before_time)
+            | (states[:, -1, 0] < before_time + DT - 0.5 * TRAINING_TIMESTEP)
+            | ~np.isfinite(states).all(axis=(1, 2))
+            | ~np.isfinite(sensors).all(axis=(1, 2))
+        )
         # Each physics step's actuator torque, from the state that step starts in. tools.walk_eval judges the torque
         # of every physics step, and a knee spike from a new target lasts one: read once per policy period, as this
         # was, no penalty ever saw it (Fable R4 R4-AC-6).
@@ -377,7 +398,7 @@ class WalkEnv:
         angular_error = (self.command[:, 2] - gyro[:, 2]) ** 2
         over = np.clip(self._lower + 0.05 - q, 0.0, None) + np.clip(q - (self._upper - 0.05), 0.0, None)
         deviation = np.abs(q - self._default)
-        fallen = (gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)
+        fallen = ((gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)) & ~diverged
         self.terms = {
             "track_linear": np.exp(-linear_error / 0.03),
             "track_angular": np.exp(-angular_error / 0.03),
@@ -408,10 +429,25 @@ class WalkEnv:
         """Each reward term before its weight, by its name in Rewards. Kept for diagnosis."""
         assert self.terms.keys() == w.__dataclass_fields__.keys()
         reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
+        with np.errstate(over="ignore", invalid="ignore"):
+            reward_f32 = np.asarray(reward, dtype=np.float32)
+        diverged = (
+            diverged
+            | ~np.isfinite(reward)
+            | ~np.isfinite(reward_f32)
+            | ~np.isfinite(self.torque_square).all(axis=1)
+        )
+        self.diverged = diverged.copy()
+        fallen = fallen & ~diverged
+        if diverged.any():
+            for name, value in self.terms.items():
+                zero = False if np.asarray(value).dtype == bool else 0.0
+                self.terms[name] = np.where(diverged, zero, value)
         self.last_action = action.copy()
         self.last_leg_velocity = dq.copy()
 
-        timed_out = self.steps >= EPISODE_STEPS
+        reward = np.where(diverged, 0.0, reward)
+        timed_out = (self.steps >= EPISODE_STEPS) | diverged
         done = fallen | timed_out
         resample = np.flatnonzero(((self.steps - self.command_offset) % COMMAND_STEPS == 0) & ~done)
         self._sample_commands(resample)

@@ -12,9 +12,10 @@ import pytest
 from lowlevel.control import GAIT_PERIOD, LEG_JOINTS, Behaviour, ControlLoop, Legs, next_period
 from lowlevel.daemon import Daemon
 from lowlevel.hardware import ImuSample
-from lowlevel.safety import LIMITS, Mode, Supervisor
+from lowlevel.robot import JointState
+from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor
 from sim.world import SimRobot
-from spec.robot import CONTROL_RATE_HZ, STAND, WHEELS
+from spec.robot import CONTROL_RATE_HZ, LEGS, STAND, WHEELS
 
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
 
@@ -35,11 +36,12 @@ def test_a_loop_that_takes_4_5_ms_a_tick_keeps_the_policy_at_50_hz_and_sets_the_
     policy = _Counting()
     legs = Legs(policy)
     assert legs.begin_walking() is None
-    supervisor = Supervisor()
-    states = {j.name: SimpleNamespace(position=j.default, velocity=0.0) for j in LEG_JOINTS}
-    robot = SimpleNamespace(supervisor=supervisor, imu=ImuSample(0.0, UPRIGHT, (0.0, 0.0, 0.0)), states=states)
     dt = 1.0 / CONTROL_RATE_HZ
     t = scheduled = 0.0
+    fake_hw = SimpleNamespace(body=LEGS, now=lambda: t)
+    robot = SafeRobot(fake_hw)  # type: ignore[arg-type]
+    supervisor = robot.supervisor
+    robot.states = {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), 0.0) for j in LEG_JOINTS}
     overloaded_at = None
     acted_at: list[float] = []
     while t < 2.0:
@@ -48,6 +50,7 @@ def test_a_loop_that_takes_4_5_ms_a_tick_keeps_the_policy_at_50_hz_and_sets_the_
         supervisor.note_timing(start, missed)
         if supervisor.loop_overloaded and overloaded_at is None:
             overloaded_at = start
+        robot.imu = ImuSample(start, UPRIGHT, (0.0, 0.0, 0.0))
         before = len(policy.phases)
         legs.walk((0.2, 0.0, 0.0), robot, start)
         if len(policy.phases) > before:
@@ -70,6 +73,32 @@ def test_the_overload_flag_needs_more_than_the_limit_and_clears_once_the_loop_ke
     assert supervisor.loop_overloaded and "overloaded" in (supervisor.overloaded() or "")
     supervisor.note_timing(1.6, 0)
     assert not supervisor.loop_overloaded and supervisor.overloaded() is None
+
+
+def test_r18_opus_r17_2_old_misses_evict_from_left_while_new_misses_keep_arriving() -> None:
+    """OPUS-R17-2: left-end eviction in Supervisor.note_timing() ages out old misses even while newer
+    in-window misses keep arriving (preventing false overload trips and unbounded deque growth)."""
+    sup = Supervisor()
+    sup.note_timing(0.0, 3)
+    sup.note_timing(0.9, 3)
+    sup.note_timing(1.5, 1)
+    assert not sup.loop_overloaded and sup.overloaded() is None
+    assert list(sup._misses) == [(0.9, 3), (1.5, 1)]
+
+    # 20 s at 250 Hz with one late period every 0.3 s (<= 4 misses/s, below overload_missed=5 in 1.0 s):
+    # loop_overloaded must stay False on every tick and the deque must stay bounded.
+    steady = Supervisor()
+    next_late = 0.3
+    for tick in range(round(20 * CONTROL_RATE_HZ)):
+        now = tick / CONTROL_RATE_HZ
+        missed = 0
+        if now >= next_late:
+            missed = 1
+            next_late += 0.3
+        steady.note_timing(now, missed)
+        assert not steady.loop_overloaded, f"false overload at t={now:.3f}s, deque={list(steady._misses)}"
+    assert steady.overloaded() is None
+    assert len(steady._misses) <= 4, len(steady._misses)
 
 
 @pytest.mark.slow

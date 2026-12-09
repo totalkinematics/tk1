@@ -7,6 +7,7 @@ keeps the newest feedback per joint. It applies no limits. Only lowlevel.safety.
 
 from __future__ import annotations
 
+import math
 import struct
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -49,6 +50,21 @@ about 7 frames a millisecond, so one joint's frames and replies take about 1.7 m
 overflow the queue and the refused frames are the last joints' ENABLE. Raising the queue instead would delay the
 dead-bus error the driver relies on."""
 UNKNOWN = JointState(0.0, 0.0, 0.0, 0.0, False, (), NEVER)
+
+
+def pace_arm(hardware: Hardware, *, best_effort: bool = False) -> None:
+    """Wait ARM_PACE on `hardware` when its clock yields a finite deadline.
+
+    With `best_effort=True` (emergency damping / stop paths), clock or pacing errors are suppressed so damping
+    and STOP frames always go out to the actuators (NEON-R12-2).
+    """
+    try:
+        target = hardware.now() + ARM_PACE
+        if math.isfinite(target):
+            hardware.pace(target)
+    except Exception:
+        if not best_effort:
+            raise
 
 
 class RobotIO:
@@ -99,7 +115,7 @@ class RobotIO:
         for index in range(max((len(queue) for queue in queues.values()), default=0)):
             yield [queue[index] for queue in queues.values() if index < len(queue)]
             self.read()
-            self.hardware.pace(self.hardware.now() + ARM_PACE)
+            pace_arm(self.hardware)
 
     def _arm(self, joint: Joint, can_timeout: float) -> None:
         bus = self.hardware.buses[joint.can_bus]
@@ -120,11 +136,11 @@ class RobotIO:
             # ENABLE is queued and the frame that takes its torque away was refused: the drive would run on a setpoint
             # left from before until the next period. Let the queue drain and send it again; failing that, a STOP
             # (Neon review 2026-12-02, minor). The caller still sees the bus refuse.
-            self.hardware.pace(self.hardware.now() + ARM_PACE)
+            pace_arm(self.hardware, best_effort=True)
             try:
                 bus.send(relaxed)
             except BusError:
-                self.hardware.pace(self.hardware.now() + ARM_PACE)  # the queue was full a moment ago: let it drain
+                pace_arm(self.hardware, best_effort=True)  # the queue was full a moment ago: let it drain
                 try:
                     bus.send(rs.stop(self.host_id, joint.can_id))
                 except BusError:
@@ -179,7 +195,8 @@ class RobotIO:
         wake = []
         for joint in self.joints:
             state = self.states[joint.name]
-            fresh = now - state.time <= feedback_timeout
+            age = now - state.time
+            fresh = math.isfinite(state.time) and math.isfinite(age) and 0.0 <= age <= feedback_timeout
             if state.enabled and fresh:
                 if joint.name not in self.watchdogs:
                     # Its watchdog read-back was lost: ask again, or every stand refuses for want of it until the
@@ -197,7 +214,7 @@ class RobotIO:
         query_only = {joint.name for joint, cleared in wake if cleared is None}
         names = []
         if wake:  # the tick just before queued a frame for every joint on each bus: let those leave first
-            self.hardware.pace(self.hardware.now() + ARM_PACE)
+            pace_arm(self.hardware)
         for joints in self._paced(joint for joint, _ in wake):  # paced as start is: up to 6 frames a joint
             for joint in joints:
                 if joint.can_bus in self.bus_faults:
@@ -230,7 +247,7 @@ class RobotIO:
         """Best effort: an actuator whose bus refuses the frame drops to reset on its own CAN watchdog. Its callers sent
         damping a moment before, a frame for every joint on each bus: those leave first, or 6 more went into a 10-frame
         queue and the last ones were refused (Neon review 2026-12-02, minor)."""
-        self.hardware.pace(self.hardware.now() + ARM_PACE)
+        pace_arm(self.hardware, best_effort=True)
         for joint in self.joints:
             try:
                 self.hardware.buses[joint.can_bus].send(rs.stop(self.host_id, joint.can_id))

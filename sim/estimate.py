@@ -109,7 +109,7 @@ def estimated_bodies(payload_kg: float = 0.0) -> dict[str, LinkBody]:
         ),
         "foot": _box(
             0.22,
-            (0.025, 0.0, -0.055),
+            ((D.foot_toe - D.foot_heel) / 2, 0.0, -0.055),
             (D.foot_heel + D.foot_toe, D.foot_width, 0.012),
             (
                 Geom(

@@ -33,7 +33,7 @@ API.
 | `look` | A photo from a head or wrist camera, or `rear`, the phone's view behind the robot |
 | `locate` | A pixel of the depth photo to a position in metres |
 | `walk_to`, `turn` | Move, on legs or wheels |
-| `pick`, `place` | Grasp an object at a position, set it down at another |
+| `pick`, `place`, `release` | Grasp an object at a position, set it down at another, or open a gripper to release what it holds |
 | `show_face` | An expression and a caption on the face, the phone on top of the head |
 | `stop` | Go limp |
 | `finish` | End the episode, with an answer if one was asked for |
@@ -51,13 +51,15 @@ has a limit on robot time and on tool calls.
 | `count` | stand | Look, and count the objects of one colour |
 | `nearest-hand` | stand | Spatial reasoning about the robot's own body: pick the object nearest a given hand |
 | `sort-two` | stand | A two-step plan with both hands: each block to the pad of its colour |
-| `walk-to-ball` | legs | Find a target, judge its distance, walk there and stop: scored against where the ball ends up, failed if the robot knocked it more than 5 cm, and the robot must be standing still. Since 2026-12-02 `walk_to` stops 0.4 m short of the ball by itself, so a model that aims at the ball itself succeeds too, where before it knocked the ball away: `walk-to-ball` numbers from before then are not comparable |
+| `walk-to-ball` | legs | Find a target, judge its distance, walk there and stop: scored against where the ball ends up after 1 s of settling, failed if the robot knocked it more than 5 cm, and the robot must be standing still and running. Since 2026-12-02 `walk_to` stops 0.4 m short of the ball by itself, so a model that aims at the ball itself succeeds too, where before it knocked the ball away: `walk-to-ball` numbers from before then are not comparable |
+| `walk-and-pick` | legs | Walk up to a table 0.6 to 1.0 m ahead, pick up the named block without disturbing the distractor, and hold it while standing |
 
 Each episode draws its scene from a seed: object colours, shapes, positions and distractors. Scores come from
-the simulation's ground truth, never from the model's own report. A pick or place task's scene runs on for 1 s of
+the simulation's ground truth, never from the model's own report. A pick, place or walk task's scene runs on for 1 s of
 robot time after `finish`, the robot holding what it is doing, before it is scored. An object is held when it is
 3 cm above where it rested, the robot touches it and nothing else does (the table, a pad, another object), and the
-robot is still running; it is placed when it stands upright on its pad, at rest, and nothing of the robot touches it.
+robot is still running; it is placed when it stands upright on its pad, at rest, nothing of the robot touches it, and
+the robot is still running.
 
 ## Why the scores mean something
 
@@ -75,10 +77,10 @@ looking scores 33%. The summary table prints each task's chance rate in its firs
 that row, not against the null agent's 0%.
 
 A failure of the harness is not a miss by the model. An episode that ends on an API error (a rate limit, a timeout,
-a dropped connection, a bad key) or on a response cut off at the token limit is recorded with `error` set, left out
-of every success rate, and counted in the table's `Errored` column; `run` and `report` then exit with status 1. Run
-such episodes again before comparing models: two models compared on different days must not be compared on their
-APIs' uptime.
+a dropped connection, a bad key), on a response cut off at the token limit, or on a MuJoCo physics divergence is
+recorded with `error` set, left out of every success rate, and counted in the table's `Errored` column; `run` and
+`report` then exit with status 1. Run such episodes again before comparing models: two models compared on different
+days must not be compared on their APIs' uptime.
 
 ## Running it
 
@@ -99,7 +101,11 @@ uv run python -m kinebench report logs/kinebench/*/episodes.jsonl
 | `openai:<model>` | `OPENAI_API_KEY` |
 | `gemini:<model>` | `GEMINI_API_KEY`, through Google's OpenAI-compatible endpoint |
 
-Each run writes `logs/kinebench/<time>-<agent>/episodes.jsonl`. Each line records the instruction, the score and why,
+Each run writes `logs/kinebench/<time>-<agent>[-<n>]/episodes.jsonl` (and keeps its MCP call log in `mcp_calls.jsonl`
+beside it instead of writing to `logs/mcp_calls.jsonl`): `<agent>` has `/` and `:` replaced by `_`, and a `-<n>` suffix
+(`-2`, `-3`, …) is added only when that folder already exists (for instance when two runs start in the same second).
+`report` groups rows by each record's `agent` field rather than the folder name, so the
+`logs/kinebench/*/episodes.jsonl` glob aggregates suffixed runs cleanly. Each line records the instruction, the score and why,
 every tool call with its reply, robot time, thinking time, tokens and safety events, plus `error` (why the harness
 ended it, or null), `stop` (why it ended: `finish`, `end_turn` when the model stopped calling tools, `refusal`,
 `time`, `calls` or `error`) and `settings` (the thinking mode and effort the model was asked for). The run also
@@ -118,7 +124,7 @@ and judging holding and letting go from contacts: before, a target set down on a
 hands empty, and an item lowered onto its pad and never let go scored as placed. Across that scoring change the oracle
 and null agents scored the same on seeds 0 to 19 of the four grip tasks, and `seer` on seeds 0 to 7 of `pick-named`.
 
-Model runs call paid APIs. A full run is 6 tasks × 5 seeds, about 30 episodes of 5 to 40 tool calls each.
+Model runs call paid APIs. A full run is 7 tasks × 5 seeds, about 35 episodes of up to 40 tool calls each (60 on `sort-two`).
 
 Claude runs have no refusal fallback. A fallback model finishing the episode would credit one model with another's
 work, so a refusal ends the episode and is recorded as one.
@@ -130,14 +136,14 @@ work, so a refusal ends the episode and is recorded as one.
 | Every task solvable by the oracle and failed by a null agent | Tested, `tests/test_kinebench.py` |
 | The Claude and OpenAI-compatible adapters drive an episode end to end, photos included | Tested against scripted stand-in clients |
 | The adapters against the live APIs | Not yet run: it needs keys and a go-ahead to spend |
-| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the gripper's squeeze (3 N·m, where the servo is set to 50% of its torque) are not measured, and a real grip slips sooner |
+| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the 25% thermal overload fallback are not measured, though the simulated squeeze now matches the configured 50% limit (1.5 N·m, `GRIPPER_MAX_TORQUE`), and a real grip may still slip sooner |
 
 ## Next
 
 - **A control track for robotics models.** Models such as vision-language-action policies act on joints or
   end-effector targets at 10 to 50 Hz, not through tool calls. They need a second interface: camera frames and
   joint state in, arm and gripper targets out, scored on the same tasks.
-- **Wheels and more legs.** Tasks for the wheeled base, and walking tasks that end in a grasp.
+- **Wheels and more legs.** Tasks for the wheeled base, and multi-step carry-and-place tasks on legs.
 - **Harder perception.** Clutter, similar distractors, objects partly hidden, changing lighting.
 - **A real-robot track.** The same tasks on a physical tk1 with a fixed table layout, scored by a person against
   the same rules. This is where the simulation gap becomes visible.

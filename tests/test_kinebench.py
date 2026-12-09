@@ -210,7 +210,6 @@ def test_an_episode_that_runs_out_of_calls_or_time_says_which() -> None:
     episode = Episode(TASKS["count"], seed=0)
     try:
         episode.think(TASKS["count"].robot_seconds)
-        episode.daemon.step(2)  # think stops a tick and a float's width short of the limit
         assert episode.done and episode.stop({"stop": "tool_use"}, None) == "time"
     finally:
         episode.close()
@@ -254,3 +253,26 @@ def test_walking_into_the_ball_or_not_stopping_is_not_reaching_it() -> None:
     finally:
         episode.close()
     assert not stepping.success and "not stopped" in stepping.detail, stepping.detail
+
+
+def test_same_second_runs_use_distinct_folders_and_aggregate_cleanly(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(runner.time, "strftime", lambda _fmt: "20261208-195215")
+    first = runner.run("null", ["count"], [0], tmp_path)
+    second = runner.run("null", ["count"], [1], tmp_path)
+
+    assert first.parent != second.parent
+    assert first.parent.name == "20261208-195215-null"
+    assert second.parent.name == "20261208-195215-null-2"
+    assert {p.name for p in tmp_path.iterdir()} == {"20261208-195215-null", "20261208-195215-null-2"}
+
+    first_records = runner.load([first])
+    second_records = runner.load([second])
+    assert len(first_records) == 1 and first_records[0]["seed"] == 0
+    assert len(second_records) == 1 and second_records[0]["seed"] == 1
+
+    table = runner.report([first, second])
+    rows = [line for line in table.splitlines() if line.startswith("| null |")]
+    assert len(rows) == 1, table
+    cells = [cell.strip() for cell in rows[0].split("|")[2:-1]]
+    assert cells[list(TASKS).index("count")] == "0/2"
+    assert cells[-4:-1] == ["0%", "0 errored", "finish 2"]

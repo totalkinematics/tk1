@@ -181,15 +181,18 @@ def test_locate_and_look_run_over_the_daemons_socket_as_the_mcp_server_connects(
     try:
         out = io.StringIO()
         assert check.main(["locate", "--u", "320", "--v", "460"], out=out) == 0
+        assert server._robot is None
         x, y, z = (float(v) for v in re.fullmatch(r"x ([-\d.]+), y ([-\d.]+), z ([-\d.]+) m\n", out.getvalue()).groups())
         assert z == pytest.approx(TABLE_TOP - sim.base_position()[2], abs=0.01), "a pixel on the table is at its height"
         assert (x, y, z) == pytest.approx(tuple(robot.locate(320, 460).data.values()), abs=1e-3)
         out = io.StringIO()
         assert check.main(["locate", "--u", "900", "--v", "400"], out=out) == 1
+        assert server._robot is None
         assert "outside the 640 x 480 image" in out.getvalue()
 
         out = io.StringIO()
         code = check.main(["look", "--camera", "depth", "left_wrist", "head", "rear", "--out", str(tmp_path)], out=out)
+        assert server._robot is None
         lines = out.getvalue().splitlines()
         assert code == 1, "one camera failed"
         assert lines[1].startswith("left_wrist: FAILED: the simulated robot has no camera 'left_wrist'")
@@ -198,8 +201,11 @@ def test_locate_and_look_run_over_the_daemons_socket_as_the_mcp_server_connects(
             assert (tmp_path / f"{name}.png").stat().st_size > 1000
         assert not (tmp_path / "left_wrist.png").exists()
         assert check.main(["look", "--camera", "depth"], out=io.StringIO()) == 0, "without --out nothing is saved"
+        assert server._robot is None
         assert check.build_parser().parse_args(["look"]).camera == list(check.CAMERAS), "every camera by default"
     finally:
+        if server._robot is not None and hasattr(server._robot.link, "close"):
+            server._robot.link.close()
         serving.shutdown()
         serving.server_close()
 
@@ -283,9 +289,12 @@ def test_phone_track_says_why_there_is_no_pose() -> None:
         assert re.fullmatch(r"FAIL: no pose at the end; (\d+) of \1 readings had none", lines[-1])
     finally:
         FakeApp.age = 0.01
+        phone.close()
         app.shutdown()
+        app.server_close()
     out = io.StringIO()
-    assert check.phone_track(Robot(_Standing(NECK), phone=Phone("127.0.0.1", 1)), 0.0, 0.5, out) == 1
+    with Phone("127.0.0.1", 1) as missing_phone:
+        assert check.phone_track(Robot(_Standing(NECK), phone=missing_phone), 0.0, 0.5, out) == 1
     assert "no pose: the phone is not answering" in out.getvalue(), "no app is listening"
     out = io.StringIO()
     assert check.phone_track(Robot(_Standing({"neck_pan": 0.0}), phone=SimPhone(_Pose())), 0.0, 0.5, out) == 1

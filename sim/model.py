@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,12 +18,21 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
+from lowlevel.feetech import GRIPPER_MAX_TORQUE
 from spec.kinematics import BASE, parent_joint
 from spec.robot import DIMENSIONS, GRIP, IMU_POS, LEGS, PHONE, SERVO_JOINTS, Body, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
 MODEL_XML = REPO / "assets" / "tk1.xml"
+
+SERVO_STALL_TORQUE = 3.0
+"""STS3215-C018 12 V stall torque, N·m."""
+GRIPPER_TORQUE_LIMIT = SERVO_STALL_TORQUE * GRIPPER_MAX_TORQUE / 1000.0
+"""Simulated gripper squeeze cap, N·m: matches lowlevel.feetech.GRIPPER_MAX_TORQUE (50% of stall, 1.5 N·m)."""
+IMU_POS = (-0.012, -0.100, 0.143832)
+"""BNO085 breakout centre on T07 in the base frame, metres (cad/torso.py: IMU_BOARD_CENTRE = (-12, -100) mm,
+IMU_CARRIER_TOP + IMU_BOARD[2]/2 = 143.032 + 0.8 = 143.832 mm)."""
 
 ACTUATOR_MODELS_JSON = REPO / "assets" / "actuator_models.json"
 ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}
@@ -55,9 +65,26 @@ def record_trained_on(policy: Path) -> Path:
     Without it a fit could only be compared with this module's placeholders, so the repeat of C4 after a retrain on
     a measured model printed the same FAIL (Fable R4 R4-AC-8)."""
     path = policy.with_suffix(".trained_on.json")
+    model_path = policy.with_suffix(".trained_model.json")
     record = {m: dict(zip(("armature", "friction_loss", "damping"), joint_dynamics(m), strict=True)) for m in ARMATURE}
-    path.write_text(json.dumps(record, indent=1) + "\n")
-    policy.with_suffix(".trained_model.json").write_text(json.dumps(trained_model(), indent=1) + "\n")
+    trained_on_text = json.dumps(record, indent=1) + "\n"
+    trained_model_text = json.dumps(trained_model(), indent=1) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid()
+    tmp_on = path.with_name(f".{path.name}.{pid}.tmp")
+    tmp_model = model_path.with_name(f".{model_path.name}.{pid}.tmp")
+    try:
+        for tmp, text in ((tmp_on, trained_on_text), (tmp_model, trained_model_text)):
+            with tmp.open("w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+        os.replace(tmp_on, path)
+        os.replace(tmp_model, model_path)
+    except BaseException:
+        tmp_on.unlink(missing_ok=True)
+        tmp_model.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -164,6 +191,16 @@ class LinkBody:
     geoms: tuple[Geom, ...] = field(default_factory=tuple)
 
 
+def _load_geom(entry: Mapping[str, object]) -> Geom:
+    data = dict(entry)
+    data["size"] = tuple(data["size"])  # type: ignore[arg-type]
+    if "pos" in data:
+        data["pos"] = tuple(data["pos"])  # type: ignore[arg-type]
+    if data.get("fromto") is not None:
+        data["fromto"] = tuple(data["fromto"])  # type: ignore[arg-type]
+    return Geom(**data)  # type: ignore[arg-type]
+
+
 def load_inertials(path: Path = INERTIALS_JSON) -> dict[str, LinkBody]:
     raw = json.loads(path.read_text())
     return {
@@ -171,7 +208,7 @@ def load_inertials(path: Path = INERTIALS_JSON) -> dict[str, LinkBody]:
             mass=entry["mass"],
             com=tuple(entry["com"]),
             inertia=tuple(entry["inertia"]),
-            geoms=tuple(Geom(**g) for g in entry.get("geoms", ())),
+            geoms=tuple(_load_geom(g) for g in entry.get("geoms", ())),
         )
         for name, entry in raw.items()
     }
@@ -228,6 +265,68 @@ def combine(a: LinkBody, b: LinkBody) -> LinkBody:
     return LinkBody(
         float(mass), tuple(float(v) for v in com), tuple(float(v) for v in inertia), (*a.geoms, *b.geoms)
     )
+
+
+def body_inertial(model, body_name: str) -> LinkBody:
+    """Read a compiled MuJoCo body's mass, centre of mass and full inertia tensor in the body frame."""
+    import mujoco
+
+    body_id = model.body(body_name).id
+    rot = np.zeros(9)
+    mujoco.mju_quat2Mat(rot, model.body_iquat[body_id])
+    frame = rot.reshape(3, 3)
+    tensor = frame @ np.diag(model.body_inertia[body_id]) @ frame.T
+    inertia = (
+        float(tensor[0, 0]),
+        float(tensor[1, 1]),
+        float(tensor[2, 2]),
+        float(tensor[0, 1]),
+        float(tensor[0, 2]),
+        float(tensor[1, 2]),
+    )
+    return LinkBody(float(model.body_mass[body_id]), tuple(float(v) for v in model.body_ipos[body_id]), inertia)
+
+
+def set_hand_payload(
+    model,
+    data,
+    side: str,
+    kg: float,
+    bare: LinkBody | None = None,
+) -> None:
+    """Place `kg` at `GRIP` in `{side}_hand`, updating mass, COM, principal inertia and MuJoCo constants."""
+    import mujoco
+
+    if not math.isfinite(kg) or kg < 0.0:
+        raise ValueError(f"payload kg must be finite and non-negative, got {kg}")
+    name = f"{side}_hand"
+    body_id = model.body(name).id
+    if bare is None:
+        from sim.estimate import estimated_bodies
+
+        bodies = load_inertials() if INERTIALS_JSON.exists() else estimated_bodies()
+        bare = bodies[name]
+    combined = (
+        combine(bare, LinkBody(float(kg), GRIP, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+        if kg > 0.0
+        else bare
+    )
+    ixx, iyy, izz, ixy, ixz, iyz = combined.inertia
+    tensor = np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]], dtype=float)
+    vals, vecs = np.linalg.eigh(tensor)
+    if np.linalg.det(vecs) < 0.0:
+        vecs[:, 0] *= -1.0
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, vecs.reshape(9))
+    model.body_mass[body_id] = combined.mass
+    model.body_ipos[body_id] = combined.com
+    model.body_inertia[body_id] = vals
+    model.body_iquat[body_id] = quat
+    # mj_setConst recomputes body_sameframe from the updated body_ipos/body_iquat and overwrites the MjData it is
+    # given with qpos0, so pass a scratch MjData and then mj_forward the live data so pose and velocity stay intact.
+    mujoco.mj_setConst(model, mujoco.MjData(model))
+    if data is not None:
+        mujoco.mj_forward(model, data)
 
 
 def base_body(bodies: dict[str, LinkBody], body: Body) -> LinkBody:
@@ -380,13 +479,14 @@ def build_mjcf(
     for link in joints:
         attach(link)
 
+    sole_x = (DIMENSIONS.foot_toe - DIMENSIONS.foot_heel) / 2
     for side in ("left", "right"):
         if f"{side}_foot" in elements:
             ET.SubElement(
                 elements[f"{side}_foot"],
                 "site",
                 name=f"{side}_sole",
-                pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)),
+                pos=_fmt((sole_x, 0.0, -DIMENSIONS.ankle_height)),
                 size="0.005",
             )
         ET.SubElement(elements[f"{side}_hand"], "site", name=f"{side}_grip", pos=_fmt(GRIP), size="0.005")
@@ -440,9 +540,10 @@ def build_mjcf(
                 "motor",
                 name=joint.name,
                 joint=joint.name,
-                ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)),
+                ctrlrange=_fmt((-joint.actuator.peak_torque, joint.actuator.peak_torque)),
             )
     for servo in SERVO_JOINTS:
+        limit = GRIPPER_TORQUE_LIMIT if servo.name.endswith("_gripper") else SERVO_STALL_TORQUE
         ET.SubElement(
             actuator,
             "position",
@@ -451,7 +552,7 @@ def build_mjcf(
             kp="8",
             kv="0.4",
             ctrlrange=_fmt((servo.lower, servo.upper)),
-            forcerange="-3 3",
+            forcerange=_fmt((-limit, limit)),
         )
 
     sensor = ET.SubElement(root, "sensor")
@@ -498,8 +599,10 @@ __all__ = [
     "Geom",
     "LinkBody",
     "ServoJoint",
+    "body_inertial",
     "build_mjcf",
     "joint_names",
     "load_inertials",
     "servo_joint_names",
+    "set_hand_payload",
 ]

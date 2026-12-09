@@ -10,39 +10,53 @@ import CoreImage
 /// minor).
 final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// Seconds ARKit may spend relocalizing after an interruption before the app starts a new world.
-    static let relocalizeLimit: TimeInterval = 10
+    static let relocalizeLimit: TimeInterval = SensorsState.relocalizeLimit
     private let session = ARSession()
-    private let lock = NSLock()
+    /// Serializes JPEG encoding so concurrent photo() calls hold at most one extra ARFrame from ARKit's pixel buffer pool.
+    private let photoLock = NSLock()
     private let images = CIContext()
-    private var latest: ARFrame?
-    private var interrupted = false
-    /// The name of the ARKit world the frames are in, new with every run: the robot does not mix poses from two
-    /// worlds (skills/phone.py SESSION).
-    private var world = UUID().uuidString
-    /// When the current world's run began, on the frames' clock: a frame captured before it is the old world's, which
-    /// ARKit can still deliver after run() has named the new one (Neon re-check 2026-12-02, tk1-skills-2 R2-2).
-    private var runStarted: TimeInterval = 0
-    private var relocalizingSince: TimeInterval?
+    private var controller: SensorsController<ARFrame>!
+
+    override init() {
+        super.init()
+        self.controller = SensorsController<ARFrame>(
+            startSession: { [weak self] in self?.runSession() }
+        )
+    }
 
     /// True while ARKit has paused the session (app in the background, a call, a system sheet, the camera taken for
     /// heat). The robot is then told no frame is available, never the last one as if it were live (R3-SN-7).
     var isInterrupted: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return interrupted
+        controller.isInterrupted
+    }
+
+    private static func tracking(_ state: ARCamera.TrackingState) -> SensorsState.Tracking {
+        switch state {
+        case .notAvailable:
+            return .notAvailable
+        case .limited(.initializing):
+            return .initializing
+        case .limited(.relocalizing):
+            return .relocalizing
+        case .limited:
+            return .limitedOther
+        case .normal:
+            return .normal
+        }
+    }
+
+    /// Track app foreground/background phase so failed sessions never spin at 1 Hz in the background and a failure
+    /// during backoff or interruption recovers cleanly on return to active foreground.
+    func setForeground(_ active: Bool) {
+        controller.setForeground(active)
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
-        lock.lock()
-        interrupted = true
-        latest = nil
-        lock.unlock()
+        controller.sessionWasInterrupted()
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
-        lock.lock()
-        interrupted = false
-        lock.unlock()
+        controller.sessionInterruptionEnded()
     }
 
     /// Seconds since the frame was captured. ARFrame.timestamp is on the system uptime clock.
@@ -52,11 +66,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     func start() {
         session.delegate = self
-        run()
+        controller.run()
     }
 
-    /// A new ARKit world under a new name.
-    private func run() {
+    /// Configure and start a fresh ARKit world session (invoked by `SensorsController.run()` outside its lock).
+    private func runSession() {
         let configuration = ARWorldTrackingConfiguration()
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             configuration.frameSemantics.insert(.sceneDepth)
@@ -64,15 +78,6 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         if ARWorldTrackingConfiguration.supportsUserFaceTracking {
             configuration.userFaceTrackingEnabled = true
         }
-        lock.lock()
-        world = UUID().uuidString
-        runStarted = ProcessInfo.processInfo.systemUptime
-        latest = nil
-        relocalizingSince = nil
-        // A run that follows a failure during an interruption gets no sessionInterruptionEnded: left set, every photo,
-        // depth and pose was refused until the app was started again (re-check tk1-skills-2 R2-5).
-        interrupted = false
-        lock.unlock()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
 
@@ -84,34 +89,15 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         true
     }
 
-    /// A failed session sends no frames again until it is run again: start a new world after a second, and answer
-    /// "no camera frame yet" until its first frame.
+    /// A failed session is paused by ARKit and sends no frames or interruption-end callbacks until run again: clear
+    /// any prior interruption, back off exponentially (1 s -> 2 s -> 4 s -> 8 s, capped at 10 s) while in foreground,
+    /// or defer until returning to foreground.
     func session(_ session: ARSession, didFailWithError error: Error) {
-        lock.lock()
-        latest = nil
-        lock.unlock()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.run() }
+        controller.didFail()
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        lock.lock()
-        guard frame.timestamp >= runStarted else {  // the old world's, delivered late
-            lock.unlock()
-            return
-        }
-        latest = frame
-        var restart = false
-        if case .limited(.relocalizing) = frame.camera.trackingState {
-            let since = relocalizingSince ?? frame.timestamp
-            restart = frame.timestamp - since > Self.relocalizeLimit
-            relocalizingSince = restart ? nil : since
-        } else {
-            relocalizingSince = nil
-        }
-        lock.unlock()
-        if restart {
-            DispatchQueue.main.async { [weak self] in self?.run() }
-        }
+        controller.didUpdate(frame, timestamp: frame.timestamp, tracking: Self.tracking(frame.camera.trackingState))
     }
 
     private func frame() -> ARFrame? {
@@ -120,35 +106,63 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     /// The newest frame and the world it is in, read together.
     private func current() -> (frame: ARFrame, world: String)? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !interrupted, let latest else { return nil }
-        return (latest, world)
+        controller.current()
     }
 
     /// The newest camera frame as JPEG, with its pinhole intrinsics (fx, fy, cx, cy) in pixels.
     func photo() -> [String: Any]? {
-        guard let frame = frame() else { return nil }
-        let image = CIImage(cvPixelBuffer: frame.capturedImage)
-        guard
-            let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let jpeg = images.jpegRepresentation(of: image, colorSpace: space, options: [:])
-        else { return nil }
-        let k = frame.camera.intrinsics
-        return [
-            "camera": "rear",
-            "width": CVPixelBufferGetWidth(frame.capturedImage),
-            "height": CVPixelBufferGetHeight(frame.capturedImage),
-            "intrinsics": [k[0][0], k[1][1], k[2][0], k[2][1]],
-            "jpeg": jpeg.base64EncodedString(),
-            "age": age(frame),
-        ]
+        let captured: SensorsState.FreshCapture<(jpeg: Data, width: Int, height: Int, intrinsics: [Float])>? = {
+            photoLock.lock()
+            defer { photoLock.unlock() }
+            return autoreleasepool {
+                guard let frame = frame() else { return nil }
+                let frameAge = age(frame)
+                return SensorsState.captureIfFresh(age: frameAge) {
+                    let buffer = frame.capturedImage
+                    let image = CIImage(cvPixelBuffer: buffer)
+                    guard
+                        let space = CGColorSpace(name: CGColorSpace.sRGB),
+                        let jpeg = images.jpegRepresentation(of: image, colorSpace: space, options: [:])
+                    else { return nil }
+                    let k = frame.camera.intrinsics
+                    return (
+                        jpeg,
+                        CVPixelBufferGetWidth(buffer),
+                        CVPixelBufferGetHeight(buffer),
+                        [k[0][0], k[1][1], k[2][0], k[2][1]]
+                    )
+                }
+            }
+        }()
+        switch captured {
+        case nil:
+            return nil
+        case let .stale(frameAge):
+            return ["age": frameAge]
+        case let .ready(encoded, frameAge):
+            return [
+                "camera": "rear",
+                "width": encoded.width,
+                "height": encoded.height,
+                "intrinsics": encoded.intrinsics,
+                "jpeg": encoded.jpeg.base64EncodedString(),
+                "age": frameAge,
+            ]
+        }
     }
 
     /// Metres per pixel behind the robot, as little-endian float32, from the rear LiDAR.
     func depth() -> [String: Any]? {
         guard let frame = frame() else { return nil }
-        guard let map = frame.sceneDepth?.depthMap else { return nil }
+        let frameAge = age(frame)
+        guard SensorsState.isFreshAge(frameAge) else {
+            return ["age": frameAge]
+        }
+        // When tracking is .notAvailable or .limited(.initializing), ARCamera.transform can be identity (y-up = +1),
+        // bypassing the robot's upside-down mount check.
+        guard SensorsState.allowsDepth(Self.tracking(frame.camera.trackingState)) else { return nil }
+        guard let sceneDepth = frame.sceneDepth else { return nil }
+        let map = sceneDepth.depthMap
         CVPixelBufferLockBaseAddress(map, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
         let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
@@ -158,9 +172,52 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
               stride >= width * MemoryLayout<Float32>.size,
               let base = CVPixelBufferGetBaseAddress(map)
         else { return nil }
+
+        let confidence = sceneDepth.confidenceMap
+        var confBase: UnsafeMutableRawPointer?
+        var confStride = 0
+        var lockedConfidence = false
+        if let confidence,
+           CVPixelBufferGetWidth(confidence) == width,
+           CVPixelBufferGetHeight(confidence) == height,
+           CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8
+        {
+            CVPixelBufferLockBaseAddress(confidence, .readOnly)
+            if CVPixelBufferGetBytesPerRow(confidence) >= width,
+               let ptr = CVPixelBufferGetBaseAddress(confidence)
+            {
+                confBase = ptr
+                confStride = CVPixelBufferGetBytesPerRow(confidence)
+                lockedConfidence = true
+            } else {
+                CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
+            }
+        }
+        defer {
+            if lockedConfidence, let confidence {
+                CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
+            }
+        }
+
         var data = Data(capacity: width * height * 4)
+        var nanBits = Float32.nan.bitPattern.littleEndian
+        let lowConfidence = UInt8(ARConfidenceLevel.low.rawValue)
         for row in 0..<height {
-            data.append(base.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self), count: width * 4)
+            let depthRow = base.advanced(by: row * stride)
+            if let confBase {
+                let confRow = confBase.advanced(by: row * confStride).assumingMemoryBound(to: UInt8.self)
+                let floats = depthRow.assumingMemoryBound(to: UInt32.self)
+                for col in 0..<width {
+                    if confRow[col] == lowConfidence {
+                        withUnsafeBytes(of: &nanBits) { data.append(contentsOf: $0) }
+                    } else {
+                        var bits = floats[col]
+                        withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
+                    }
+                }
+            } else {
+                data.append(depthRow.assumingMemoryBound(to: UInt8.self), count: width * 4)
+            }
         }
         let image = (width: CVPixelBufferGetWidth(frame.capturedImage), height: CVPixelBufferGetHeight(frame.capturedImage))
         return [
@@ -169,7 +226,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "intrinsics": Pinhole.scaled(frame.camera.intrinsics, from: image, to: (width, height)),
             "depth": data.base64EncodedString(),
             "transform": Self.columns(frame.camera.transform),  // which way up the frame is: the robot checks the mount
-            "age": age(frame),
+            "age": frameAge,
         ]
     }
 
@@ -177,6 +234,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// ARKit's visual-inertial tracking maps the room as the phone moves, so this is measured motion.
     func pose() -> [String: Any]? {
         guard let (frame, world) = current() else { return nil }
+        let frameAge = age(frame)
         let tracking: String
         switch frame.camera.trackingState {
         case .normal: tracking = "normal"
@@ -187,7 +245,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "transform": Self.columns(frame.camera.transform),
             "tracking": tracking,
             "session": world,
-            "age": age(frame),
+            "age": frameAge,
         ]
     }
 
@@ -198,7 +256,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     /// The people the front camera sees, as face positions in metres in ARKit's world.
     func faces() -> [[Float]] {
-        guard let frame = frame() else { return [] }
+        guard let frame = frame(), SensorsState.isFreshAge(age(frame)) else { return [] }
         return frame.anchors.compactMap { $0 as? ARFaceAnchor }.filter(\.isTracked).map {
             let p = $0.transform.columns.3
             return [p.x, p.y, p.z]

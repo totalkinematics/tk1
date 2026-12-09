@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from lowlevel.client import RobotLink
+from lowlevel.client import DaemonNotAnswering, RobotLink
 from lowlevel.control import (
     ARM_JOINTS,
     GRIP_REACHED,
@@ -401,6 +401,15 @@ NECK = ("neck_pan", "neck_tilt")
 """Servos whose angles place the head cameras. Without current readings of both, a pixel cannot be placed."""
 
 
+def _finite_number(value: Any) -> float | None:
+    """Return `value` as a finite float, or None for missing, boolean, non-numeric, or non-finite values."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        if math.isfinite(number):
+            return number
+    return None
+
+
 def _not_finite(**values: float) -> str | None:
     """Why a skill must refuse its arguments, or None. NaN compares False with every limit, so it would pass them all."""
     for name, value in values.items():
@@ -492,6 +501,8 @@ class Robot:
                 raise Stopped(f"the robot was stopped or stood up again while it ran ({fault})")
             elif base["running"] and status.get("safety") != "running":
                 raise Stopped(f"the robot stopped while it ran ({status.get('fault')})")
+            if "time" in status and _finite_number(status["time"]) is None:
+                raise Stopped(status.get("fault") or "no finite robot clock")
         return status
 
     @contextlib.contextmanager
@@ -514,8 +525,14 @@ class Robot:
         """Best effort after a cancelled tool call: stop walking and hold the arms where they are."""
         try:
             self.link.call("set_velocity")
-            joints = self.status().get("joints", {})
-            arms = {name: joint["angle"] for name, joint in joints.items() if name in ARM_NAMES}
+            joints = self.status().get("joints") or {}
+            arms = {
+                name: angle
+                for name, joint in joints.items()
+                if name in ARM_NAMES
+                and isinstance(joint, dict)
+                and (angle := _finite_number(joint.get("angle"))) is not None
+            }
             if arms:
                 self.link.call("set_arms", angles=arms)
         except Exception:
@@ -524,19 +541,28 @@ class Robot:
     def _wait(self, seconds: float, since: dict[str, Any] | None = None) -> dict[str, Any]:
         """Block for `seconds` of robot time, from `since` if given, and return the status at the end."""
         status = since or self.status()
-        end = status["time"] + seconds
-        while status["time"] < end:
-            self.link.pause(end - status["time"])
+        now = _finite_number(status.get("time"))
+        if now is None:
+            raise Stopped(status.get("fault") or "no finite robot clock")
+        end = now + seconds
+        while now < end:
+            self.link.pause(end - now)
             status = self.status()
+            now = _finite_number(status.get("time"))
+            if now is None:
+                raise Stopped(status.get("fault") or "no finite robot clock")
         return status
 
     def _settled_grip(self, gripper: str, timeout: float = 1.0) -> float | None:
         """The gripper's angle once two readings 0.1 s apart agree, or None if it still moves after `timeout`."""
         status = self.status()
-        start, last = status["time"], status["servos"].get(gripper)
+        start = _finite_number(status.get("time"))
+        if start is None:
+            raise Stopped(status.get("fault") or "no finite robot clock")
+        last = _finite_number((status.get("servos") or {}).get(gripper))
         while status["time"] - start < timeout:
             status = self._wait(0.1)
-            now = status["servos"].get(gripper)  # absent while the servo gives no current reading
+            now = _finite_number((status.get("servos") or {}).get(gripper))  # absent while no valid reading
             if now is not None and last is not None and abs(now - last) <= GRIP_SETTLE:
                 return now
             last = now
@@ -623,9 +649,10 @@ class Robot:
         """
         if self.cameras is None:
             return None
-        servos = status["servos"]
-        if not all(name in servos for name in NECK):
+        raw_servos = status.get("servos") or {}
+        if not all(_finite_number(raw_servos.get(name)) is not None for name in NECK):
             raise CameraUnavailable("no current reading of the neck angles")
+        servos = {name: angle for name, raw in raw_servos.items() if (angle := _finite_number(raw)) is not None}
         asked = self._clock()
         depth, intrinsics = self.cameras.depth()
         if self._clock() - asked > SLOW_FRAME:
@@ -633,9 +660,10 @@ class Robot:
             # mid-step read the floor 3 to 5 cm high and stopped an empty walk for it (Neon re-check 2026-12-02,
             # tk1-skills-1 F5)
             status = self.status()
-            servos = status["servos"]
-            if not all(name in servos for name in NECK):
+            raw_servos = status.get("servos") or {}
+            if not all(_finite_number(raw_servos.get(name)) is not None for name in NECK):
                 raise CameraUnavailable("no current reading of the neck angles")
+            servos = {name: angle for name, raw in raw_servos.items() if (angle := _finite_number(raw)) is not None}
         toe = DIMENSIONS.foot_toe
         down = status.get("gravity")
         far = toe + max(ahead, 0.0) + STOP_MARGIN
@@ -702,7 +730,13 @@ class Robot:
         far = far if level else min(far, toe + OBSTACLE_DISTANCE)
         aside_of_lane = np.abs(points[:, 1] - lane_offset(points[:, 0], goal))
         lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
-        body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
+        joint_angles: dict[str, float] = {}
+        for name, joint in (status.get("joints") or {}).items():
+            angle = _finite_number(joint.get("angle") if isinstance(joint, dict) else None)
+            if angle is None:
+                raise CameraUnavailable(f"no finite reading of joint angle '{name}'")
+            joint_angles[name] = angle
+        body = _own_body(joint_angles | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
         if level:
@@ -743,9 +777,13 @@ class Robot:
         """Point the head at `tilt` and `pan`, straight ahead by default, where walk_to's obstacle check needs it, unless
         it is there."""
         servos = status.get("servos") or {}
+        pan_now = _finite_number(servos.get("neck_pan"))
+        tilt_now = _finite_number(servos.get("neck_tilt"))
         if (
-            abs(servos.get("neck_pan", math.inf) - pan) < HEAD_TOLERANCE
-            and abs(servos.get("neck_tilt", math.inf) - tilt) < HEAD_TOLERANCE
+            pan_now is not None
+            and tilt_now is not None
+            and abs(pan_now - pan) < HEAD_TOLERANCE
+            and abs(tilt_now - tilt) < HEAD_TOLERANCE
         ):
             return
         self._send("set_servos", angles={"neck_pan": pan, "neck_tilt": tilt})
@@ -764,7 +802,7 @@ class Robot:
         held, servos = status.get("held") or {}, status.get("servos") or {}
         gone = []
         for side in sides:
-            target, angle = self._grip_targets.get(side), servos.get(f"{side}_gripper")
+            target, angle = self._grip_targets.get(side), _finite_number(servos.get(f"{side}_gripper"))
             if side not in held:
                 self._grip_targets.pop(side, None)
                 if side in (status.get("dropped") or ()):
@@ -907,7 +945,8 @@ class Robot:
             dt, last_time = status["time"] - last_time, status["time"]
             # The daemon holds a request VELOCITY_HOLD, then zeroes it: a read later than that, after a stall, counts what
             # was sent for the hold, not the zero it reads, which left the legs' 0.15 m in the hold uncounted (CRS-9).
-            holding = np.array((sent or status.get("velocity_command") or [0.0, 0.0])[:2], dtype=float)
+            raw_vel = sent or status.get("velocity_command") or [0.0, 0.0]
+            holding = np.array([_finite_number(v) or 0.0 for v in raw_vel[:2]], dtype=float)
             counted = min(dt, VELOCITY_HOLD)
             step, lapsed = counted * holding + lapsed, np.zeros(2)
             if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
@@ -1085,7 +1124,10 @@ class Robot:
             # way left is taken on by what was commanded meanwhile, or a table read as nearer than the walk's end; for
             # at most POLL, as after a stall the legs walked the old hold, not this command, and more would shorten the look.
             status = self.status()
-            onward = min(max(status["time"] - last_time, 0.0), POLL) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
+            raw_sent = sent or [0.0, 0.0]
+            onward = min(max(status["time"] - last_time, 0.0), POLL) * np.array(
+                [_finite_number(v) or 0.0 for v in raw_sent[:2]], dtype=float
+            )
             remaining = remaining - onward * np.array([GAIT_FORWARD if holonomic and onward[0] > 0.0 else 1.0, 1.0])
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
@@ -1136,9 +1178,10 @@ class Robot:
         window = depth[max(row - 3, 0) : row + 4, max(column - 3, 0) : column + 4]
         if np.all(np.isnan(window)):
             return Outcome(False, "no depth reading at that pixel. Pick a point on the object's surface.")
-        servos = self.status()["servos"]
-        if not all(name in servos for name in NECK):
+        raw_servos = self.status().get("servos") or {}
+        if not all(_finite_number(raw_servos.get(name)) is not None for name in NECK):
             return Outcome(False, "no current reading of the neck angles, so the camera's pose is unknown. Check get_status")
+        servos = {name: angle for name, raw in raw_servos.items() if (angle := _finite_number(raw)) is not None}
         point = pixel_to_base(u, v, float(np.nanmedian(window)), intrinsics, "depth", servos)
         return Outcome(
             True,
@@ -1161,12 +1204,15 @@ class Robot:
         backs up more than BACK_STEP is `required` to have it, and stops (CameraUnavailable) when the phone does not
         answer; a step does without.
         """
+        raw_servos = status.get("servos") or {}
         try:
             if self.phone is None:
                 raise RuntimeError("no phone is on the head")
-            if not all(name in status["servos"] for name in NECK):
+            if not all(_finite_number(raw_servos.get(name)) is not None for name in NECK):
                 raise RuntimeError("no current reading of the neck angles")
             depth, intrinsics = self.phone.depth()
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError) as failure:
             if required:
                 raise CameraUnavailable(
@@ -1174,8 +1220,9 @@ class Robot:
                     f"{BACK_STEP:.1f} m per call"
                 ) from failure
             return None
+        servos = {name: angle for name, raw in raw_servos.items() if (angle := _finite_number(raw)) is not None}
         heel = DIMENSIONS.foot_heel
-        points = rear_points(depth, intrinsics, status["servos"])
+        points = rear_points(depth, intrinsics, servos)
         reach = heel + min(OBSTACLE_DISTANCE, max(behind, 0.0) + STOP_MARGIN)
         return in_the_way(points, status.get("gravity"), heel, reach, ahead=-1.0, goal=(-behind, aside))
 
@@ -1188,11 +1235,26 @@ class Robot:
             return None
         try:
             pose = self.phone.pose()
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError):
             return None
-        if pose is None or not np.all(np.isfinite(pose)) or not all(name in servos for name in NECK):
+        if (
+            pose is None
+            or not np.all(np.isfinite(pose))
+            or not all(
+                name in servos
+                and isinstance(servos[name], (int, float))
+                and not isinstance(servos[name], bool)
+                and math.isfinite(servos[name])
+                for name in NECK
+            )
+        ):
             return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
-        return base_on_floor(pose, servos)
+        try:
+            return base_on_floor(pose, servos)
+        except ValueError:
+            return None
 
     def _fold_held_arms(self, status: dict[str, Any]) -> None:
         """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
@@ -1201,11 +1263,14 @@ class Robot:
         for side in ("left", "right"):
             if side not in held:
                 continue
-            roll = joints.get(f"{side}_wrist_roll", {}).get("angle", TUCK["wrist_roll"])
-            pose = carry_pose(side, roll)  # type: ignore[arg-type]
+            roll_entry = joints.get(f"{side}_wrist_roll")
+            roll = _finite_number(roll_entry.get("angle") if isinstance(roll_entry, dict) else None)
+            pose = carry_pose(side, TUCK["wrist_roll"] if roll is None else roll)  # type: ignore[arg-type]
             there = all(
-                abs(joints.get(name, {}).get("angle", math.inf) - angle) < CARRY_TOLERANCE
+                (current := _finite_number(entry.get("angle") if isinstance(entry, dict) else None)) is not None
+                and abs(current - angle) < CARRY_TOLERANCE
                 for name, angle in pose.items()
+                for entry in (joints.get(name),)
             )
             if not there:
                 self._move_arm(side, pose)  # type: ignore[arg-type]
@@ -1215,9 +1280,16 @@ class Robot:
         return {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items()}
 
     def _arm_angles(self, side: Side) -> dict[str, float]:
-        joints = self.status()["joints"]
+        joints = self.status().get("joints") or {}
         names = [*kinematics.joint_names(side), f"{side}_wrist_roll"]
-        return {name: joints[name]["angle"] for name in names}
+        angles: dict[str, float] = {}
+        for name in names:
+            entry = joints.get(name)
+            angle = _finite_number(entry.get("angle") if isinstance(entry, dict) else None)
+            if angle is None:
+                raise Refused(f"no finite reading of {name}")
+            angles[name] = angle
+        return angles
 
     @_abortable
     def pick(self, x: float, y: float, z: float, width: float = 0.05) -> Outcome:
@@ -1347,7 +1419,10 @@ class Robot:
             return Outcome(False, f"the {side} hand dropped it before place: look for it")
         if status["behaviour"] != "stand":
             return Outcome(False, "place works only while standing still. Call stand first.")
-        plan = place_plan(side, np.array([x, y, z + DROP]), float(holding[side]), self._arm_angles(side))
+        width = _finite_number(holding.get(side))
+        if width is None or width <= 0.0:
+            return Outcome(False, f"no finite held width for the {side} hand")
+        plan = place_plan(side, np.array([x, y, z + DROP]), width, self._arm_angles(side))
         if plan is None:
             return Outcome(False, "that point is out of the arm's reach")
         if kinematics.grip_point(side, self._arm_angles(side))[2] < z + DROP:

@@ -341,3 +341,141 @@ def test_a_uvc_camera_is_released_whatever_part_of_a_look_fails() -> None:
     with pytest.raises(ValueError):
         cameras._fresh("left_wrist")
     assert sized.released and not cameras._captures
+
+
+def test_r17_link_cameras_frame_validation_and_strict_decode() -> None:
+    """CARBON-R16-3 + NEON-R16-3 + OPUS-R16-2: LinkCameras.frame rejects bool dimensions, out-of-range/underflowing
+    fovy_degrees, dtype=None, non-uint8 RGB dtypes, non-float depth dtypes, non-numeric dtypes, and corrupted base64;
+    and LinkCameras no longer keeps a redundant _frame wrapper."""
+    import base64
+
+    assert not hasattr(LinkCameras, "_frame")
+
+    class _ReplyLink:
+        def __init__(self, reply: dict) -> None:
+            self._reply = reply
+
+        def call(self, method: str, **params):
+            return self._reply
+
+    valid_rgb_b64 = base64.b64encode(np.zeros((2, 2, 3), dtype=np.uint8).tobytes()).decode()
+    valid_rgb_1x2_b64 = base64.b64encode(np.zeros((2, 1, 3), dtype=np.uint8).tobytes()).decode()
+    valid_depth_b64 = base64.b64encode(np.ones((2, 2), dtype=np.float32).tobytes()).decode()
+    valid_depth_1x2_b64 = base64.b64encode(np.ones((2, 1), dtype=np.float32).tobytes()).decode()
+    valid_depth_f64_b64 = base64.b64encode(np.ones((2, 2), dtype=np.float64).tobytes()).decode()
+
+    # Positive controls: valid RGB uint8 and depth float32 succeed via color(), depth(), and intrinsics().
+    rgb_cams = LinkCameras(
+        _ReplyLink({"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 60.0})  # type: ignore[arg-type]
+    )
+    img = rgb_cams.color("eye_left")
+    intr = rgb_cams.intrinsics("eye_left")
+    assert img.shape == (2, 2, 3) and img.dtype == np.uint8 and intr.fx > 0.0
+
+    depth_cams = LinkCameras(
+        _ReplyLink({"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 60.0})  # type: ignore[arg-type]
+    )
+    d_arr, d_intr = depth_cams.depth()
+    assert d_arr.shape == (2, 2) and d_arr.dtype == np.float32 and d_intr.fx > 0.0
+
+    # Bool dimensions must fail at the explicit dimension guard (not accidentally downstream in reshape).
+    for reply in (
+        {"data": valid_rgb_1x2_b64, "dtype": "uint8", "width": True, "height": 2, "fovy_degrees": 60.0},
+        {"data": valid_rgb_1x2_b64, "dtype": "uint8", "width": 2, "height": True, "fovy_degrees": 60.0},
+    ):
+        with pytest.raises(CameraUnavailable, match="invalid camera dimensions"):
+            LinkCameras(_ReplyLink(reply)).color("eye_left")  # type: ignore[arg-type]
+    with pytest.raises(CameraUnavailable, match="invalid camera dimensions"):
+        LinkCameras(
+            _ReplyLink({"data": valid_depth_1x2_b64, "dtype": "float32", "width": True, "height": 2, "fovy_degrees": 60.0})  # type: ignore[arg-type]
+        ).depth()
+
+    # Invalid RGB (depth=False) replies must all raise CameraUnavailable.
+    bad_rgb_replies = [
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": True},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.bool_(True)},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "s")},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "ns")},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": float("nan")},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": -60.0},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 180.0},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 540.0},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 1e-320},
+        {"data": valid_rgb_b64, "dtype": None, "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {
+            "data": base64.b64encode(np.zeros((2, 2, 3), dtype=np.float32).tobytes()).decode(),
+            "dtype": "float32",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {
+            "data": base64.b64encode(np.zeros((2, 2, 3), dtype=bool).tobytes()).decode(),
+            "dtype": "bool",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {
+            "data": base64.b64encode(np.zeros((2, 2, 3), dtype=np.complex64).tobytes()).decode(),
+            "dtype": "complex64",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {
+            "data": base64.b64encode(np.zeros((2, 2, 3), dtype="timedelta64[s]").tobytes()).decode(),
+            "dtype": "timedelta64[s]",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {"data": "!!!!" + valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 60.0},
+    ]
+    for reply in bad_rgb_replies:
+        with pytest.raises(CameraUnavailable):
+            LinkCameras(_ReplyLink(reply)).color("eye_left")  # type: ignore[arg-type]
+
+    # Invalid depth (depth=True) replies must all raise CameraUnavailable.
+    # Note: 32-byte float64 payload for dtype=None matches np.dtype(None) -> float64 so only `isinstance(raw_dtype, str)` catches it.
+    bad_depth_replies = [
+        {"data": valid_depth_1x2_b64, "dtype": "float32", "width": True, "height": 2, "fovy_degrees": 60.0},
+        {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "ns")},
+        {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 180.0},
+        {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 540.0},
+        {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 1e-320},
+        {"data": valid_depth_f64_b64, "dtype": None, "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {
+            "data": base64.b64encode(np.zeros((2, 2), dtype=np.uint8).tobytes()).decode(),
+            "dtype": "uint8",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {
+            "data": base64.b64encode(np.zeros((2, 2), dtype=bool).tobytes()).decode(),
+            "dtype": "bool",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {
+            "data": base64.b64encode(np.zeros((2, 2), dtype=np.complex64).tobytes()).decode(),
+            "dtype": "complex64",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {
+            "data": base64.b64encode(np.zeros((2, 2), dtype="timedelta64[s]").tobytes()).decode(),
+            "dtype": "timedelta64[s]",
+            "width": 2,
+            "height": 2,
+            "fovy_degrees": 60.0,
+        },
+        {"data": "!!!!" + valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 60.0},
+    ]
+    for reply in bad_depth_replies:
+        with pytest.raises(CameraUnavailable):
+            LinkCameras(_ReplyLink(reply)).depth()  # type: ignore[arg-type]
+

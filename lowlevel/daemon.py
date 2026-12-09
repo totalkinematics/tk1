@@ -41,8 +41,8 @@ from lowlevel.realtime import (
     make_control_realtime,
     pin_others,
 )
-from lowlevel.robot import ARM_PACE
-from lowlevel.safety import LIMITS, TELEMETRY_FAILED
+from lowlevel.robot import ARM_PACE, pace_arm
+from lowlevel.safety import LIMITS, TELEMETRY_FAILED, quaternion_valid
 from lowlevel.safety import Mode as SafetyMode
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
@@ -72,12 +72,40 @@ def _simulated(hardware: Hardware) -> bool:
     return world is not None and isinstance(hardware, world.SimRobot)
 
 
+def _short_repr(value: Any, limit: int = 48) -> str:
+    shown = repr(value)
+    return shown if len(shown) <= limit else f"{shown[: limit - 3]}..."
+
+
+def _parse_finite(value: Any) -> float | None:
+    """Convert `value` to a finite float, or return None on bool, NaN, infinity, or integer overflow."""
+    if isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _finite_float(value: float | None, ndigits: int | None = None) -> float | None:
+    """Return `value` (optionally rounded to `ndigits`) if finite, else None for strict RFC-8259 JSON."""
+    if value is None:
+        return None
+    number = _parse_finite(value)
+    if number is None:
+        return None
+    return number if ndigits is None else round(number, ndigits)
+
+
 def non_finite(value: Any, path: str = "params") -> str | None:
     """The path of the first NaN or infinite number in an RPC's parameters, or None if every number is finite."""
     if hasattr(value, "tolist"):  # numpy scalars and arrays from in-process callers: np.float32 is not a float
         value = value.tolist()
     if isinstance(value, float):
         return None if math.isfinite(value) else path
+    if isinstance(value, int) and not isinstance(value, bool):
+        return None if _parse_finite(value) is not None else path
     if isinstance(value, str):  # handlers float() their numbers, and float("nan") is NaN
         try:
             number = float(value)
@@ -139,9 +167,9 @@ class TickTiming:
         p999 = float(np.percentile(np.asarray(gaps), 99.9)) if gaps else None
         busy = float(np.percentile(np.asarray(busy_times), 99.0)) if busy_times else None
         return {
-            "tick_busy_p99_ms": None if busy is None else round(busy * 1000.0, 3),
-            "tick_gap_max_ms": round(largest * 1000.0, 3),
-            "tick_gap_p999_ms": None if p999 is None else round(p999 * 1000.0, 3),
+            "tick_busy_p99_ms": _finite_float(None if busy is None else busy * 1000.0, 3),
+            "tick_gap_max_ms": _finite_float(largest * 1000.0, 3),
+            "tick_gap_p999_ms": _finite_float(None if p999 is None else p999 * 1000.0, 3),
             "tick_gaps_over_6ms": over_6ms,
             "tick_gaps_over_20ms": over_20ms,
         }
@@ -250,7 +278,8 @@ class Daemon:
                 self.timing.mark(start)  # the tick's real start: after the pace and any RPC holding the lock
                 physics = getattr(self.hardware, "physics_seconds", 0.0)
                 try:
-                    if self.hardware.now() > self._velocity_until:
+                    now = self.hardware.now()
+                    if not math.isfinite(now) or now > self._velocity_until:
                         self.loop.targets.velocity = (0.0, 0.0, 0.0)
                     self.loop.tick()
                     if self.recorder is not None:
@@ -271,10 +300,10 @@ class Daemon:
             self.loop_error = f"control loop error: {type(error).__name__}: {error}"
         self.loop.idle()
         self.loop.robot.supervisor.trip(self.loop_error)
+        # the period's frames may have just gone out: let them leave first (Neon re-check 2026-12-02, tk1-control-4
+        # R4-3), as Daemon.stop does; never abort emergency damping on a non-finite clock or pace() error (NEON-R12-2)
+        pace_arm(self.hardware, best_effort=True)
         try:
-            # the period's frames may have just gone out: let them leave first (Neon re-check 2026-12-02, tk1-control-4
-            # R4-3), as Daemon.stop does
-            self.hardware.pace(self.hardware.now() + ARM_PACE)
             self.loop.robot.command(None)
         except Exception:
             pass  # the actuators' own CAN watchdogs take over
@@ -296,10 +325,10 @@ class Daemon:
             loop.targets.servos.clear()
             loop.idle()
             loop.robot.supervisor.trip(STOPPING)
+            # Now, not at the next control period. The last period's frames may have left a moment ago: let them
+            # go first, so the damping does not find a full 10-frame queue (Neon review 2026-12-02, minor, NEON-R12-2)
+            pace_arm(self.hardware, best_effort=True)
             try:
-                # Now, not at the next control period. The last period's frames may have left a moment ago: let them
-                # go first, so the damping does not find a full 10-frame queue (Neon review 2026-12-02, minor)
-                self.hardware.pace(self.hardware.now() + ARM_PACE)
                 loop.sent = loop.robot.command(None)
             except Exception:
                 pass  # the control loop latches and names it; the actuators' own watchdogs are behind that
@@ -312,15 +341,17 @@ class Daemon:
         self.running = False
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        with self.lock:
-            self.loop.idle()
-            try:
-                self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the damping sent above (Neon minor)
-                self.loop.robot.command(None)
-            finally:
-                self.loop.robot.shutdown()
-        if self.recorder is not None:
-            self.recorder.close()
+        try:
+            with self.lock:
+                self.loop.idle()
+                try:
+                    pace_arm(self.hardware, best_effort=True)  # after the damping sent above (Neon minor, NEON-R12-2)
+                    self.loop.robot.command(None)
+                finally:
+                    self.loop.robot.shutdown()
+        finally:
+            if self.recorder is not None:
+                self.recorder.close()
 
     def _stand_down(self, seconds: float) -> None:
         """Let the loop send damping for `seconds` on the hardware clock. A control thread that has died ends the
@@ -343,6 +374,7 @@ class Daemon:
         with self.lock:
             self.calls.append((self.hardware.now(), method, params))
             try:
+                self.loop.check_diverged()
                 result = handler(**params)
                 timing = self.timing.snapshot() if method == "status" else None
             finally:
@@ -374,23 +406,6 @@ class Daemon:
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
         armed_until, not_armed = self._walk_arming() if self.walk_arming else (None, None)
-        imu = robot.imu
-        tilt = (
-            math.degrees(math.acos(max(-1.0, min(1.0, -imu.gravity[2]))))
-            if imu is not None and math.isfinite(imu.gravity[2])
-            else None
-        )
-        yaw = None
-        if imu is not None:
-            w, x, y, z = imu.quaternion
-            yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-            yaw = yaw if math.isfinite(yaw) else None
-        gravity = gyro = None  # C6 checks their signs; a non-finite sample reads as missing, never as NaN
-        if imu is not None:
-            if all(math.isfinite(v) for v in imu.gravity):
-                gravity = [round(v, 4) for v in imu.gravity]
-            if all(math.isfinite(v) for v in imu.gyro):
-                gyro = [round(v, 4) for v in imu.gyro]
         # A channel that errors reads as None here and is named in telemetry_error: status is how the operator finds
         # out which cable it is, so it must answer (Fable R3 R3-SW-9)
         errors: list[str] = []
@@ -409,14 +424,35 @@ class Daemon:
         servos = read(self.hardware.servo_angles)
         link = read(self.hardware.imu_report) or {}
         joints = self.hardware.body.joints
-        hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
+        hottest = (
+            max(joints, key=lambda j: robot.states[j.name].temperature)
+            if joints and all(math.isfinite(robot.states[j.name].temperature) for j in joints)
+            else None
+        )
+        raw_now = self.hardware.now()
+        finite_now = raw_now if math.isfinite(raw_now) else None
+        imu = robot.imu
+        tilt = yaw = gravity = gyro = None  # C6 checks their signs; an invalid or stale sample reads as missing, never as NaN
+        if imu is not None and finite_now is not None and robot.imu_is_fresh(finite_now):
+            if quaternion_valid(imu.quaternion):
+                raw_gravity = imu.gravity
+                if all(math.isfinite(v) for v in raw_gravity):
+                    tilt = math.degrees(math.acos(max(-1.0, min(1.0, -raw_gravity[2]))))
+                    gravity = [round(v, 4) for v in raw_gravity]
+                w, x, y, z = imu.quaternion
+                raw_yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+                if math.isfinite(raw_yaw):
+                    yaw = raw_yaw
+            if all(math.isfinite(v) for v in imu.gyro):
+                gyro = [round(v, 4) for v in imu.gyro]
         return {
-            "time": self.hardware.now(),
+            "time": finite_now,
             "body": self.hardware.body.lower,
             "max_speed": list(loop.locomotion.max_speed),
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,
+            "simulation_diverged": bool(getattr(self.hardware, "diverged", False) or finite_now is None),
             "loop_threaded": self._thread is not None,
             "loop_alive": self._thread is not None and self._thread.is_alive(),
             "loop_error": self.loop_error,
@@ -428,8 +464,8 @@ class Daemon:
             "loop_overloaded": robot.supervisor.loop_overloaded,
             # The walk-to-stand handover (Fable R4): how long a walk with no command has waited for the legs to come
             # still, and how long the last one took. Past Limits.still_timeout, stand fails by name
-            "settle_wait": None if (waited := loop.settle_wait()) is None else round(waited, 3),
-            "settle_last": None if loop.settle_last is None else round(loop.settle_last, 3),
+            "settle_wait": _finite_float(loop.settle_wait(), 3),
+            "settle_last": _finite_float(loop.settle_last, 3),
             "still_timeout": robot.supervisor.limits.still_timeout,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
@@ -450,7 +486,9 @@ class Daemon:
             "imu_trim": getattr(self.hardware, "imu_trim", None),  # config/robot.yaml's level trim; None in simulation
             # How the IMU is arriving (Fable R3 R3-SN-13): the bridge sends 200 packets a second, and the supervisor
             # damps a balancing robot once the newest sample is 50 ms old
-            "imu_age_ms": None if imu is None else round((self.hardware.now() - imu.time) * 1000.0, 1),
+            "imu_age_ms": None
+            if imu is None or finite_now is None or not math.isfinite(imu.time)
+            else _finite_float((finite_now - imu.time) * 1000.0, 1),
             "imu_hz": link.get("imu_hz"),
             "imu_gaps": link.get("imu_gaps"),
             "imu_crc_drops": link.get("imu_crc_drops"),
@@ -464,29 +502,36 @@ class Daemon:
             "power_board": board,
             "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
             "servo_errors": read(getattr(self.hardware, "servo_errors", dict)),
-            "battery_volts": None if battery is None else battery.volts,
-            "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
-            "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
+            "battery_volts": _finite_float(None if battery is None else battery.volts),
+            "battery_age": None
+            if battery is None or finite_now is None or not math.isfinite(battery.time)
+            else _finite_float(finite_now - battery.time, 2),
+            "hottest_joint": None
+            if hottest is None
+            else {"name": hottest.name, "celsius": _finite_float(robot.states[hottest.name].temperature)},
             # Each joint's share of its standstill overload allowance (Fable R4 R4-AC-1): the supervisor damps the
             # robot at overload_trip, and walk refuses to start above overload_walk
-            "overload": {j.name: round(robot.supervisor.overload[j.name], 3) for j in joints},
+            "overload": {j.name: _finite_float(robot.supervisor.overload[j.name], 3) for j in joints},
             "overload_walk": robot.supervisor.limits.overload_walk,
             "overload_trip": robot.supervisor.limits.overload_trip,
-            "velocity_command": list(loop.targets.velocity),
+            "velocity_command": [0.0 if (fv := _finite_float(v)) is None else fv for v in loop.targets.velocity],
             "walk_armed_until": armed_until,  # Unix time
             "walk_not_armed": not_armed,  # why no arming counts, for the operator's arm-walk; None if armed or not gated
-            "payload": dict(loop.targets.payload),
-            "held": dict(loop.targets.held),
+            "payload": {side: fv for side, v in loop.targets.payload.items() if (fv := _finite_float(v)) is not None},
+            "held": {side: fv for side, v in loop.targets.held.items() if (fv := _finite_float(v)) is not None},
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
                 j.name: {
-                    "angle": round(robot.states[j.name].position, 4),
-                    "torque": round(robot.states[j.name].torque, 2),
-                    "celsius": round(robot.states[j.name].temperature, 1),
+                    "angle": angle,
+                    "torque": _finite_float(robot.states[j.name].torque, 2),
+                    "celsius": _finite_float(robot.states[j.name].temperature, 1),
                 }
                 for j in joints
+                if (angle := _finite_float(robot.states[j.name].position, 4)) is not None
             },
-            "servos": {name: round(angle, 3) for name, angle in (servos or {}).items()},
+            "servos": {
+                name: fv for name, angle in (servos or {}).items() if (fv := _finite_float(angle, 3)) is not None
+            },
         }
 
     def _broken(self) -> str | None:
@@ -578,7 +623,7 @@ class Daemon:
         # Damp and count first, then the servos: a servo read that raised used to leave the joints on their last
         # command until the next period, and the stop uncounted (Neon review 2026-12-02, M3)
         self.stop_count += 1
-        self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the period's frames, as Daemon.stop (R4-3)
+        pace_arm(self.hardware, best_effort=True)  # after the period's frames, as Daemon.stop (R4-3, NEON-R12-2)
         loop.sent = loop.robot.command(None)
         try:
             loop.freeze_servos()  # now, not at the next control period
@@ -589,6 +634,10 @@ class Daemon:
     def rpc_set_velocity(
         self, forward: float = 0.0, sideways: float = 0.0, turn: float = 0.0
     ) -> dict[str, Any]:
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            self._end_velocity()
+            return {"ok": False, "reason": diverged}
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
         blocked = self.loop.robot.board_block()
@@ -605,15 +654,20 @@ class Daemon:
         overloaded = self.loop.robot.supervisor.overloaded()
         if overloaded is not None:
             return {"ok": False, "reason": overloaded}
-        wanted = (float(forward), float(sideways), float(turn))
+        wanted_list: list[float] = []
+        for axis, raw in (("forward", forward), ("sideways", sideways), ("turn", turn)):
+            number = _parse_finite(raw)
+            if number is None:
+                return {"ok": False, "reason": f"velocity {axis} must be finite, got {_short_repr(raw)}"}
+            wanted_list.append(number)
         caps = self.loop.locomotion.max_speed
-        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
+        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted_list, caps, strict=True))
         self.loop.targets.velocity = limited
         self._velocity_until = self.hardware.now() + VELOCITY_HOLD
         return {"ok": True, "reason": "", "applied": list(limited)}
 
     def rpc_set_arms(self, angles: dict[str, float]) -> dict[str, Any]:
-        known = {j.name: j for j in ARM_JOINTS}
+        known = {j.name: j for j in self.loop._arm_joints}
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not arm joints: {unknown}"}
@@ -623,13 +677,18 @@ class Daemon:
                 self.loop.robot.supervisor.trip(blocked)
                 self.loop.idle()
             return {"ok": False, "reason": blocked}
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            return {"ok": False, "reason": diverged}
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
-        applied = {
-            name: max(known[name].lower, min(known[name].upper, float(value)))
-            for name, value in angles.items()
-        }
+        applied: dict[str, float] = {}
+        for name, raw in angles.items():
+            number = _parse_finite(raw)
+            if number is None:
+                return {"ok": False, "reason": f"arm joint '{name}' angle must be finite, got {_short_repr(raw)}"}
+            applied[name] = max(known[name].lower, min(known[name].upper, number))
         self.loop.targets.arms.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -648,10 +707,12 @@ class Daemon:
             if all(faulted[name].startswith(BUS_DOWN) for name in limp):  # R4-SW-8: the driver reopens the port itself
                 return {"ok": False, "reason": f"{named}. The servos answer again by themselves once the port is back"}
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
-        applied = {
-            name: max(known[name].lower, min(known[name].upper, float(value)))
-            for name, value in angles.items()
-        }
+        applied: dict[str, float] = {}
+        for name, raw in angles.items():
+            number = _parse_finite(raw)
+            if number is None:
+                return {"ok": False, "reason": f"servo '{name}' angle must be finite, got {_short_repr(raw)}"}
+            applied[name] = max(known[name].lower, min(known[name].upper, number))
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -663,13 +724,38 @@ class Daemon:
         """
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            return {"ok": False, "reason": diverged}
         measured = None
         if kg is None:
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
+            if self.loop.robot.imu is not None and self.loop.robot.fresh_imu() is None:
+                return {
+                    "ok": False,
+                    "reason": "cannot weigh payload: invalid, non-finite, or stale IMU reading",
+                    "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                    "measured": None,
+                }
             measured = self.loop.weigh(side)
+            if not math.isfinite(measured):
+                return {
+                    "ok": False,
+                    "reason": "cannot weigh payload: non-finite arm or IMU reading",
+                    "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                    "measured": None,
+                }
             kg = measured
-        applied = max(0.0, min(MAX_PAYLOAD_KG, float(kg)))
+        value = _parse_finite(kg)
+        if value is None:
+            return {
+                "ok": False,
+                "reason": f"payload kg must be finite, got {_short_repr(kg)}",
+                "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                "measured": None,
+            }
+        applied = max(0.0, min(MAX_PAYLOAD_KG, value))
         if applied > 0.0:
             self.loop.targets.payload[side] = applied
         else:
@@ -682,10 +768,22 @@ class Daemon:
         restart of the MCP server (Fable R3 R3-SW-6)."""
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
-        refused = self.loop.set_held(side, None if width is None else float(width))
+        finite_held = {s: fv for s, v in self.loop.targets.held.items() if (fv := _finite_float(v)) is not None}
+        if width is not None:
+            value = _parse_finite(width)
+            if value is None:
+                return {"ok": False, "reason": f"held width must be finite, got {_short_repr(width)}", "held": finite_held}
+            if value > 0.0:
+                diverged = self.loop.check_diverged()
+                if diverged is not None:
+                    return {"ok": False, "reason": diverged, "held": finite_held}
+        else:
+            value = None
+        refused = self.loop.set_held(side, value)
+        finite_held = {s: fv for s, v in self.loop.targets.held.items() if (fv := _finite_float(v)) is not None}
         if refused is not None:
-            return {"ok": False, "reason": refused, "held": dict(self.loop.targets.held)}
-        return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
+            return {"ok": False, "reason": refused, "held": finite_held}
+        return {"ok": True, "reason": "", "held": finite_held}
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""
@@ -696,6 +794,9 @@ class Daemon:
 
     def rpc_camera(self, name: str, depth: bool | None = None) -> dict[str, Any]:
         """Simulation only: a rendered camera frame. On the robot the skills process opens the cameras itself."""
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            raise RuntimeError(diverged)
         render = getattr(self.hardware, "render", None)
         if render is None:
             raise ValueError("this hardware has no rendered cameras")
@@ -709,14 +810,19 @@ class _Handler(socketserver.StreamRequestHandler):
             request_id = None
             try:
                 request = json.loads(line)
-                request_id = request.get("id")
+                raw_id = request.get("id")
+                request_id = raw_id if non_finite(raw_id, "id") is None else None
                 reply = {
                     "id": request_id,
                     "result": daemon.call(request["method"], request.get("params", {})),
                 }
+                payload = json.dumps(reply, allow_nan=False)
             except Exception as error:
-                reply = {"id": request_id, "error": f"{type(error).__name__}: {error}"}
-            self.wfile.write((json.dumps(reply) + "\n").encode())
+                payload = json.dumps(
+                    {"id": request_id, "error": f"{type(error).__name__}: {error}"},
+                    allow_nan=False,
+                )
+            self.wfile.write((payload + "\n").encode())
             self.wfile.flush()
 
 

@@ -7,6 +7,7 @@ the mode switch. It runs the same on `sim.world.SimRobot` and on the real hardwa
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -17,7 +18,7 @@ import numpy as np
 from lowlevel.gravity import MAX_PAYLOAD_KG, ArmGravity
 from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
-from lowlevel.safety import NOT_STILL, SafeRobot, arm_lag_limit
+from lowlevel.safety import NOT_STILL, SafeRobot, Supervisor, arm_lag_limit
 from lowlevel.safety import Mode as SafetyMode
 from spec.robot import (
     ARM_JOINTS,
@@ -148,6 +149,15 @@ def observation(
     return np.concatenate([velocity, imu.gyro, imu.gravity, q, dq, last_action, clock]).astype(np.float32)
 
 
+class WalkRobot(Protocol):
+    """Robot state view required by `Legs.walk`: supervisor, joint states, and freshness-checked IMU."""
+
+    supervisor: Supervisor
+    states: Mapping[str, JointState]
+
+    def fresh_imu(self, now: float | None = None) -> ImuSample | None: ...
+
+
 class Locomotion(Protocol):
     """How a lower module moves the robot. The control loop asks it for its joints' commands each tick."""
 
@@ -234,18 +244,19 @@ class Legs:
         return commands
 
     def walk(
-        self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
+        self, velocity: tuple[float, float, float], robot: WalkRobot, now: float
     ) -> dict[str, JointCommand]:
         assert self.policy is not None
         due = self._next_policy is None or now >= self._next_policy - TIME_EPSILON
-        if due and robot.imu is not None:
+        imu = robot.fresh_imu(now)
+        if due and imu is not None:
             if self._policy_time is not None:
                 self._phase = (self._phase + (now - self._policy_time) / GAIT_PERIOD) % 1.0
             self._policy_time = now
             start = now if self._next_policy is None else self._next_policy
             self._next_policy, _ = next_period(start, now, POLICY_PERIOD)  # late: resume on the grid, no burst
             action = self.policy.act(
-                observation(velocity, robot.imu, robot.states, self._last_action, self._phase)
+                observation(velocity, imu, robot.states, self._last_action, self._phase)
             )
             raw = np.asarray(action, dtype=np.float32)
             if np.all(np.isfinite(raw)):  # np.clip keeps NaN, so it is checked, not clipped
@@ -371,11 +382,12 @@ class ControlLoop:
         self.settle_last: float | None = None
         """Seconds the last walk took from its last velocity command to the stand hold: SETTLE_SECONDS plus however
         long the stillness gate waited. None until a walk has settled. C9 records it against Limits.still_timeout."""
-        self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
+        self._arm_joints = tuple(j for j in self.body.joints if j in ARM_JOINTS)
+        self._arm_goal = {j.name: j.default for j in self._arm_joints}
         self._arm_now = dict(self._arm_goal)
         self._next_time = 0.0
         self._servo_now: dict[str, float] = {}
-        self._gravity = ArmGravity()
+        self._gravity = ArmGravity(joints=self._arm_joints)
         self.sent: dict[str, JointCommand] = {}
         self._servos_frozen = False
         self._frozen: set[str] = set()
@@ -391,9 +403,19 @@ class ControlLoop:
         """Each held hand's gripper angle when held was set. A gripper target below it is a closing one."""
         self._empty_since: dict[str, float] = {}
 
+    def check_diverged(self) -> str | None:
+        """Latch damping and drop to IDLE immediately if simulated hardware reports numerical divergence."""
+        diverged = self.robot.check_diverged()
+        if diverged is not None:
+            self.behaviour = Behaviour.IDLE
+        return diverged
+
     def servo_lock(self) -> str | None:
         """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
         stops them: a gripper still closing during a stop would pinch the hand that pressed it."""
+        diverged = self.check_diverged()
+        if diverged is not None:
+            return diverged
         try:
             pressed = self.hardware.estop_pressed()
         except Exception:  # a stop that cannot be read counts as pressed: the servos hold (R2-7)
@@ -413,8 +435,14 @@ class ControlLoop:
         if self._servos_frozen:
             return
         holding = {f"{side}_gripper" for side in self.targets.held}
-        for name, angle in self.hardware.servo_angles().items():
+        for name, raw_angle in self.hardware.servo_angles().items():
             if name in self._frozen:
+                continue
+            try:
+                angle = float(raw_angle)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(angle):
                 continue
             self._frozen.add(name)
             if name in holding:
@@ -432,19 +460,38 @@ class ControlLoop:
         target itself, so no closing target was ever below it and the hand never read as dropped: it is refused. The
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
-        if width is None or width <= 0.0:
+        if width is not None:
+            if isinstance(width, (bool, np.bool_)):
+                return f"held width must be a finite number, got {width!r}"
+            try:
+                value = float(width)
+            except (TypeError, ValueError, OverflowError):
+                shown = repr(width)
+                if len(shown) > 48:
+                    shown = f"{shown[:45]}..."
+                return f"held width must be finite, got {shown}"
+            if not math.isfinite(value):
+                shown = repr(width)
+                if len(shown) > 48:
+                    shown = f"{shown[:45]}..."
+                return f"held width must be finite, got {shown}"
+        else:
+            value = None
+        if value is None or value <= 0.0:
             self._forget(side)
             self.targets.held.pop(side, None)
             return None
         name = f"{side}_gripper"
-        angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        raw_angle, raw_target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
+        target = raw_target if raw_target is not None and math.isfinite(raw_target) else None
         # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
         # it was recorded as holding, its contact under the target, and the drop watch never saw it (Neon re-check
         # 2026-12-02, tk1-control-4 R4-2)
         if None not in (angle, target) and angle - target < GRIP_REACHED:
             return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
-        self.targets.held[side] = float(width)
+        self.targets.held[side] = value
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
             self._grip_contact[side] = angle
         return None
@@ -456,12 +503,18 @@ class ControlLoop:
 
     def _watch_grips(self, now: float) -> None:
         """Forget an object that slipped out of a held hand: its gripper reached a closing target (TKS-1)."""
-        if not self.targets.held:
+        if not self.targets.held or not math.isfinite(now):
             return
         angles = self.hardware.servo_angles()
         for side in list(self.targets.held):
             name = f"{side}_gripper"
-            target, angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            raw_target, raw_angle, contact = (
+                self.targets.servos.get(name),
+                angles.get(name),
+                self._grip_contact.get(side),
+            )
+            target = raw_target if raw_target is not None and math.isfinite(raw_target) else None
+            angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
                 at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
                 contact = self._grip_contact[side] = math.inf if at_target else angle
@@ -489,6 +542,9 @@ class ControlLoop:
         From walking it always refuses (STEPPING): the loop itself takes the stand hold once the command has been zero
         for SETTLE_SECONDS and both feet are down (see _lower_commands). Switching mid-swing drops the robot.
         """
+        diverged = self.check_diverged()
+        if diverged is not None:
+            return diverged
         supervisor = self.robot.supervisor
         blocked = self.robot.board_block()
         if blocked is not None:
@@ -510,15 +566,18 @@ class ControlLoop:
         if refused is not None:
             return refused
         self.targets.arms.clear()
-        self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
+        self.targets.arms.update({j.name: self.robot.states[j.name].position for j in self._arm_joints})
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
-        self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}
+        self._arm_now = {j.name: self.robot.states[j.name].position for j in self._arm_joints}
         self._lean_hold = True
         self.behaviour = Behaviour.STAND
         return None
 
     def walk(self) -> str | None:
+        diverged = self.check_diverged()
+        if diverged is not None:
+            return diverged
         if self.robot.supervisor.mode != SafetyMode.RUNNING:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
         blocked = self.robot.board_block()
@@ -577,9 +636,11 @@ class ControlLoop:
             return None
         return self.hardware.now() - self._stepping_at
 
-    def _arm_commands(self) -> dict[str, JointCommand]:
+    def _arm_commands(self, now: float | None = None) -> dict[str, JointCommand]:
+        if not self._arm_joints:
+            return {}
         measured = {name: state.position for name, state in self.robot.states.items()}
-        for joint in ARM_JOINTS:
+        for joint in self._arm_joints:
             goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
             goal = min(max(goal, joint.lower), joint.upper)
             step = min(max(goal - self._arm_now[joint.name], -ARM_SPEED * self.dt), ARM_SPEED * self.dt)
@@ -587,11 +648,12 @@ class ControlLoop:
             if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
                 continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
             self._arm_now[joint.name] += step
-        down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
+        imu = self.robot.fresh_imu(now)
+        down = None if imu is None else np.array(imu.gravity)
         payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
         hold = self._gravity.torques(measured, down, payload)
         return {
-            j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd, torque=hold[j.name]) for j in ARM_JOINTS
+            j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd, torque=hold[j.name]) for j in self._arm_joints
         }
 
     def weigh(self, side: str) -> float:
@@ -599,7 +661,8 @@ class ControlLoop:
         states = self.robot.states
         angles = {name: state.position for name, state in states.items()}
         torques = {name: state.torque for name, state in states.items()}
-        down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
+        imu = self.robot.fresh_imu()
+        down = None if imu is None else np.array(imu.gravity)
         return self._gravity.weigh(side, angles, torques, down)  # type: ignore[arg-type]
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
@@ -616,32 +679,43 @@ class ControlLoop:
                 return self.locomotion.walk(velocity, self.robot, now)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         # In the hoist tilt means nothing (the harness ignores it), so the stand does not lean on it (Neon M5)
-        leans = self.robot.imu is not None and self._lean_hold and self.robot.balancing
-        gravity = self.robot.imu.gravity if leans else None
+        imu = self.robot.fresh_imu(now)
+        leans = imu is not None and self._lean_hold and self.robot.balancing
+        gravity = imu.gravity if leans else None
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity)
 
     def wait(self) -> None:
         """Wait on the wall clock for the next period to start, touching no state. The daemon calls this outside its
         lock, so RPC callers get in while the loop sleeps."""
-        self.hardware.pace(self._next_time)
+        if math.isfinite(self._next_time):
+            self.hardware.pace(self._next_time)
 
     def tick(self) -> None:
         """One control period: wait for its start, read, decide, send."""
         scheduled = self._next_time
-        self.hardware.sleep_until(scheduled)
-        self._next_time, missed = next_period(scheduled, self.hardware.now(), self.dt)
-        if missed:
-            self.overruns += 1
-            self.missed_periods += missed
+        if math.isfinite(scheduled):
+            self.hardware.sleep_until(scheduled)
         now = self.hardware.now()
-        self.robot.supervisor.note_timing(now, missed)  # the overload rule reads the counters (SN2-3)
+        if math.isfinite(now):
+            self._next_time, missed = next_period(scheduled, now, self.dt)
+            if missed:
+                self.overruns += 1
+                self.missed_periods += missed
+            self.robot.supervisor.note_timing(now, missed)  # the overload rule reads the counters (SN2-3)
+        else:
+            self.check_diverged()
         self.robot.read()
+        self.check_diverged()
+        # Sample post-read clock so real-hardware IMU/CAN packets stamped during robot.read() never read as future-dated.
+        read_now = self.hardware.now()
+        if not math.isfinite(read_now):
+            self.check_diverged()
         if self.robot.supervisor.mode == SafetyMode.DAMPING:
             self.behaviour = Behaviour.IDLE
         if self.behaviour == Behaviour.IDLE:
             commands = None
         else:
-            commands = self._lower_commands(now) | self._arm_commands()
+            commands = self._lower_commands(read_now) | self._arm_commands(read_now)
         # The period's scheduled start is when this command was due: a tick that starts more than command_timeout late
         # trips 'no command' (R2-8; before, the rule could never fire)
         self.sent = self.robot.command(commands, scheduled)
@@ -649,7 +723,7 @@ class ControlLoop:
             # Again after the command, where most trips happen: else the loop says STAND or WALK on a damping robot
             # until the next period, and walk answers ok (Neon review 2026-12-02, M3)
             self.behaviour = Behaviour.IDLE
-        self._watch_grips(now)
+        self._watch_grips(read_now)
         if self.servo_lock() is not None:
             self.freeze_servos()
             return
@@ -659,22 +733,44 @@ class ControlLoop:
         measured: dict[str, float] | None = None
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:
-                goal = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
+                raw_goal = self.targets.servos[servo.name]
+                if not math.isfinite(raw_goal):
+                    continue
+                goal = min(max(raw_goal, servo.lower), servo.upper)
                 current = self._servo_now.get(servo.name)
-                if current is None:
+                if current is None or not math.isfinite(current):
                     # R3-SW-7: the first goal after a clean start slews from where the servo is. The driver sends goals
                     # at the servo's full speed, so starting at the goal would swing the head or jaw at 2.4x SERVO_SPEED.
                     if measured is None:
                         measured = self.hardware.servo_angles()
-                    current = measured.get(servo.name)
-                    if current is None:
+                    raw_current = measured.get(servo.name)
+                    if raw_current is None or not math.isfinite(raw_current):
                         continue  # not read yet: a guessed start is a full-speed move; it is sent once it answers
-                self._servo_now[servo.name] = current + min(max(goal - current, -step), step)
-                self.hardware.set_servo(servo.name, self._servo_now[servo.name])
+                    current = float(raw_current)
+                next_angle = current + min(max(goal - current, -step), step)
+                if not math.isfinite(next_angle):
+                    continue
+                self._servo_now[servo.name] = next_angle
+                self.hardware.set_servo(servo.name, next_angle)
 
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):
             self.tick()
+
+
+_MAX_MISSED_PERIODS = 1_000_000_000
+"""Upper bound on a single call's reported missed periods when a clock jump exceeds float64 sub-period precision."""
+
+
+def _resync_next(now: float, dt: float) -> float:
+    """Return a finite next period strictly after `now` when representable, else fall back safely to `now`."""
+    candidate = now + dt
+    if math.isfinite(candidate) and candidate > now:
+        return candidate
+    if not math.isfinite(candidate) and now < sys.float_info.max:
+        return sys.float_info.max
+    nxt = math.nextafter(now, math.inf)
+    return nxt if math.isfinite(nxt) else now
 
 
 def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
@@ -683,10 +779,47 @@ def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
     A tick that starts more than one period late skips to the next period boundary. Running the missed periods back
     to back would burst CAN frames and run the policy several times in a row, which training never saw.
     """
+    if not math.isfinite(dt) or dt <= 0.0:
+        return (now if math.isfinite(now) else scheduled), 0
+    if not math.isfinite(now):
+        return now, 0
+    if not math.isfinite(scheduled):
+        return _resync_next(now, dt), 0
     late = now - scheduled
-    missed = int(late // dt) if late >= dt else 0
+    if not math.isfinite(late):
+        missed = _MAX_MISSED_PERIODS if now > scheduled else 0
+        return _resync_next(now, dt), missed
+    if late < -dt:
+        return _resync_next(now, dt), 0
+    if max(abs(scheduled), abs(now), abs(late)) * sys.float_info.epsilon >= dt:
+        if late >= dt:
+            quotient = late // dt
+            missed = (
+                _MAX_MISSED_PERIODS
+                if not math.isfinite(quotient) or quotient >= _MAX_MISSED_PERIODS
+                else int(quotient)
+            )
+        else:
+            missed = 0
+        return _resync_next(now, dt), missed
+    if late >= dt:
+        quotient = late // dt
+        if not math.isfinite(quotient) or quotient >= _MAX_MISSED_PERIODS:
+            return _resync_next(now, dt), _MAX_MISSED_PERIODS
+        missed = int(quotient)
+    else:
+        missed = 0
     next_time = scheduled + (missed + 1) * dt
-    while next_time <= now:  # a boundary hit exactly, or lost to float rounding: never schedule the present
-        next_time += dt
+    if not math.isfinite(next_time):
+        return _resync_next(now, dt), min(missed, _MAX_MISSED_PERIODS)
+    for _ in range(2):  # at most 2 rounding-adjustment steps; if still <= now, resync in O(1)
+        if next_time > now:
+            return next_time, missed
+        candidate = next_time + dt
+        if not math.isfinite(candidate) or candidate <= next_time:
+            break
+        next_time = candidate
         missed += 1
+    if next_time <= now:
+        return _resync_next(now, dt), min(missed, _MAX_MISSED_PERIODS)
     return next_time, missed

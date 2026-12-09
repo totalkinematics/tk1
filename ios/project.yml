@@ -13,6 +13,7 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "5"
+        SWIFT_STRICT_CONCURRENCY: complete
         TARGETED_DEVICE_FAMILY: "1"
         # One way only, the way the phone is mounted (spec.robot.PHONE: USB-C end on the robot's left, so on the right of
         # someone facing the screen, Apple's LandscapeRight). Allowing both drew the face upright on a phone upside down

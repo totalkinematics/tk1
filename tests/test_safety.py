@@ -2006,3 +2006,26 @@ def test_battery_cut_requires_voltage_untrusted_and_saferobot_fails_closed_on_bo
     safe.command(None)
     assert safe.supervisor.battery_cut is None
 
+
+def test_r17_carbon_r16_4_note_timing_evicts_future_and_backward_clock_timestamps() -> None:
+    """CARBON-R16-4: Supervisor.note_timing() uses sensor_age_valid so future-dated entries and
+    backward clock steps (including 1e308 -> -1e308) are evicted instead of latching loop_overloaded."""
+    sup = Supervisor()
+    sup.note_timing(10.0, LIMITS.overload_missed + 1)
+    assert sup.loop_overloaded
+    sup.note_timing(5.0, 0)
+    assert not sup.loop_overloaded and len(sup._misses) == 0
+
+    sup.note_timing(1e308, LIMITS.overload_missed + 1)
+    assert sup.loop_overloaded
+    sup.note_timing(-1e308, 0)
+    assert not sup.loop_overloaded and len(sup._misses) == 0
+
+    # Partial backward jump inside the window evicts future entries at the tail while retaining valid older ones.
+    sup.note_timing(1.0, 2)
+    sup.note_timing(1.8, LIMITS.overload_missed + 1)
+    assert sup.loop_overloaded
+    sup.note_timing(1.5, 0)
+    assert not sup.loop_overloaded
+    assert list(sup._misses) == [(1.0, 2)]
+

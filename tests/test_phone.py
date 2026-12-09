@@ -72,9 +72,15 @@ class FakeApp(socketserver.StreamRequestHandler):
 @pytest.fixture
 def app():
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeApp)
+    server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield Phone("127.0.0.1", server.server_address[1])
-    server.shutdown()
+    phone = Phone("127.0.0.1", server.server_address[1])
+    try:
+        yield phone
+    finally:
+        phone.close()
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_robot_speaks_the_phone_app_protocol(app: Phone) -> None:
@@ -153,15 +159,18 @@ def test_a_missing_phone_fails_fast_and_then_stays_quiet() -> None:
     silent.bind(("127.0.0.1", 0))
     silent.listen()
     phone = Phone("127.0.0.1", silent.getsockname()[1], timeout=0.3)
-    started = time.monotonic()
-    with pytest.raises(ConnectionError):
-        phone.status()
-    first = time.monotonic() - started
-    started = time.monotonic()
-    with pytest.raises(ConnectionError):
-        phone.pose()
-    second = time.monotonic() - started
-    silent.close()
+    try:
+        started = time.monotonic()
+        with pytest.raises(ConnectionError):
+            phone.status()
+        first = time.monotonic() - started
+        started = time.monotonic()
+        with pytest.raises(ConnectionError):
+            phone.pose()
+        second = time.monotonic() - started
+    finally:
+        phone.close()
+        silent.close()
     assert first < 1.0, "a phone that never answers costs one short timeout"
     assert second < 0.01, "then calls fail at once instead of waiting again"
 
@@ -175,12 +184,17 @@ def test_the_robot_walks_by_dead_reckoning_when_its_phone_is_missing() -> None:
     sim = SimRobot(body=WHEELS)
     daemon = Daemon(sim, policy=None)
     daemon.start(threaded=False)
-    robot = Robot(SteppingLink(daemon), phone=Phone("127.0.0.1", 9, timeout=0.3))
-    assert robot.stand().ok
-    started = time.monotonic()
-    outcome = robot.walk_to(-0.2)  # a step: further back needs the phone's LiDAR (review 2026-12-01, TKS-4)
-    far = robot.walk_to(-0.5)
-    daemon.stop()
+    phone = Phone("127.0.0.1", 9, timeout=0.3)
+    try:
+        robot = Robot(SteppingLink(daemon), phone=phone)
+        assert robot.stand().ok
+        started = time.monotonic()
+        outcome = robot.walk_to(-0.2)  # a step: further back needs the phone's LiDAR (review 2026-12-01, TKS-4)
+        far = robot.walk_to(-0.5)
+    finally:
+        phone.close()
+        daemon.stop()
+        sim.close()
     assert outcome.ok and "dead reckoning" in outcome.detail, outcome.detail
     assert not far.ok and "backs up at most 0.2 m" in far.detail, far.detail
     assert time.monotonic() - started < 60.0
@@ -203,8 +217,8 @@ def test_a_name_that_takes_long_to_resolve_does_not_stall_a_call(monkeypatch) ->
 
     monkeypatch.setattr(module.socket, "getaddrinfo", slow)
     started = time.monotonic()
-    with pytest.raises(ConnectionError, match="TK1_PHONE"):
-        Phone().pose()
+    with Phone() as phone, pytest.raises(ConnectionError, match="TK1_PHONE"):
+        phone.pose()
     assert time.monotonic() - started < module.LOOKUP_WAIT + 0.2
 
 
@@ -220,21 +234,21 @@ def test_the_name_is_looked_up_from_the_start_and_a_slow_answer_is_waited_for(ap
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", app.address[1]))]
 
     monkeypatch.setattr(module.socket, "getaddrinfo", slow)
-    phone = Phone("tk1-face.local", app.address[1])
-    with pytest.raises(ConnectionError, match="does not resolve yet"):
-        phone.pose()
-    time.sleep(0.4)
-    assert phone.pose() is not None, "the answer came: the phone is there"
+    with Phone("tk1-face.local", app.address[1]) as phone:
+        with pytest.raises(ConnectionError, match="does not resolve yet"):
+            phone.pose()
+        time.sleep(0.4)
+        assert phone.pose() is not None, "the answer came: the phone is there"
 
     def missing(host, *args, **kwargs):
         raise socket.gaierror("no such name")
 
     monkeypatch.setattr(module.socket, "getaddrinfo", missing)
-    gone = Phone("tk1-face.local", app.address[1])
-    with pytest.raises(ConnectionError, match="does not resolve:"):
-        gone.pose()
-    with pytest.raises(ConnectionError, match="not answering"):
-        gone.pose()  # a name that found nothing is a missing phone: the QUIET wait holds
+    with Phone("tk1-face.local", app.address[1]) as gone:
+        with pytest.raises(ConnectionError, match="does not resolve:"):
+            gone.pose()
+        with pytest.raises(ConnectionError, match="not answering"):
+            gone.pose()  # a name that found nothing is a missing phone: the QUIET wait holds
 
 
 def test_two_tools_on_the_phone_at_once_both_get_their_own_answers(app: Phone) -> None:
@@ -320,3 +334,536 @@ def test_walk_to_says_how_much_of_the_walk_was_dead_reckoned() -> None:
     blind = dropped.data["dead_reckoned_seconds"]
     assert 1.0 < blind < 4.0, f"eight pose reads in a row gave nothing: {dropped.data}"
     assert f"by the phone's tracking except for {blind:.1f} s by dead reckoning" in dropped.detail, dropped.detail
+
+
+def test_phone_fair_fifo_lock_prevents_starvation_and_serves_foreground_calls_during_rear_photo(
+    app: Phone, monkeypatch
+) -> None:
+    """CARBON-R24-1:
+    1. Phone._lock serves waiters in strict FIFO order without barging or starvation across 30 threads x 30 calls.
+    2. Foreground calls (Robot.show_face, Phone.depth / backward walk_to _behind_blocked) wait cleanly through a
+       healthy 0.25 s look('rear') photo, while Phone.pose() still times out quickly (< 0.3 s) so walk_to dead-reckons.
+    3. A genuinely over-budget holder still causes queued foreground calls to raise 'the phone is busy with another request'."""
+    from skills import phone as module
+
+    # 1. Strict FIFO arrival ordering on Phone._lock (verified on app._lock directly).
+    assert isinstance(app._lock, module._FifoLock)
+    assert app._lock.acquire()
+    order: list[int] = []
+    ready = [threading.Event() for _ in range(5)]
+
+    def _fifo_waiter(idx: int) -> None:
+        ready[idx].set()
+        assert app._lock.acquire(timeout=5.0)
+        try:
+            order.append(idx)
+        finally:
+            app._lock.release()
+
+    waiters = [threading.Thread(target=_fifo_waiter, args=(i,)) for i in range(5)]
+    for i, t in enumerate(waiters):
+        t.start()
+        ready[i].wait(2.0)
+        # Wait until this waiter is actually queued behind earlier waiters.
+        deadline = time.monotonic() + 2.0
+        while len(app._lock._waiters) <= i and time.monotonic() < deadline:
+            time.sleep(0.001)
+    app._lock.release()
+    for t in waiters:
+        t.join(timeout=5.0)
+    assert order == [0, 1, 2, 3, 4], order
+
+    # 1b. Anti-barging: a newcomer arriving after release() while a queued waiter is waking MUST NOT steal the lock.
+    fair_lock = module._FifoLock()
+    assert fair_lock.acquire()
+    woke = threading.Event()
+    allow_restore = threading.Event()
+    real_condition = module.threading.Condition
+    waiter_got_lock = threading.Event()
+
+    class _PausingCondition(real_condition):
+        def __init__(self, lock=None):
+            super().__init__(lock)
+            self._is_target = lock is fair_lock._mutex
+
+        def _acquire_restore(self, state):
+            if self._is_target:
+                woke.set()
+                allow_restore.wait(2.0)
+            return super()._acquire_restore(state)
+
+    monkeypatch.setattr(module.threading, "Condition", _PausingCondition)
+    try:
+        def _queued_first() -> None:
+            assert fair_lock.acquire(timeout=2.0)
+            try:
+                waiter_got_lock.set()
+            finally:
+                fair_lock.release()
+
+        t_first = threading.Thread(target=_queued_first)
+        t_first.start()
+        deadline = time.monotonic() + 2.0
+        while len(fair_lock._waiters) < 1 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert len(fair_lock._waiters) == 1
+        fair_lock.release()
+        assert woke.wait(2.0), "queued waiter did not wake on release"
+        # At this exact instant _held is False while _waiters still holds the notified head waiter.
+        assert not fair_lock.acquire(timeout=0.0), "newcomer must not barge ahead of a notified FIFO waiter"
+        allow_restore.set()
+        t_first.join(timeout=2.0)
+    finally:
+        monkeypatch.setattr(module.threading, "Condition", real_condition)
+    assert waiter_got_lock.is_set()
+    assert not fair_lock._held and not fair_lock._waiters
+
+    # 1c. Head-waiter exception hand-off: if the notified head raises out of wait(), the next waiter is notified promptly.
+    handoff_lock = module._FifoLock()
+    assert handoff_lock.acquire()
+    head_exc: list[BaseException] = []
+    second_acquired: list[tuple[bool, float]] = []
+    head_armed = [False]
+
+    class _InterruptingCondition(real_condition):
+        def __init__(self, lock=None):
+            super().__init__(lock)
+            self._is_target = lock is handoff_lock._mutex and not head_armed[0]
+            if self._is_target:
+                head_armed[0] = True
+
+        def wait(self, timeout=None):
+            result = super().wait(timeout)
+            if self._is_target:
+                raise KeyboardInterrupt("head waiter interrupted after notify")
+            return result
+
+    monkeypatch.setattr(module.threading, "Condition", _InterruptingCondition)
+    try:
+        def _head_waiter() -> None:
+            try:
+                handoff_lock.acquire(timeout=5.0)
+            except BaseException as exc:
+                head_exc.append(exc)
+
+        t_head = threading.Thread(target=_head_waiter)
+        t_head.start()
+        deadline = time.monotonic() + 2.0
+        while len(handoff_lock._waiters) < 1 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert len(handoff_lock._waiters) == 1
+    finally:
+        monkeypatch.setattr(module.threading, "Condition", real_condition)
+
+    def _second_waiter() -> None:
+        t0 = time.monotonic()
+        got = handoff_lock.acquire(timeout=1.5)
+        elapsed = time.monotonic() - t0
+        second_acquired.append((got, elapsed))
+        if got:
+            handoff_lock.release()
+
+    t_second = threading.Thread(target=_second_waiter)
+    t_second.start()
+    deadline = time.monotonic() + 2.0
+    while len(handoff_lock._waiters) < 2 and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert len(handoff_lock._waiters) == 2
+
+    handoff_lock.release()
+    t_head.join(timeout=3.0)
+    t_second.join(timeout=3.0)
+    assert len(head_exc) == 1 and isinstance(head_exc[0], KeyboardInterrupt)
+    assert len(second_acquired) == 1 and second_acquired[0][0] is True, second_acquired
+    assert second_acquired[0][1] < 0.5, f"head exception failed to hand off promptly: {second_acquired}"
+    assert not handoff_lock._held and not handoff_lock._waiters
+    assert handoff_lock.acquire(timeout=0.5)
+    handoff_lock.release()
+
+    # 2. High contention (30 threads x 30 calls = 900 calls) completes with zero starvation/failures.
+    failures: list[str] = []
+
+    def _burst(idx: int) -> None:
+        for step in range(30):
+            try:
+                choice = (idx + step) % 3
+                if choice == 0:
+                    app.status()
+                elif choice == 1:
+                    app.face("happy")
+                else:
+                    depth, _ = app.depth()
+                    assert depth.shape == (4, 6)
+            except (ConnectionError, RuntimeError) as exc:
+                failures.append(str(exc))
+
+    burst_threads = [threading.Thread(target=_burst, args=(i,)) for i in range(30)]
+    for t in burst_threads:
+        t.start()
+    for t in burst_threads:
+        t.join(timeout=30.0)
+    assert not failures, f"{len(failures)} of 900 concurrent calls failed, first: {failures[0]}"
+
+    # 3. Healthy 0.25 s look('rear') photo in flight: show_face() and rear LiDAR depth/_behind_blocked succeed,
+    #    while pose() still gives up quickly (< 0.3 s) with 'the phone is busy with another request'.
+    class _StubLink:
+        def call(self, _method: str, **_params):
+            return {}
+
+    robot = Robot(_StubLink(), phone=app)  # type: ignore[arg-type]
+    monkeypatch.setattr(FakeApp, "photo_delay", 0.25)
+
+    photo_results: list[np.ndarray] = []
+    face_results: list[object] = []
+    depth_results: list[float | None] = []
+    pose_errors: list[tuple[float, str]] = []
+
+    photo_thread = threading.Thread(target=lambda: photo_results.append(robot.look("rear")))
+    photo_thread.start()
+    time.sleep(0.05)  # photo is actively holding the phone socket
+
+    def _run_face() -> None:
+        face_results.append(robot.show_face("listening", "Behind you"))
+
+    def _run_behind() -> None:
+        status = {"servos": {"neck_pan": 0.0, "neck_tilt": 0.0}, "gravity": [0.0, 0.0, -9.81]}
+        depth_results.append(robot._behind_blocked(status, behind=0.5, required=True))
+
+    def _run_pose() -> None:
+        t0 = time.monotonic()
+        try:
+            app.pose()
+        except ConnectionError as exc:
+            pose_errors.append((time.monotonic() - t0, str(exc)))
+
+    face_thread = threading.Thread(target=_run_face)
+    behind_thread = threading.Thread(target=_run_behind)
+    pose_thread = threading.Thread(target=_run_pose)
+    for t in (face_thread, behind_thread, pose_thread):
+        t.start()
+    for t in (photo_thread, face_thread, behind_thread, pose_thread):
+        t.join(timeout=10.0)
+
+    assert len(photo_results) == 1 and photo_results[0].shape == (48, 64, 3)
+    assert len(face_results) == 1 and face_results[0].ok, face_results
+    assert len(depth_results) == 1, depth_results
+    assert len(pose_errors) == 1, pose_errors
+    assert "the phone is busy with another request" in pose_errors[0][1]
+    assert pose_errors[0][0] < 0.3, pose_errors[0]
+
+    # 4. A genuinely over-budget holder still triggers 'the phone is busy with another request' for foreground calls.
+    monkeypatch.setattr(module, "PHOTO_TIMEOUT", 0.1)
+    with Phone("127.0.0.1", app.address[1], timeout=0.1) as tight:
+        assert tight.status()["mount"] == "face"
+        assert tight._lock.acquire()
+        try:
+            t0 = time.monotonic()
+            with pytest.raises(ConnectionError, match="the phone is busy with another request"):
+                tight.face("thinking")
+            elapsed = time.monotonic() - t0
+            assert 0.15 <= elapsed < 0.8, elapsed
+            assert tight._quiet_until == 0.0, "busy lock refusal must not arm QUIET"
+        finally:
+            tight._lock.release()
+        assert tight.status()["mount"] == "face"
+
+
+def test_phone_close_and_context_manager_leave_zero_resource_warnings() -> None:
+    """CARBON-R24-2: Phone.close() is idempotent, closes its socket cleanly, unblocks in-flight calls,
+    supports context-manager usage, and emits zero ResourceWarnings on GC."""
+    import gc
+    import warnings
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeApp)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+
+            # 1. Context manager closes the live socket cleanly and rejects further calls.
+            with Phone("127.0.0.1", port) as phone:
+                assert phone.status()["mount"] == "face"
+                sock = phone._socket
+                assert sock is not None and sock.fileno() != -1
+            assert sock.fileno() == -1
+            assert phone._socket is None
+            phone.close()  # idempotent second close
+            with pytest.raises(ConnectionError, match="closed"):
+                phone.status()
+            with pytest.raises(ConnectionError, match="closed"):
+                phone.pose()
+
+            # 2. Closing while a slow photo() is blocked in recv unblocks it promptly and leaks no socket.
+            old_delay = FakeApp.photo_delay
+            FakeApp.photo_delay = 1.5
+            try:
+                busy_phone = Phone("127.0.0.1", port, timeout=1.0)
+                assert busy_phone.status()["mount"] == "face"
+                in_flight_err: list[BaseException] = []
+                queued_err: list[BaseException] = []
+
+                def _call_photo(target: Phone) -> None:
+                    try:
+                        target.photo()
+                    except BaseException as exc:
+                        in_flight_err.append(exc)
+
+                def _call_status(target: Phone) -> None:
+                    try:
+                        target.status()
+                    except BaseException as exc:
+                        queued_err.append(exc)
+
+                t_photo = threading.Thread(target=_call_photo, args=(busy_phone,))
+                t_photo.start()
+                time.sleep(0.05)
+                t_status = threading.Thread(target=_call_status, args=(busy_phone,))
+                t_status.start()
+                time.sleep(0.02)
+
+                connect_after_close = 0
+                orig_connect = busy_phone._connect
+
+                def _counting_connect():
+                    nonlocal connect_after_close
+                    connect_after_close += 1
+                    return orig_connect()
+
+                busy_phone._connect = _counting_connect  # type: ignore[method-assign]
+
+                t0 = time.monotonic()
+                busy_phone.close()
+                close_elapsed = time.monotonic() - t0
+                t_photo.join(timeout=5.0)
+                t_status.join(timeout=5.0)
+                assert close_elapsed < 0.5, close_elapsed
+                assert busy_phone._socket is None
+                assert busy_phone._quiet_until == 0.0, "closing an in-flight call must not arm QUIET"
+                assert connect_after_close == 0, "queued callers must not reconnect after close()"
+                assert (
+                    len(in_flight_err) == 1
+                    and isinstance(in_flight_err[0], ConnectionError)
+                    and "closed" in str(in_flight_err[0])
+                ), in_flight_err
+                assert (
+                    len(queued_err) == 1
+                    and isinstance(queued_err[0], ConnectionError)
+                    and "closed" in str(queued_err[0])
+                ), queued_err
+                assert not busy_phone._lock._held and not busy_phone._lock._waiters
+            finally:
+                FakeApp.photo_delay = old_delay
+
+            del phone, sock, busy_phone
+            gc.collect()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_phone_close_connect_race_and_keyboard_interrupt_cleanup(monkeypatch) -> None:
+    """NEON-R25-1 & CARBON-R25-2:
+    1. Phone.close() racing _connect() publication never transmits an RPC, never returns success, serializes on _lock,
+       and unblocks promptly without arming QUIET or leaking sockets.
+    2. KeyboardInterrupt in _connect() closes the unconnected socket with zero ResourceWarnings.
+    3. KeyboardInterrupt during _exchange() closes and resets the desynchronized socket without arming QUIET so the
+       next call reconnects cleanly."""
+    import gc
+    import linecache
+    import socket
+    import sys
+    import warnings
+
+    from skills import phone as module
+
+    reply_gate = threading.Event()
+    reply_delay = [0.0]
+    received_requests = [0]
+
+    class _ControlledApp(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            for line in self.rfile:
+                request = json.loads(line)
+                received_requests[0] += 1
+                if reply_delay[0] > 0.0:
+                    time.sleep(reply_delay[0])
+                reply_gate.wait(2.0)
+                reply = {
+                    "id": request["id"],
+                    "ok": True,
+                    "mount": "face",
+                    "battery": 0.8,
+                    "thermal": "nominal",
+                    "faces": [],
+                }
+                self.wfile.write((json.dumps(reply) + "\n").encode())
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _ControlledApp)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+
+            def _run_cases() -> None:
+                # 1. close() arrives after _connect() finishes and before _exchange() checks _closed under _sock_lock.
+                reply_gate.set()
+                reply_delay[0] = 0.8
+                received_requests[0] = 0
+                race_phone = Phone("127.0.0.1", port, timeout=1.0)
+                connected = threading.Event()
+                allow_return = threading.Event()
+                created_socks: list[socket.socket] = []
+                orig_connect = race_phone._connect
+
+                def _paused_connect() -> socket.socket:
+                    sock = orig_connect()
+                    created_socks.append(sock)
+                    connected.set()
+                    allow_return.wait(2.0)
+                    return sock
+
+                race_phone._connect = _paused_connect  # type: ignore[method-assign]
+                call_results: list[object] = []
+                call_errs: list[BaseException] = []
+                close_elapsed: list[float] = []
+
+                def _run_call() -> None:
+                    try:
+                        call_results.append(race_phone.status())
+                    except BaseException as exc:
+                        call_errs.append(exc)
+
+                def _run_close() -> None:
+                    t0 = time.monotonic()
+                    race_phone.close()
+                    close_elapsed.append(time.monotonic() - t0)
+
+                t_call = threading.Thread(target=_run_call)
+                t_call.start()
+                assert connected.wait(2.0)
+
+                t_close = threading.Thread(target=_run_close)
+                t_close.start()
+                deadline = time.monotonic() + 2.0
+                while not race_phone._closed and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                assert race_phone._closed
+                time.sleep(0.03)
+                assert t_close.is_alive(), "close() must serialize behind an in-flight call holding _lock"
+
+                allow_return.set()
+                t_call.join(timeout=3.0)
+                t_close.join(timeout=3.0)
+                assert call_results == [], f"closed phone must not return success: {call_results}"
+                assert received_requests[0] == 0, "closed phone must not transmit an RPC"
+                assert len(call_errs) == 1 and isinstance(call_errs[0], ConnectionError) and "closed" in str(call_errs[0])
+                assert len(close_elapsed) == 1 and close_elapsed[0] < 0.4, close_elapsed
+                assert race_phone._socket is None and race_phone._quiet_until == 0.0
+                assert len(created_socks) == 1 and created_socks[0].fileno() == -1
+
+                # 2. close() racing directly at the `self._socket = sock` publication point in _exchange() (NEON-R25-1).
+                pub_phone = Phone("127.0.0.1", port, timeout=1.0)
+                at_publish = threading.Event()
+                resume_publish = threading.Event()
+                pub_results: list[object] = []
+                pub_errs: list[BaseException] = []
+                pub_close_elapsed: list[float] = []
+
+                def _trace_publish(frame, event, _arg):
+                    if (
+                        event == "line"
+                        and frame.f_code.co_name == "_exchange"
+                        and not at_publish.is_set()
+                        and linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip() == "self._socket = sock"
+                    ):
+                        at_publish.set()
+                        resume_publish.wait(2.0)
+                        sys.settrace(None)
+                        return None
+                    return _trace_publish
+
+                def _run_pub_call() -> None:
+                    sys.settrace(_trace_publish)
+                    try:
+                        pub_results.append(pub_phone.status())
+                    except BaseException as exc:
+                        pub_errs.append(exc)
+                    finally:
+                        sys.settrace(None)
+
+                def _run_pub_close() -> None:
+                    t0 = time.monotonic()
+                    pub_phone.close()
+                    pub_close_elapsed.append(time.monotonic() - t0)
+
+                t_pub = threading.Thread(target=_run_pub_call)
+                t_pub.start()
+                assert at_publish.wait(2.0), "trace did not pause at _exchange socket publication"
+                t_pub_close = threading.Thread(target=_run_pub_close)
+                t_pub_close.start()
+                time.sleep(0.05)
+                resume_publish.set()
+                t_pub.join(timeout=3.0)
+                t_pub_close.join(timeout=3.0)
+                assert pub_results == [], f"close() racing socket publication must not succeed: {pub_results}"
+                assert len(pub_errs) == 1 and isinstance(pub_errs[0], ConnectionError) and "closed" in str(pub_errs[0])
+                assert len(pub_close_elapsed) == 1 and pub_close_elapsed[0] < 0.4, pub_close_elapsed
+                assert pub_phone._socket is None and pub_phone._quiet_until == 0.0
+
+                # 3. KeyboardInterrupt inside _connect() closes the socket without ResourceWarning or arming QUIET.
+                interrupted_socks: list[socket.socket] = []
+                real_socket = socket.socket
+
+                class _InterruptConnectSocket(real_socket):
+                    def connect(self, address):
+                        if address == ("127.0.0.1", port):
+                            interrupted_socks.append(self)
+                            raise KeyboardInterrupt("ctrl-c in connect")
+                        return super().connect(address)
+
+                monkeypatch.setattr(module.socket, "socket", _InterruptConnectSocket)
+                try:
+                    with Phone("127.0.0.1", port, timeout=1.0) as int_phone:
+                        with pytest.raises(KeyboardInterrupt, match="ctrl-c in connect"):
+                            int_phone.status()
+                        assert len(interrupted_socks) == 1 and interrupted_socks[0].fileno() == -1
+                        assert int_phone._socket is None and int_phone._quiet_until == 0.0
+                finally:
+                    monkeypatch.setattr(module.socket, "socket", real_socket)
+
+                # 4. KeyboardInterrupt during recv() after sendall() closes the desynchronized socket without arming QUIET.
+                reply_delay[0] = 0.0
+                reply_gate.set()
+                with Phone("127.0.0.1", port, timeout=1.0) as recv_phone:
+                    assert recv_phone.status()["mount"] == "face"
+                    real_sock = recv_phone._socket
+                    assert real_sock is not None
+                    reply_gate.clear()
+
+                    class _InterruptRecvSocket:
+                        def __getattr__(self, name: str):
+                            return getattr(real_sock, name)
+
+                        def recv(self, size: int) -> bytes:
+                            reply_gate.set()
+                            time.sleep(0.02)
+                            raise KeyboardInterrupt("ctrl-c in recv")
+
+                    recv_phone._socket = _InterruptRecvSocket()  # type: ignore[assignment]
+                    with pytest.raises(KeyboardInterrupt, match="ctrl-c in recv"):
+                        recv_phone.status()
+                    assert real_sock.fileno() == -1, "interrupted socket must be closed"
+                    assert recv_phone._socket is None and recv_phone._buffer == b""
+                    assert recv_phone._quiet_until == 0.0, "KeyboardInterrupt must not arm QUIET"
+                    assert recv_phone.status()["mount"] == "face", "next call must reconnect cleanly without stale reply"
+
+            _run_cases()
+            gc.collect()
+    finally:
+        reply_gate.set()
+        server.shutdown()
+        server.server_close()

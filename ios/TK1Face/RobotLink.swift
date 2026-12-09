@@ -14,15 +14,32 @@ import UIKit
 final class RobotLink: @unchecked Sendable {
     static let port: NWEndpoint.Port = 8766
     private let face: Face
-    private let sensors: Sensors
+    private let responder: RobotResponder
     private var server: LineServer?
 
     init(face: Face, sensors: Sensors) {
         self.face = face
-        self.sensors = sensors
+        self.responder = RobotResponder(
+            isInterrupted: { sensors.isInterrupted },
+            setFace: { expression, caption in
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated {
+                        face.expression = expression
+                        face.caption = caption
+                    }
+                }
+            },
+            photo: { sensors.photo() },
+            depth: { sensors.depth() },
+            pose: { sensors.pose() },
+            battery: { DispatchQueue.main.sync { MainActor.assumeIsolated { UIDevice.current.batteryLevel } } },
+            thermal: { sensors.thermal },
+            faces: { sensors.faces() }
+        )
     }
 
     /// Call once, on the main thread.
+    @MainActor
     func start() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         let server = LineServer(
@@ -33,7 +50,8 @@ final class RobotLink: @unchecked Sendable {
             },
             connected: { [weak self] count in
                 // In order, on the main thread: one connection closing while another opened left the dot orange
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.face.connected = count > 0 } }
+                guard let link = self else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { link.face.connected = count > 0 } }
             }
         )
         server.start()
@@ -44,47 +62,6 @@ final class RobotLink: @unchecked Sendable {
     /// thread, which draws the face, and held a pose reply behind a photo's encoding (Neon review 2026-12-02, M12): only
     /// the face and the battery level are set or read there now.
     private func answer(_ line: Data) -> Data {
-        guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-            return Wire.line(["id": NSNull(), "ok": false, "reason": "the request is not a JSON object"], id: NSNull())
-        }
-        let id = request["id"] ?? NSNull()
-        let op = request["op"] as? String ?? ""
-        func refuse(_ reason: String) -> Data {
-            Wire.line(["id": id, "ok": false, "reason": reason], id: id)
-        }
-        if ["photo", "depth", "pose"].contains(op) && sensors.isInterrupted {
-            return refuse("the camera session is interrupted")
-        }
-        var reply: [String: Any] = ["id": id, "ok": true]
-        switch op {
-        case "face":
-            guard let name = request["expression"] as? String, let expression = Expression(rawValue: name) else {
-                return refuse("the app has no such expression")
-            }
-            let caption = request["text"] as? String ?? ""
-            DispatchQueue.main.sync {
-                MainActor.assumeIsolated {
-                    face.expression = expression
-                    face.caption = caption
-                }
-            }
-        case "photo":
-            guard let photo = sensors.photo() else { return refuse("no camera frame yet") }
-            reply.merge(photo) { $1 }
-        case "depth":
-            guard let depth = sensors.depth() else { return refuse("no LiDAR depth yet") }
-            reply.merge(depth) { $1 }
-        case "pose":
-            guard let pose = sensors.pose() else { return refuse("no camera frame yet") }
-            reply.merge(pose) { $1 }
-        case "status":
-            reply["mount"] = "head"
-            reply["battery"] = DispatchQueue.main.sync { MainActor.assumeIsolated { UIDevice.current.batteryLevel } }
-            reply["thermal"] = sensors.thermal
-            reply["faces"] = sensors.faces()
-        default:
-            return refuse("unknown op \(op)")
-        }
-        return Wire.line(reply, id: id)
+        responder.answer(line)
     }
 }

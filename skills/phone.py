@@ -18,27 +18,45 @@ import math
 import socket
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator, Mapping
 from typing import Any, Protocol
 
 import numpy as np
 
-from skills.vision import Intrinsics
+from skills.vision import Intrinsics, LinkCameras
 from spec.kinematics import link_transforms
 from spec.robot import PHONE
 
 PORT = 8766
 EXPRESSIONS = ("neutral", "happy", "thinking", "surprised", "sleepy", "listening")
+STATUS_MOUNTS = frozenset({"head", "face"})
+THERMAL_STATES = frozenset({"nominal", "fair", "serious", "critical", "unknown"})
 CAPTION_MAX = 120
 """Characters of a caption: about three lines under the eyes. The app cuts a connection whose request runs past
-ios/TK1Face's REQUEST_MAX, and a cut costs the robot its pose reads for QUIET seconds (Neon review 2026-12-02, M12)."""
+ios/TK1Face's Lines.requestMax, and a cut costs the robot its pose reads for QUIET seconds (Neon review 2026-12-02, M12)."""
+
+
+def _status_float(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("expected finite number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("expected finite number")
+    return number
 
 
 def _caption(expression: str, text: str) -> None:
-    if expression not in EXPRESSIONS:
+    if not isinstance(expression, str) or expression not in EXPRESSIONS:
         raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+    if not isinstance(text, str):
+        raise ValueError("caption must be a string")
     if len(text) > CAPTION_MAX:
         raise ValueError(f"a caption takes at most {CAPTION_MAX} characters, not {len(text)}")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("caption must be valid UTF-8") from error
 
 
 class PhoneLike(Protocol):
@@ -65,6 +83,82 @@ FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 """ARKit's world (y up, z toward the viewer) to a z-up world: (x, y, z) there is (x, -z, y) here."""
 
 
+PHOTO_MAX_PIXELS = 3840 * 2880
+"""The largest image ARKit's video formats give (its 4K format); the app sends its default, 1920 x 1440. A JPEG's
+header sets how much memory decoding it takes, on the computer the control loop runs on (Neon review 2026-12-02, M12)."""
+
+
+_REAL_NUMERIC = (int, float, np.integer, np.floating)
+_NON_REAL_SCALAR = (bool, np.bool_, np.timedelta64)
+_MAX_ARRAY_DIMS = 64
+_MAX_ARRAY_ELEMENTS = PHOTO_MAX_PIXELS
+
+
+def _as_real_float_array(
+    raw: Any,
+    name: str,
+    *,
+    max_dims: int = _MAX_ARRAY_DIMS,
+    max_elements: int = _MAX_ARRAY_ELEMENTS,
+) -> np.ndarray:
+    """Validate an exact numpy ndarray of real numeric dtype and return a fresh float64 copy."""
+    if type(raw) is not np.ndarray:
+        raise ValueError(f"{name} must be a numpy ndarray of real numbers")
+    if (
+        raw.ndim > max_dims
+        or raw.size > max_elements
+        or any(dim > max_elements for dim in raw.shape)
+        or raw.dtype.kind not in ("i", "u", "f")
+    ):
+        raise ValueError(f"{name} must be a numpy ndarray of real numbers")
+    with np.errstate(over="ignore", invalid="ignore"):
+        return np.array(raw, dtype=np.float64, copy=True)
+
+
+def _valid_intrinsics(intrinsics: Intrinsics) -> tuple[float, float, float, float]:
+    values: list[float] = []
+    for field in ("fx", "fy", "cx", "cy"):
+        try:
+            raw = getattr(intrinsics, field)
+        except AttributeError as error:
+            raise ValueError(f"intrinsics missing {field!r}") from error
+        if isinstance(raw, _NON_REAL_SCALAR) or not isinstance(raw, _REAL_NUMERIC):
+            raise ValueError(f"intrinsics.{field} must be a finite real number, got {raw!r}")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f"intrinsics.{field} must be a finite real number, got {raw!r}") from error
+        if not math.isfinite(val):
+            raise ValueError(f"intrinsics.{field} must be finite, got {raw!r}")
+        values.append(val)
+    fx, fy, cx, cy = values
+    if not (fx > 0.0 and fy > 0.0):
+        raise ValueError(f"intrinsics fx and fy must be positive, got fx={fx!r}, fy={fy!r}")
+    return fx, fy, cx, cy
+
+
+def _clean_neck_servos(servos: Mapping[str, float]) -> dict[str, float]:
+    """Validate and extract finite real neck pan/tilt angles (rejecting bool, strings, complex, non-finite, overflow)."""
+    if not isinstance(servos, Mapping):
+        raise ValueError(f"servos must be a mapping, got {type(servos).__name__}")
+    clean: dict[str, float] = {}
+    for name in ("neck_pan", "neck_tilt"):
+        if name not in servos:
+            clean[name] = 0.0
+            continue
+        raw = servos[name]
+        if isinstance(raw, _NON_REAL_SCALAR) or not isinstance(raw, _REAL_NUMERIC):
+            raise ValueError(f"servo {name!r} angle must be a finite real number, got {raw!r}")
+        try:
+            angle = float(raw)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f"servo {name!r} angle must be a finite real number, got {raw!r}") from error
+        if not math.isfinite(angle):
+            raise ValueError(f"servo {name!r} angle must be finite, got {raw!r}")
+        clean[name] = angle
+    return clean
+
+
 def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple[float, float, float]:
     """The robot base's position (x, y) and heading on the floor, from the phone's rear-camera ARKit pose.
 
@@ -73,11 +167,19 @@ def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple
     base's: the robot's own odometry, measured rather than assumed. The world's origin and heading are wherever
     tracking started, so use differences.
     """
+    pose = _as_real_float_array(camera_pose, "camera_pose", max_dims=2, max_elements=16)
+    if pose.shape != (4, 4) or not np.isfinite(pose).all():
+        raise ValueError("camera_pose must be a finite 4x4 transform")
+    rear = _rear_camera(servos)
     camera = np.eye(4)
-    camera[:3, :3] = FROM_ARKIT @ camera_pose[:3, :3]
-    camera[:3, 3] = FROM_ARKIT @ camera_pose[:3, 3]
-    base = camera @ np.linalg.inv(_rear_camera(servos))
-    return float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0]))
+    with np.errstate(over="ignore", invalid="ignore"):
+        camera[:3, :3] = FROM_ARKIT @ pose[:3, :3]
+        camera[:3, 3] = FROM_ARKIT @ pose[:3, 3]
+        base = camera @ np.linalg.inv(rear)
+        result = (float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0])))
+    if not all(math.isfinite(v) for v in result):
+        raise ValueError("base_on_floor produced a non-finite pose")
+    return result
 
 
 def _rear_camera(servos: Mapping[str, float]) -> np.ndarray:
@@ -85,7 +187,7 @@ def _rear_camera(servos: Mapping[str, float]) -> np.ndarray:
     mount = np.eye(4)
     mount[:3, :3] = np.array(PHONE.rear_camera_axes()).T
     mount[:3, 3] = PHONE.rear_camera
-    head = link_transforms({name: servos.get(name, 0.0) for name in ("neck_pan", "neck_tilt")})[PHONE.link]
+    head = link_transforms(_clean_neck_servos(servos))[PHONE.link]
     return head @ mount
 
 
@@ -93,21 +195,33 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
     """Each reading of the rear LiDAR's depth map as a point in the base frame, shape (rows, columns, 3), NaN where it
     has none (zero, negative, NaN or infinite). The camera looks along its -z with x to the image's right and y up, as
     ARKit's and MuJoCo's do."""
-    v, u = np.indices(depth.shape)
-    d = np.where(np.isfinite(depth) & (depth > 0.0), depth, np.nan)
-    camera = np.stack([(u - intrinsics.cx) / intrinsics.fx * d, -(v - intrinsics.cy) / intrinsics.fy * d, -d], axis=-1)
+    depth_arr = _as_real_float_array(depth, "depth", max_dims=2, max_elements=PHOTO_MAX_PIXELS)
+    if depth_arr.ndim != 2:
+        raise ValueError(f"depth must be a 2-D array, got shape {depth_arr.shape}")
+    fx, fy, cx, cy = _valid_intrinsics(intrinsics)
     pose = _rear_camera(servos)
-    return camera @ pose[:3, :3].T + pose[:3, 3]
-
-
-PHOTO_MAX_PIXELS = 3840 * 2880
-"""The largest image ARKit's video formats give (its 4K format); the app sends its default, 1920 x 1440. A JPEG's
-header sets how much memory decoding it takes, on the computer the control loop runs on (Neon review 2026-12-02, M12)."""
+    if depth_arr.size == 0:
+        return np.empty((*depth_arr.shape, 3), dtype=float)
+    v, u = np.indices(depth_arr.shape)
+    d = np.where(np.isfinite(depth_arr) & (depth_arr > 0.0), depth_arr, np.nan)
+    with np.errstate(over="ignore", invalid="ignore"):
+        camera = np.stack([(u - cx) / fx * d, -(v - cy) / fy * d, -d], axis=-1)
+        points = camera @ pose[:3, :3].T + pose[:3, 3]
+    valid = np.isfinite(points).all(axis=-1, keepdims=True)
+    return np.where(valid, points, np.nan)
 
 
 def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
-    fx, fy, cx, cy = (float(v) for v in reply["intrinsics"])
-    width, height = int(reply["width"]), int(reply["height"])
+    raw_intrinsics = reply["intrinsics"]
+    if not isinstance(raw_intrinsics, list) or len(raw_intrinsics) != 4:
+        raise ValueError("invalid intrinsics")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw_intrinsics):
+        raise ValueError("invalid intrinsics")
+    raw_width, raw_height = reply["width"], reply["height"]
+    if type(raw_width) is not int or type(raw_height) is not int:
+        raise ValueError("invalid dimensions")
+    fx, fy, cx, cy = (float(v) for v in raw_intrinsics)
+    width, height = raw_width, raw_height
     if not (np.isfinite([fx, fy, cx, cy]).all() and fx > 0.0 and fy > 0.0 and width > 0 and height > 0):
         raise RuntimeError(f"the phone sent a camera model it cannot have ({width} x {height}, {fx}, {fy}, {cx}, {cy})")
     if width * height > PHOTO_MAX_PIXELS:
@@ -136,8 +250,15 @@ UPSIDE_DOWN = "the phone is upside down in its frame: its USB-C end goes on the 
 def _camera_pose(transform: Any) -> np.ndarray | None:
     """The 4x4 rear camera pose in a reply's column-major 16 numbers, or None if it is not 16 finite numbers: a NaN pose
     steered walk_to toward nowhere (Neon review 2026-12-02, M12)."""
+    if not isinstance(transform, (list, tuple)) or len(transform) != 16:
+        return None
+    if any(
+        isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC)
+        for v in transform
+    ):
+        return None
     try:
-        values = np.array(transform, dtype=float)
+        values = np.array([float(v) for v in transform], dtype=float)
     except (TypeError, ValueError, OverflowError):  # an integer past a float's range (re-check tk1-skills-2 R2-3)
         return None
     if values.shape != (16,) or not np.isfinite(values).all():
@@ -235,9 +356,59 @@ SESSION = (
 )
 
 LOCK_WAIT = 0.1
-"""Seconds a call waits for another call's reply before it gives up, with no QUIET wait. The small replies take a few
-milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
-velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on dead reckoning for those reads."""
+"""Seconds a pose read waits for another call's reply before it gives up, with no QUIET wait. The small replies take a
+few milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
+velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on dead reckoning for those reads. Foreground
+calls (face, status, depth, photo) wait up to max(PHOTO_TIMEOUT, timeout) + self.timeout in strict FIFO order so healthy
+rear photos never fail them and concurrent callers never starve."""
+
+
+class _FifoLock:
+    """Non-reentrant fair FIFO mutex: waiters acquire strictly in arrival order, waking only the next waiter."""
+
+    def __init__(self) -> None:
+        self._mutex = threading.Lock()
+        self._held = False
+        self._waiters: deque[threading.Condition] = deque()
+
+    def acquire(self, timeout: float | None = None) -> bool:
+        with self._mutex:
+            if not self._held and not self._waiters:
+                self._held = True
+                return True
+            if timeout is not None and (math.isnan(timeout) or timeout <= 0.0):
+                return False
+            waiter = threading.Condition(self._mutex)
+            self._waiters.append(waiter)
+            deadline = None if timeout is None or math.isinf(timeout) else time.monotonic() + timeout
+            queued = True
+            try:
+                while self._held or self._waiters[0] is not waiter:
+                    if deadline is None:
+                        waiter.wait()
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if not (remaining > 0.0):
+                            return False
+                        waiter.wait(remaining)
+                self._waiters.popleft()
+                queued = False
+                self._held = True
+                return True
+            finally:
+                if queued:
+                    was_head = bool(self._waiters) and self._waiters[0] is waiter
+                    self._waiters.remove(waiter)
+                    if was_head and not self._held and self._waiters:
+                        self._waiters[0].notify()
+
+    def release(self) -> None:
+        with self._mutex:
+            if not self._held:
+                raise RuntimeError("cannot release an unacquired lock")
+            self._held = False
+            if self._waiters:
+                self._waiters[0].notify()
 
 
 class Phone:
@@ -249,35 +420,91 @@ class Phone:
         """The lookup a call has already waited LOOKUP_WAIT for."""
         self._socket: socket.socket | None = None
         self._buffer = b""
+        self._closed = False
+        self._sock_lock = threading.Lock()
+        """Serializes _closed/_socket publication, shutdown, and close; always ordered inside _lock, never held across I/O."""
         self._ids = itertools.count(1)
         self._quiet_until = 0.0
         self._world: str | None = None
         """The ARKit session the poses returned come from, or None until the first pose after new_origin (SESSION)."""
-        self._lock = threading.Lock()
-        """One request and its reply at a time. walk_to reads the pose on its own thread while a tool asks for a rear
-        view or shows a face; two requests on the one socket read each other's replies, and every pose read then
-        failed for QUIET seconds (Fable R1 S11, R4 R4-SN-11)."""
+        self._lock = _FifoLock()
+        """One request and its reply at a time, served in FIFO arrival order. walk_to reads the pose on its own thread
+        while a tool asks for a rear view or shows a face; two requests on the one socket read each other's replies,
+        and every pose read then failed for QUIET seconds (Fable R1 S11, R4 R4-SN-11)."""
         self._look_up()
 
-    def _call(self, op: str, timeout: float | None = None, **params: Any) -> dict[str, Any]:
+    def __enter__(self) -> Phone:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def _close_socket(self) -> None:
+        """Close and clear the live socket under _sock_lock (always called while holding _lock)."""
+        with self._sock_lock:
+            sock = self._socket
+            self._socket = None
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+        self._buffer = b""
+
+    def close(self) -> None:
+        """Close any open socket and reject further calls cleanly (idempotent)."""
+        with self._sock_lock:
+            self._closed = True
+            if self._socket is not None:
+                with contextlib.suppress(OSError):
+                    self._socket.shutdown(socket.SHUT_RDWR)
+        self._lock.acquire()
+        try:
+            self._close_socket()
+        finally:
+            self._lock.release()
+
+    def _call(
+        self,
+        op: str,
+        timeout: float | None = None,
+        *,
+        lock_wait: float | None = None,
+        **params: Any,
+    ) -> dict[str, Any]:
         """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
-        if not self._lock.acquire(timeout=LOCK_WAIT):
+        effective_timeout = self.timeout if timeout is None else timeout
+        wait = max(PHOTO_TIMEOUT, effective_timeout) + self.timeout if lock_wait is None else lock_wait
+        if not self._lock.acquire(timeout=wait):
             raise ConnectionError("the phone is busy with another request")
         try:
+            with self._sock_lock:
+                closed = self._closed
+            if closed:
+                raise ConnectionError("the phone client is closed")
             if time.monotonic() < self._quiet_until:
                 raise ConnectionError("the phone is not answering")
+            completed = False
             try:
-                reply = self._exchange(op, params, timeout or self.timeout)
-            except (OSError, ValueError) as failure:
-                if self._socket is not None:
-                    self._socket.close()  # each failure left its socket open; a phone that kept failing used them up
-                self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
+                reply = self._exchange(op, params, effective_timeout)
+                completed = True
+            except (OSError, ValueError, RecursionError) as failure:
+                with self._sock_lock:
+                    closed = self._closed
+                if closed:
+                    raise ConnectionError("the phone client is closed") from failure
                 if not isinstance(failure, _Resolving) and (timeout is None or not isinstance(failure, TimeoutError)):
                     self._quiet_until = time.monotonic() + QUIET
                 raise ConnectionError(f"the phone is not answering: {failure}") from failure
+            finally:
+                if not completed:
+                    self._close_socket()
         finally:
             self._lock.release()
-        if not reply.get("ok"):
+        ok = reply.get("ok")
+        if ok is not True:
+            if ok is not False:
+                raise RuntimeError(
+                    f"the phone's {op} reply is malformed: update the TK1Face app, or find what else answers on port 8766"
+                )
             reason = reply.get("reason")
             if not isinstance(reason, str) or (reason not in REASONS and reason != f"unknown op {op}"):
                 reason = (
@@ -317,19 +544,32 @@ class Phone:
                 connection.connect(address)
                 return connection
             except OSError as error:
-                connection.close()
+                with contextlib.suppress(OSError):
+                    connection.close()
                 failure = error
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    connection.close()
+                raise
         self._resolved = None
         self._look_up()  # the phone may have a new address
         raise failure
 
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         if self._socket is None:
-            self._socket = self._connect()
+            sock = self._connect()
+            with self._sock_lock:
+                if self._closed:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+                    raise ConnectionError("the phone client is closed")
+                self._socket = sock
+        else:
+            sock = self._socket
         deadline = time.monotonic() + timeout
-        self._socket.settimeout(timeout)
+        sock.settimeout(timeout)
         request_id = next(self._ids)
-        self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
+        sock.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
         while b"\n" not in self._buffer:
             # The timeout is for the whole reply: a peer that sent a byte at a time never ran out of a per-read one.
             left = deadline - time.monotonic()
@@ -337,8 +577,8 @@ class Phone:
                 raise TimeoutError(f"the phone's reply did not end within {timeout:.1f} s")
             if len(self._buffer) > REPLY_MAX:
                 raise ConnectionError(f"the phone's reply ran past {REPLY_MAX >> 20} MB without ending")
-            self._socket.settimeout(left)
-            chunk = self._socket.recv(1 << 20)
+            sock.settimeout(left)
+            chunk = sock.recv(1 << 20)
             if not chunk:
                 raise ConnectionError("the phone closed the connection")
             self._buffer += chunk
@@ -346,7 +586,8 @@ class Phone:
         reply = json.loads(line)
         if not isinstance(reply, dict):  # a list or null raised AttributeError, past walk_to (Neon review 2026-12-02)
             raise ValueError("the phone's reply is not a JSON object")
-        if reply.get("id") != request_id:  # its id is not echoed: it is the peer's own words
+        reply_id = reply.get("id")
+        if type(reply_id) is not int or reply_id != request_id:  # bool is an int subclass: True == 1 (NEON-R12-5)
             raise ConnectionError(f"the phone's reply carries another request's id, not {request_id}")
         return reply
 
@@ -363,7 +604,10 @@ class Phone:
             raise RuntimeError(stale)
         with _decoding("photo"):
             intrinsics = _intrinsics(reply)
-            image = Image.open(io.BytesIO(base64.b64decode(reply["jpeg"])))  # reads the header: the size, no pixels
+            raw_jpeg = reply["jpeg"]
+            if not isinstance(raw_jpeg, str):
+                raise ValueError("invalid jpeg")
+            image = Image.open(io.BytesIO(base64.b64decode(raw_jpeg, validate=True)))  # reads the header: the size, no pixels
             if image.size != (intrinsics.width, intrinsics.height):
                 raise RuntimeError(
                     f"the phone's photo is {image.width} x {image.height}, not the {intrinsics.width} x "
@@ -377,7 +621,10 @@ class Phone:
         if stale:
             raise RuntimeError(stale)
         with _decoding("depth"):
-            values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
+            raw_depth = reply["depth"]
+            if not isinstance(raw_depth, str):
+                raise ValueError("invalid depth")
+            values = np.frombuffer(base64.b64decode(raw_depth, validate=True), dtype="<f4")
             intrinsics = _intrinsics(reply)
         camera = _camera_pose(reply.get("transform"))
         if camera is None:  # its pose says which way up the frame is
@@ -393,7 +640,7 @@ class Phone:
         self._world = None
 
     def pose(self) -> np.ndarray | None:
-        reply = self._call("pose")
+        reply = self._call("pose", lock_wait=LOCK_WAIT)
         self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
             return None  # an old frame is lost tracking: walk_to falls back to dead reckoning
@@ -419,7 +666,24 @@ class Phone:
     def status(self) -> dict[str, Any]:
         reply = self._call("status")
         with _decoding("status"):
-            return {k: reply[k] for k in ("mount", "battery", "thermal", "faces")}
+            mount = reply["mount"]
+            if not isinstance(mount, str) or mount not in STATUS_MOUNTS:
+                raise ValueError("invalid mount")
+            battery = _status_float(reply["battery"])
+            if battery != -1.0 and not (0.0 <= battery <= 1.0):
+                raise ValueError("invalid battery")
+            thermal = reply["thermal"]
+            if not isinstance(thermal, str) or thermal not in THERMAL_STATES:
+                raise ValueError("invalid thermal")
+            raw_faces = reply["faces"]
+            if not isinstance(raw_faces, list):
+                raise ValueError("invalid faces")
+            faces: list[list[float]] = []
+            for item in raw_faces:
+                if not isinstance(item, list) or len(item) != 3:
+                    raise ValueError("invalid face")
+                faces.append([_status_float(coord) for coord in item])
+            return {"mount": mount, "battery": battery, "thermal": thermal, "faces": faces}
 
 
 class SimPhone:
@@ -434,20 +698,13 @@ class SimPhone:
         self.expression, self.text = expression, text
 
     def photo(self) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name="phone_rear")
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        image = raw.reshape(reply["height"], reply["width"], 3)
-        return image, Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+        return LinkCameras(self._link).frame("phone_rear", depth=False)
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name="phone_rear", depth=True)
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        return raw.reshape(reply["height"], reply["width"]), Intrinsics.from_fov(
-            reply["width"], reply["height"], reply["fovy_degrees"]
-        )
+        return LinkCameras(self._link).frame("phone_rear", depth=True)
 
     def pose(self) -> np.ndarray | None:
-        return np.array(self._link.call("phone_pose"), dtype=float).reshape(4, 4).T
+        return _camera_pose(self._link.call("phone_pose"))
 
     def new_origin(self) -> None:
         """The simulated phone has one world."""

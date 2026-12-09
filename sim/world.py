@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import math
 import queue
 import threading
 import time
@@ -13,16 +15,33 @@ from concurrent.futures import Future
 import mujoco
 import numpy as np
 
-from lowlevel.bus import Bus, LocalBus
+from lowlevel.bus import Bus, BusError, LocalBus
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
-from sim.model import INERTIALS_JSON, LinkBody, Prop, build_mjcf, load_inertials
+from sim.model import (
+    INERTIALS_JSON,
+    LinkBody,
+    Prop,
+    body_inertial,
+    build_mjcf,
+    load_inertials,
+    set_hand_payload,
+)
 from spec.robot import CONTROL_RATE_HZ, HOST_CAN_ID, LEGS, SERVO_JOINTS, Body
 
 RESYNC_BEHIND = 2.0 / CONTROL_RATE_HZ
 """Realtime only: once the wall clock is this far ahead of simulated time, simulated time resyncs to it instead of
 running the missed ticks back to back (Fable R2 SN2-1: a 120 ms stall was followed by about 100 ticks in a burst)."""
+
+_DIVERGENCE_WARNINGS = (
+    int(mujoco.mjtWarning.mjWARN_BADQPOS),
+    int(mujoco.mjtWarning.mjWARN_BADQVEL),
+    int(mujoco.mjtWarning.mjWARN_BADQACC),
+    int(mujoco.mjtWarning.mjWARN_BADCTRL),
+    int(mujoco.mjtWarning.mjWARN_CONTACTFULL),
+    int(mujoco.mjtWarning.mjWARN_CNSTRFULL),
+)
 
 
 def default_bodies() -> dict[str, LinkBody]:
@@ -38,6 +57,8 @@ class RenderThread:
 
     def __init__(self, model: mujoco.MjModel) -> None:
         self._jobs: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._stopped = False
         self._thread = threading.Thread(target=self._run, args=(model,), name="render", daemon=True)
         self._thread.start()
 
@@ -45,26 +66,46 @@ class RenderThread:
         renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         """One per frame size asked for: a renderer draws at the size it was made with (Neon review 2026-12-02, M13).
         A size past the model's offscreen buffer, 640 x 480, is refused with MuJoCo's ValueError."""
-        while (job := self._jobs.get()) is not None:
-            work, (width, height), result = job
-            try:
-                if (width, height) not in renderers:
-                    renderers[width, height] = mujoco.Renderer(model, height, width)
-                result.set_result(work(renderers[width, height]))
-            except Exception as failure:
-                result.set_exception(failure)
-        for renderer in renderers.values():
-            renderer.close()
+        try:
+            while (job := self._jobs.get()) is not None:
+                work, (width, height), result = job
+                try:
+                    if (width, height) not in renderers:
+                        renderers[width, height] = mujoco.Renderer(model, height, width)
+                    result.set_result(work(renderers[width, height]))
+                except Exception as failure:
+                    result.set_exception(failure)
+        finally:
+            with self._lock:
+                self._stopped = True
+            while True:
+                try:
+                    pending = self._jobs.get_nowait()
+                except queue.Empty:
+                    break
+                if pending is not None:
+                    _, _, result = pending
+                    if not result.done():
+                        result.set_exception(RuntimeError("render thread is stopped"))
+            for renderer in renderers.values():
+                renderer.close()
 
     def call(self, work, width: int = 640, height: int = 480):
         result: Future = Future()
-        self._jobs.put((work, (width, height), result))
+        with self._lock:
+            if self._stopped or not self._thread.is_alive():
+                raise RuntimeError("render thread is stopped")
+            self._jobs.put((work, (width, height), result))
         return result.result()
 
     def stop(self) -> None:
-        if self._thread.is_alive():
-            self._jobs.put(None)
-            self._thread.join(timeout=5.0)
+        with self._lock:
+            if not self._stopped:
+                self._stopped = True
+                self._jobs.put(None)
+            thread = self._thread
+        if thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=5.0)
 
 
 class SimRobot:
@@ -105,6 +146,7 @@ class SimRobot:
         self._servo_ctrl = {s.name: self.model.actuator(s.name).id for s in SERVO_JOINTS}
         self._servo_qpos = {s.name: self.model.joint(s.name).qposadr[0] for s in SERVO_JOINTS}
         self._imu_site = self.model.site("imu").id
+        self._bare_hands = {side: body_inertial(self.model, f"{side}_hand") for side in ("left", "right")}
         self.estop = False
         self.stop_wiring_broken = False
         """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
@@ -120,8 +162,37 @@ class SimRobot:
         self.limp_servos: dict[str, str] = {}
         """Servos to report limp, with the reason, as the real servo bus does when a gripper's limits fail to verify."""
         self._render_thread: RenderThread | None = None
+        self._render_lock = threading.Lock()
+        self._closed = False
         self.imu_connected = True
+        self._diverged = False
+        self._last_finite_time = 0.0
+        self._warn_counts = tuple(0 for _ in _DIVERGENCE_WARNINGS)
         self.reset(initial, base_height)
+
+    def _state_diverged(self) -> bool:
+        current = float(self.data.time)
+        if not math.isfinite(current) or current < self._last_finite_time:
+            return True
+        if not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all()):
+            return True
+        return any(
+            int(self.data.warning[w].number) > prev
+            for w, prev in zip(_DIVERGENCE_WARNINGS, self._warn_counts, strict=True)
+        )
+
+    @property
+    def diverged(self) -> bool:
+        """Latched True when MuJoCo reports numerical divergence or arena overflow
+        (BADQPOS/BADQVEL/BADQACC/BADCTRL/CONTACTFULL/CNSTRFULL), auto-resets, encounters
+        non-finite qpos/qvel or simulation clock, or rewinds simulated time."""
+        if not self._diverged and self._state_diverged():
+            self._latch_diverged(fallback_time=self._last_finite_time)
+        return self._diverged
+
+    @diverged.setter
+    def diverged(self, value: bool) -> None:
+        self._diverged = bool(value)
 
     def reset(self, angles: Mapping[str, float] | None = None, base_height: float | None = None) -> None:
         """Start again at time 0 in a pose: the clock, the IMU's last sample, every actuator and the power board's latch
@@ -133,24 +204,30 @@ class SimRobot:
         self._wall_start = time.monotonic()
         self._imu_time = -1.0
         self.power_latched = False
+        self._diverged = False
+        self._last_finite_time = 0.0
+        self._warn_counts = tuple(int(self.data.warning[w].number) for w in _DIVERGENCE_WARNINGS)
         self.resyncs = 0
         for bus in self.buses.values():
             bus.clear()  # a reply queued before the reset is not the new run's (Neon re-check 2026-12-02, tk1-skills-4 R1)
         for node in self.actuators.values():
             node.restart()
             node.powered = self._motor_power_on()  # a pressed e-stop still holds the branches off (R1)
+            if self.battery_volts is not None:
+                node.bus_voltage = self.battery_volts
         angles = {j.name: j.default for j in self.body.joints} if angles is None else angles
         for name, value in angles.items():
             self.data.qpos[self._qpos[name]] = value
         mujoco.mj_forward(self.model, self.data)
         if self.floating:
+            root = int(self.model.joint("root").qposadr[0])
             if base_height is None and self.body.lower == "legs":
                 soles = [self.data.site(f"{side}_sole").xpos[2] for side in ("left", "right")]
-                self.data.qpos[2] -= min(soles) - 0.002
+                self.data.qpos[root + 2] -= min(soles) - 0.002
             elif base_height is None:
-                self.data.qpos[2] = self.body.base_height + 0.001
+                self.data.qpos[root + 2] = self.body.base_height + 0.001
             else:
-                self.data.qpos[2] = base_height
+                self.data.qpos[root + 2] = base_height
             mujoco.mj_forward(self.model, self.data)
         for joint in self.body.joints:
             self._sync(joint.name, joint.sign)
@@ -161,30 +238,96 @@ class SimRobot:
         node.velocity = sign * float(self.data.qvel[self._dof[name]])
 
     def now(self) -> float:
-        return float(self.data.time)
+        current = float(self.data.time)
+        if not math.isfinite(current) or current < self._last_finite_time:
+            if not self._diverged:
+                self._latch_diverged(fallback_time=self._last_finite_time)
+            else:
+                self.data.time = self._last_finite_time
+            return self._last_finite_time
+        if not self._diverged and self._state_diverged():
+            self._latch_diverged(fallback_time=current)
+            return self._last_finite_time
+        self._last_finite_time = current
+        return current
+
+    def _latch_diverged(self, fallback_time: float | None = None) -> None:
+        """Latch divergence, preserve a monotonic finite clock, cut actuator power, and drain stale CAN replies."""
+        self._diverged = True
+        floor = self._last_finite_time
+        if fallback_time is not None and math.isfinite(fallback_time) and fallback_time > floor:
+            floor = fallback_time
+        after_time = float(self.data.time)
+        if not math.isfinite(after_time) or after_time < floor:
+            self.data.time = floor
+            now = floor
+        else:
+            now = after_time
+        self._last_finite_time = max(self._last_finite_time, now)
+        self._warn_counts = tuple(int(self.data.warning[w].number) for w in _DIVERGENCE_WARNINGS)
+        for node in self.actuators.values():
+            node.powered = False
+            node.output_torque(now)
+        for bus in self.buses.values():
+            with contextlib.suppress(BusError):
+                bus.receive()
 
     def step(self) -> None:
         """One physics step, with every actuator closing its own loop first, as the real ones do."""
         now = self.now()
+        if self._diverged:
+            return
         powered = self._motor_power_on()
         for joint in self.body.joints:
             self._sync(joint.name, joint.sign)
             node = self.actuators[joint.name]
             node.powered = powered
+            if self.battery_volts is not None:
+                node.bus_voltage = self.battery_volts
             self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(now)
             node.heat(self.model.opt.timestep)
+        before_warn = tuple(int(self.data.warning[w].number) for w in _DIVERGENCE_WARNINGS)
         mujoco.mj_step(self.model, self.data)
+        after_time = float(self.data.time)
+        warn_grew = any(
+            int(self.data.warning[w].number) > prev for w, prev in zip(_DIVERGENCE_WARNINGS, before_warn, strict=True)
+        )
+        bad_state = (
+            not math.isfinite(after_time)
+            or after_time < now
+            or not np.isfinite(self.data.qpos).all()
+            or not np.isfinite(self.data.qvel).all()
+        )
+        if warn_grew or bad_state:
+            self._latch_diverged(fallback_time=now)
+        elif after_time >= self._last_finite_time:
+            self._last_finite_time = after_time
 
     def sleep_until(self, until: float) -> None:
         began = time.perf_counter()
-        while self.now() < until - 1e-9:
+        now = self.now()
+        if not math.isfinite(until) and not self._diverged:
+            self._latch_diverged(fallback_time=now)
+        while not self.diverged and self.now() < until - 1e-9:
             self.step()
+        if self.diverged:
+            now = self.now()
+            if math.isfinite(until) and until > now:
+                # Physics is frozen after divergence (zero further mj_step calls and no clock rewind),
+                # while the monotonic clock still advances so control periods and callers make forward progress
+                # as SafeRobot/Supervisor trips immediately on hardware.diverged.
+                self.data.time = until
+                self._last_finite_time = max(self._last_finite_time, until)
+                now = until
+            for node in self.actuators.values():
+                node.powered = False
+                node.output_torque(now)
         self.pace(self.now())
         self.physics_seconds += time.perf_counter() - began
 
     def pace(self, until: float) -> None:
         """Realtime only: wait until the wall clock catches up with simulated time `until`. Steps no physics."""
-        if self.realtime:
+        if self.realtime and math.isfinite(until):
             ahead = until - (time.monotonic() - self._wall_start)
             if ahead > 0.0:
                 time.sleep(ahead)
@@ -193,7 +336,7 @@ class SimRobot:
                 self.resyncs += 1
 
     def read_imu(self) -> ImuSample | None:
-        if not self.imu_connected or not self.bridge_connected or self.now() <= self._imu_time:
+        if self.diverged or not self.imu_connected or not self.bridge_connected or self.now() <= self._imu_time:
             return None
         self._imu_time = self.now()
         quaternion = np.zeros(4)
@@ -231,13 +374,28 @@ class SimRobot:
         return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
 
     def _motor_power_on(self) -> bool:
+        if self.diverged:
+            return False
         return self.stop_wiring_broken or (not self.estop and not self.power_latched)
 
     def set_servo(self, name: str, angle: float) -> None:
-        self.data.ctrl[self._servo_ctrl[name]] = angle
+        idx = self._servo_ctrl[name]
+        value = float(angle)
+        if not math.isfinite(value):
+            raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}")
+        if self.diverged:
+            return
+        self.data.ctrl[idx] = value
 
     def servo_angles(self) -> dict[str, float]:
-        return {name: float(self.data.qpos[index]) for name, index in self._servo_qpos.items()}
+        if self.diverged:
+            return {}
+        out: dict[str, float] = {}
+        for name, index in self._servo_qpos.items():
+            angle = float(self.data.qpos[index])
+            if math.isfinite(angle):
+                out[name] = angle
+        return out
 
     def servo_faults(self) -> dict[str, str]:
         return dict(self.limp_servos)
@@ -245,9 +403,11 @@ class SimRobot:
     def close(self) -> None:
         for bus in self.buses.values():
             bus.close()
-        if self._render_thread is not None:
-            self._render_thread.stop()
-            self._render_thread = None
+        with self._render_lock:
+            self._closed = True
+            thread, self._render_thread = self._render_thread, None
+        if thread is not None:
+            thread.stop()
 
     def render(self, name: str, width: int = 640, height: int = 480, depth: bool | None = None) -> dict:
         """A frame from a camera: colour, or metres as float32 when `depth` is set. Unset, the 'depth' camera gives depth.
@@ -255,13 +415,21 @@ class SimRobot:
         An OpenGL context belongs to the thread that made it, and callers such as the daemon's RPC handlers and the
         MCP server run on many threads. So the renderer lives and dies on one thread of its own (RenderThread).
         """
-        if self._render_thread is None:
-            self._render_thread = RenderThread(self.model)
-            weakref.finalize(self, self._render_thread.stop)
+        if self.diverged:
+            raise RuntimeError("simulation diverged: restart the daemon")
+        with self._render_lock:
+            if self._closed:
+                raise RuntimeError("simulated robot is closed")
+            if self._render_thread is None:
+                self._render_thread = RenderThread(self.model)
+                weakref.finalize(self, self._render_thread.stop)
+            thread = self._render_thread
         depth = name == "depth" if depth is None else depth
-        return self._render_thread.call(lambda renderer: self._frame(renderer, name, depth), width, height)
+        return thread.call(lambda renderer: self._frame(renderer, name, depth), width, height)
 
     def _frame(self, renderer: mujoco.Renderer, name: str, depth: bool) -> dict:
+        if self.diverged:
+            raise RuntimeError("simulation diverged: restart the daemon")
         (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
         renderer.update_scene(self.data, camera=name)
         image = renderer.render()
@@ -282,13 +450,16 @@ class SimRobot:
 
     def tilt(self) -> float:
         """Angle between the base Z axis and vertical, radians."""
-        return float(np.arccos(np.clip(self.data.body("base").xmat[8], -1.0, 1.0)))
+        xmat = self.data.body("base").xmat
+        if not np.isfinite(xmat).all():
+            return math.nan
+        return float(np.arccos(np.clip(float(xmat[8]), -1.0, 1.0)))
 
     def joint_angle(self, name: str) -> float:
         return float(self.data.qpos[self._qpos[name]])
 
     def joint_torque(self, name: str) -> float:
-        return float(self.data.ctrl[self._ctrl[name]])
+        return float(self.data.actuator_force[self._ctrl[name]])
 
     def prop_position(self, name: str) -> np.ndarray:
         return self.data.body(name).xpos.copy()
@@ -296,15 +467,29 @@ class SimRobot:
     def grip_position(self, side: str) -> np.ndarray:
         return self.data.site(f"{side}_grip").xpos.copy()
 
+    def set_hand_payload(self, side: str, kg: float) -> None:
+        if self.diverged:
+            raise RuntimeError("simulation diverged: restart the daemon")
+        set_hand_payload(self.model, self.data, side, kg, bare=self._bare_hands[side])
+
     def phone_pose(self) -> list[float]:
-        """The chest phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
+        """The head phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
 
         MuJoCo's world is z up; ARKit's is y up with z toward the viewer, so (x, y, z) here is (x, z, -y) there.
-        Both put the camera looking down its own -z, image right +x, image up +y.
+        Both put the camera looking down its own -z, image right +x, image up +y. Returns [] when the simulation
+        has diverged or the camera transform is non-finite.
         """
+        if self.diverged:
+            return []
         camera = self.model.camera("phone_rear").id
+        cam_xmat = self.data.cam_xmat[camera]
+        cam_xpos = self.data.cam_xpos[camera]
+        if not (np.isfinite(cam_xmat).all() and np.isfinite(cam_xpos).all()):
+            return []
         to_arkit = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
         pose = np.eye(4)
-        pose[:3, :3] = to_arkit @ self.data.cam_xmat[camera].reshape(3, 3)
-        pose[:3, 3] = to_arkit @ self.data.cam_xpos[camera]
+        pose[:3, :3] = to_arkit @ cam_xmat.reshape(3, 3)
+        pose[:3, 3] = to_arkit @ cam_xpos
+        if not np.isfinite(pose).all():
+            return []
         return [float(v) for v in pose.T.reshape(-1)]

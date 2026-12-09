@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import os
 
 import pytest
 
@@ -14,13 +15,22 @@ from lowlevel.safety import LIMITS
 from spec.robot import LEG_JOINTS
 from tests import conftest
 from tools import walk_eval
+from tools.fetch_vendor import SOURCES as VENDOR_SOURCES
 
 pytestmark = pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="no walking policy is shipped")
 
-CAD = "cadquery" not in conftest.MISSING
-"""Only the gate's replay of the walking poses through cad.check needs the `cad` extra. The whole gate went through
-it, so without CadQuery every test of the walk, the torque gate and the carries was skipped (Neon review 2026-12-02,
-M10). Without it the replay alone is left out, and test_no_walking_pose_clashes_in_the_cad is the one skipped."""
+VENDOR_STEPS_PRESENT = all(
+    source.local_path(repo_path).exists()
+    for source in VENDOR_SOURCES
+    for repo_path, _ in source.files
+    if repo_path.lower().endswith((".stp", ".step"))
+)
+CAD = "cadquery" not in conftest.MISSING and (
+    os.environ.get(conftest.REQUIRE_CAD, "") not in ("", "0") or VENDOR_STEPS_PRESENT
+)
+"""Only the gate's replay of the walking poses through cad.check needs the `cad` extra and the gitignored vendor STEP
+models (CARBON-R10-4). Without them (unless TK1_REQUIRE_CAD is set) the replay alone is left out, so the 5 MuJoCo
+walking, torque and carry gate tests still run and only test_no_walking_pose_clashes_in_the_cad is skipped."""
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +53,9 @@ def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not CAD, reason="needs cadquery: uv sync --extra cad")
+@pytest.mark.skipif(
+    not CAD, reason="needs cadquery and vendor STEP files: uv sync --extra cad && uv run python -m tools.fetch_vendor"
+)
 def test_no_walking_pose_clashes_in_the_cad(gate) -> None:
     assert " 0 clash(es)" in gate[1] and "CLASH" not in gate[1], gate[1]
 
@@ -288,3 +300,517 @@ def test_paced_laps_rest_as_the_thermal_model_allows_and_do_not_build_up() -> No
     assert walked + 3 * rest - 1.0 <= result.seconds <= walked + 3 * longest + 1.0
     worst = max(result.allowance, key=result.allowance.get)
     assert result.allowance[worst] < 0.5 * LIMITS.overload_trip, "rests that drain each lap keep the tally flat"
+
+
+def test_walk_eval_fails_closed_on_nan_and_rejects_short_seconds(monkeypatch, capsys) -> None:
+    """CARBON-R2-4: Segment.ok, Start.ok, Result.torque_failures, and carry() must fail closed on non-finite values,
+    Odometer.velocity() must guard duration <= 0 without RuntimeWarning, and short/invalid --seconds must be rejected."""
+    import math
+    import warnings
+
+    from sim.world import SimRobot
+
+    # 1. Segment.ok rejects NaN and +/-Inf achieved speeds (both commanded != 0 and stand == 0)
+    assert not walk_eval.Segment("stand", (0.0, 0.0, 0.0), (math.nan, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("forward", (0.3, 0.0, 0.0), (math.nan, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("forward", (0.3, 0.0, 0.0), (math.inf, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("forward", (0.3, 0.0, 0.0), (-math.inf, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("stand", (0.0, 0.0, 0.0), (0.0, math.nan, 0.0)).ok
+
+    # 2. Start.ok rejects NaN and +Inf achieved speed
+    assert not walk_eval.Start((0.2, 0.0, 0.0), math.nan, "").ok
+    assert not walk_eval.Start((0.2, 0.0, 0.0), math.inf, "").ok
+
+    # 3. Result.torque_failures fails closed on NaN / Inf RMS or peak
+    base_rms = {j.name: 1.0 for j in LEG_JOINTS}
+    base_peak = {j.name: 2.0 for j in LEG_JOINTS}
+    nan_rms = walk_eval.Result(True, "", (), {**base_rms, "left_knee": math.nan}, base_peak)
+    assert any("left_knee" in f and "RMS" in f for f in nan_rms.torque_failures), nan_rms.torque_failures
+    nan_peak = walk_eval.Result(True, "", (), base_rms, {**base_peak, "right_hip_pitch": math.nan})
+    assert any("right_hip_pitch" in f and "peak" in f for f in nan_peak.torque_failures), nan_peak.torque_failures
+    inf_rms = walk_eval.Result(True, "", (), {**base_rms, "left_ankle_pitch": math.inf}, base_peak)
+    assert any("left_ankle_pitch" in f for f in inf_rms.torque_failures), inf_rms.torque_failures
+
+    # 4. Odometer.velocity() with zero duration returns NaN cleanly without RuntimeWarning
+    sim = SimRobot()
+    try:
+        odometer = walk_eval.Odometer(sim)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            vel = odometer.velocity()
+        assert all(math.isnan(v) for v in vel)
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    finally:
+        sim.close()
+
+    # 5. Short / non-positive / non-finite seconds rejected cleanly by run(), carry(), and main()
+    for bad in (0.0, 0.05, -1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.run(DEFAULT_POLICY, bad)
+    for bad in (0.0, 0.001, -0.5, math.nan, math.inf):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.carry(DEFAULT_POLICY, seconds=bad)
+
+    assert walk_eval.main(["--seconds", "0.0"]) == 2
+    assert walk_eval.main(["--seconds", "0.05"]) == 2
+    assert walk_eval.main(["--seconds", "nan"]) == 2
+    capsys.readouterr()
+
+    # 6. carry() fails closed if recorded torques contain NaN
+    monkeypatch.setattr(
+        walk_eval.Torques,
+        "rms",
+        lambda self: {name: (math.nan if name == "left_knee" else 0.0) for name in self.samples},
+    )
+    monkeypatch.setattr(walk_eval.Torques, "peak", lambda self: {name: 0.0 for name in self.samples})
+    failures, _summary = walk_eval.carry(DEFAULT_POLICY, seconds=0.1, side="left")
+    assert any("left_knee" in f for f in failures), failures
+
+
+def test_walk_eval_stress_validates_seconds_and_stalls_and_main_validates_rest(monkeypatch, capsys) -> None:
+    """CARBON-R3-4: stress() must reject seconds < 1.0 or non-finite, fail closed on stalled < 2.0 s runs, and
+    main()/lap_schedule() must reject negative or non-finite --rest."""
+    import math
+
+    import numpy as np
+
+    # 1. stress() rejects non-positive, short (< 1.0 s), and non-finite seconds
+    for bad in (0.0, -1.0, 0.5, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("bad"), seconds=bad)
+
+    # 2. stress() fails closed on a stalled short (< 2.0 s) run instead of returning (True, 'walked 0.0 m...')
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval.SimRobot, "base_position", lambda self: np.array([0.0, 0.0, 0.5]))
+        ok, detail = walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("stalled"), seconds=1.5)
+        assert not ok and "stalled" in detail.lower(), (ok, detail)
+
+    # 3. lap_schedule() and main() reject negative and non-finite --rest with exit code 2
+    for bad_rest in (-5.0, -0.01, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="rest"):
+            walk_eval.lap_schedule(bad_rest)
+
+    for raw in ("nan", "inf", "-inf", "-5"):
+        assert walk_eval.main(["--long", f"--rest={raw}"]) == 2, raw
+    assert walk_eval.main(["--long", "--rest", "-5"]) == 2
+    capsys.readouterr()
+
+
+def test_walk_eval_thermal_rest_and_endurance_fail_closed_on_non_finite(capsys) -> None:
+    """NEON-R4-2 & CARBON-R4-4: thermal_rest(), Endurance.ok/slope/seconds_to_trip, endurance() peak,
+    and report_endurance() must fail closed on NaN/+Inf/-Inf instead of reporting 0 s rest, ok=True,
+    or 'trips after: never'."""
+    import math
+
+    ankle = next(j for j in LEG_JOINTS if j.name == "right_ankle_pitch")
+    non_finite = (math.nan, math.inf, -math.inf)
+
+    # 1. thermal_rest() returns inf on non-finite gained allowance or non-finite torque
+    for bad in non_finite:
+        assert math.isinf(walk_eval.thermal_rest({ankle.name: bad}, {})), bad
+        assert math.isinf(walk_eval.thermal_rest({ankle.name: 0.1}, {ankle.name: bad})), bad
+        assert math.isinf(walk_eval.thermal_rest({ankle.name: 0.0}, {ankle.name: bad})), bad
+    # Finite net cooling (used <= 0) still needs 0 s rest
+    assert walk_eval.thermal_rest({ankle.name: -0.01}, {ankle.name: 0.0}) == 0.0
+
+    # 2. Endurance.ok, slope(), seconds_to_trip(), and report_endurance() fail closed on NaN/Inf
+    finite_map = {j.name: 0.0 for j in LEG_JOINTS}
+    for bad in non_finite:
+        e_allow = walk_eval.Endurance(
+            "bad-allow",
+            10.0,
+            "",
+            {**finite_map, "left_knee": bad},
+            rms=finite_map,
+        )
+        assert not e_allow.ok, bad
+        assert math.isnan(e_allow.slope("left_knee")), bad
+        assert math.isnan(e_allow.seconds_to_trip("left_knee")), bad
+        walk_eval.report_endurance(e_allow)
+        out = capsys.readouterr().out
+        assert "ok, " not in out, out
+        knee_line = next(line for line in out.splitlines() if "left_knee" in line)
+        assert "never" not in knee_line, knee_line
+
+        e_rms = walk_eval.Endurance(
+            "bad-rms",
+            10.0,
+            "",
+            finite_map,
+            rms={**finite_map, "left_knee": bad},
+        )
+        assert not e_rms.ok, bad
+
+        e_secs = walk_eval.Endurance("bad-secs", bad, "", finite_map, rms=finite_map)
+        assert not e_secs.ok and math.isnan(e_secs.slope("left_knee")) and math.isnan(e_secs.seconds_to_trip("left_knee"))
+
+        e_peak = walk_eval.Endurance("bad-peak", 10.0, "", finite_map, peak=bad, rms=finite_map)
+        assert not e_peak.ok, bad
+
+        e_wait = walk_eval.Endurance("bad-wait", 10.0, "", finite_map, longest_wait=bad, rms=finite_map)
+        assert not e_wait.ok, bad
+
+        e_hot = walk_eval.Endurance("bad-hot", 10.0, "", finite_map, hottest=("left_knee", bad), rms=finite_map)
+        assert not e_hot.ok, bad
+
+    # 3. endurance() must propagate NaN into result.peak (not let max(0.0, nan) drop it) and fail result.ok
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop.robot.supervisor.overload["left_knee"] = math.nan
+        res = walk_eval.endurance("nan-overload", loop, [((0.0, 0.0, 0.0), 0.1)])
+        assert not res.ok, res
+        assert math.isnan(res.peak), res.peak
+    finally:
+        loop.hardware.close()
+
+    # 4. OPUS-R5-2: direct _hottest() call must detect a non-first NaN joint temperature (not let max() hide it)
+    from types import SimpleNamespace
+
+    stub_joints = [SimpleNamespace(name="left_hip_yaw"), SimpleNamespace(name="left_knee"), SimpleNamespace(name="left_ankle_pitch")]
+    stub_loop = SimpleNamespace(
+        body=SimpleNamespace(joints=stub_joints),
+        robot=SimpleNamespace(
+            states={
+                "left_hip_yaw": SimpleNamespace(temperature=35.0),
+                "left_knee": SimpleNamespace(temperature=math.nan),
+                "left_ankle_pitch": SimpleNamespace(temperature=40.0),
+            }
+        ),
+    )
+    hot = walk_eval._hottest(stub_loop)  # type: ignore[arg-type]
+    assert hot[0] == "left_knee" and math.isnan(hot[1]), hot
+    assert not walk_eval.Endurance("hot-nan", 10.0, "", finite_map, hottest=hot, rms=finite_map).ok
+
+
+def test_walk_eval_r5_overflow_nan_wait_standing_trip_and_negative_seconds(monkeypatch) -> None:
+    """NEON-R5-3 & CARBON-R5-4:
+    1. thermal_rest() returns inf without OverflowError on huge finite torque (1e200 / -1e200).
+    2. begin_walking(wait=True) breaks cleanly instead of looping infinitely on persistent NaN overload.
+    3. standing_torque() and lap_rest() fail closed (nan torque / inf rest) when supervisor trips during settle.
+    4. Endurance.slope() / seconds_to_trip() return nan on negative seconds, zero seconds with non-zero usage, or
+       overflow, and Endurance.ok rejects refused=True or missing leg joints in allowance."""
+    import math
+
+    # 1. thermal_rest() does not raise OverflowError on huge finite torque
+    for huge in (1e200, -1e200):
+        assert math.isinf(walk_eval.thermal_rest({"right_ankle_pitch": 0.1}, {"right_ankle_pitch": huge})), huge
+
+    # 2. begin_walking(wait=True) breaks cleanly on persistent NaN overload (first joint and later joint)
+    for joint_name in ("left_hip_yaw", "right_ankle_pitch"):
+        loop = walk_eval.standing(DEFAULT_POLICY)
+        try:
+            loop.robot.supervisor.overload[joint_name] = math.nan
+            orig_run, calls = loop.run, [0]
+
+            def guarded_run(s, orig=orig_run, c=calls, lp=loop, jn=joint_name):
+                c[0] += 1
+                if c[0] > 2:
+                    raise RuntimeError("infinite loop in begin_walking on persistent NaN overload")
+                orig(s)
+                lp.robot.supervisor.overload[jn] = math.nan
+
+            loop.run = guarded_run
+            refused = walk_eval.begin_walking(loop, wait=True)
+            assert refused is not None, joint_name
+            assert calls[0] <= 2, (joint_name, calls[0])
+        finally:
+            loop.hardware.close()
+
+    # 3. standing_torque() fails closed on tripped supervisor so thermal_rest() returns inf (not finite 61 s)
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop.hardware.estop = True
+        st = walk_eval.standing_torque(loop, seconds=0.2)
+        assert all(math.isnan(v) for v in st.values()), st
+        assert math.isinf(walk_eval.thermal_rest({"right_ankle_pitch": 0.1}, st))
+    finally:
+        loop.hardware.close()
+
+    # 4. lap_rest() fails closed (inf rest + tripped lap) if supervisor trips during walk-to-stand settle
+    orig_standing_torque = walk_eval.standing_torque
+
+    def tripped_standing_torque(lp, seconds: float = 2.0):
+        lp.hardware.estop = True
+        return orig_standing_torque(lp, seconds=0.2)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "standing_torque", tripped_standing_torque)
+        rest, lap = walk_eval.lap_rest(DEFAULT_POLICY, metres=0.5)
+    assert math.isinf(rest) and not lap.ok and lap.tripped, (rest, lap)
+
+    # 5. Endurance.slope() / seconds_to_trip() / ok fail closed on negative seconds, 0s with nonzero used, overflow,
+    #    refused=True, and incomplete allowance
+    finite_map = {j.name: 0.5 for j in LEG_JOINTS}
+    e_neg = walk_eval.Endurance("neg", -5.0, "", finite_map, rms=finite_map)
+    assert not e_neg.ok
+    assert math.isnan(e_neg.slope("left_knee"))
+    assert math.isnan(e_neg.seconds_to_trip("left_knee"))
+
+    e_zero_used = walk_eval.Endurance("zero-used", 0.0, "", finite_map, rms=finite_map)
+    assert math.isnan(e_zero_used.slope("left_knee"))
+    assert math.isnan(e_zero_used.seconds_to_trip("left_knee"))
+
+    zero_map = {j.name: 0.0 for j in LEG_JOINTS}
+    e_zero_clean = walk_eval.Endurance("zero-clean", 0.0, "", zero_map, rms=zero_map)
+    assert e_zero_clean.ok
+    assert e_zero_clean.slope("left_knee") == 0.0
+    assert math.isinf(e_zero_clean.seconds_to_trip("left_knee"))
+
+    e_overflow = walk_eval.Endurance("overflow", 1e-308, "", {**zero_map, "left_knee": 1e308}, rms=zero_map)
+    assert math.isnan(e_overflow.slope("left_knee"))
+    assert math.isnan(e_overflow.seconds_to_trip("left_knee"))
+
+    e_refused = walk_eval.Endurance("refused", 10.0, "", zero_map, refused=True, rms=zero_map)
+    assert not e_refused.ok
+
+    e_empty = walk_eval.Endurance("empty", 10.0, "", {}, rms=zero_map)
+    assert not e_empty.ok
+
+
+def test_walk_eval_r6_fails_closed_on_late_sim_divergence(monkeypatch) -> None:
+    """NEON-R6-3 & CARBON-R6-3: standing_torque sampling loop, carry, run, starts, stress, lap_rest, standing, and
+    endurance must fail closed immediately on sim.diverged even within the 50 ms Supervisor timeout window."""
+    import math
+
+    from sim.world import SimRobot
+
+    orig_step = SimRobot.step
+
+    def inject_at(trigger_time: float):
+        def stepped(self):
+            if self.now() >= trigger_time and not self.diverged:
+                self.data.qvel[0] = 1e12
+            orig_step(self)
+
+        return stepped
+
+    # 1. standing_torque sampling loop: divergence on sampling tick 1 (< 50 ms window) returns all-NaN torques
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        trigger = loop.hardware.now() + RAMP_SECONDS + 0.008
+        with monkeypatch.context() as patch:
+            patch.setattr(SimRobot, "step", inject_at(trigger))
+            st = walk_eval.standing_torque(loop, seconds=0.04)
+        assert loop.hardware.diverged is True
+        assert all(math.isnan(v) for v in st.values()), st
+        assert math.isinf(walk_eval.thermal_rest({"right_ankle_pitch": 0.1}, st))
+    finally:
+        loop.hardware.close()
+
+    # 2. carry: divergence within the final 20 ms of a short walk fails closed
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(4.020))
+        failures, _summary = walk_eval.carry(DEFAULT_POLICY, seconds=0.04, side="left")
+    assert failures and any("simulation diverged" in f for f in failures), failures
+
+    # 3. run: divergence in the final 20 ms of a 1.0 s run fails closed (survived=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(3.985))
+        res = walk_eval.run(DEFAULT_POLICY, seconds=1.0)
+    assert not res.survived and "simulation diverged" in res.fault, res
+
+    # 4. starts: divergence in the final 20 ms of the 4.0 s odometer window fails closed
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "START_GRID", (walk_eval.START_GRID[0],))
+        patch.setattr(SimRobot, "step", inject_at(8.485))
+        started = walk_eval.starts(DEFAULT_POLICY)
+    assert len(started) == 1 and not started[0].ok and "simulation diverged" in started[0].fell, started
+
+    # 5. stress: divergence in the final 20 ms of a 1.0 s run fails closed
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(3.985))
+        ok, detail = walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("late-div"), seconds=1.0)
+    assert not ok and "simulation diverged" in detail, (ok, detail)
+
+    # 6. lap_rest: divergence during standing_torque sampling fails closed with inf rest and tripped lap
+    orig_st = walk_eval.standing_torque
+
+    def diverged_st(lp, seconds: float = 2.0):
+        def stepped_in_sample(self):
+            if lp.behaviour == Behaviour.STAND and self.now() >= lp._ramp_start + RAMP_SECONDS + 0.008 and not self.diverged:
+                self.data.qvel[0] = 1e12
+            orig_step(self)
+
+        with monkeypatch.context() as p:
+            p.setattr(SimRobot, "step", stepped_in_sample)
+            return orig_st(lp, seconds=0.04)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "standing_torque", diverged_st)
+        rest, lap = walk_eval.lap_rest(DEFAULT_POLICY, metres=0.5)
+    assert math.isinf(rest) and not lap.ok and "simulation diverged" in lap.tripped, (rest, lap)
+
+    # 7. standing: divergence in the final 20 ms of stand settle raises RuntimeError
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(2.985))
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            walk_eval.standing(DEFAULT_POLICY)
+
+    # 8. endurance: pre-existing divergence fails closed even on a 0 s phase or empty schedule
+    loop2 = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop2.hardware.data.qvel[0] = 1e12
+        loop2.hardware.step()
+        assert loop2.hardware.diverged is True
+        e_empty_div = walk_eval.endurance("pre-div-empty", loop2, [])
+        assert not e_empty_div.ok and "simulation diverged" in e_empty_div.tripped, e_empty_div
+        e_zero_div = walk_eval.endurance("pre-div-zero", loop2, [((0.3, 0.0, 0.0), 0.0)])
+        assert not e_zero_div.ok and not e_zero_div.refused and "simulation diverged" in e_zero_div.tripped, e_zero_div
+    finally:
+        loop2.hardware.close()
+
+
+def test_walk_eval_opus_r6_2_endurance_and_standing_torque_report_simulation_diverged() -> None:
+    """OPUS-R6-2: walk_eval.endurance() must immediately report tripped == 'simulation diverged' (not 'no IMU data')
+    on physics divergence, and standing_torque() must exit immediately without advancing the full 2 s ramp."""
+    import math
+
+    # 1. Opus R6 P11 recipe: NaN qvel before endurance() reports exact 'simulation diverged' immediately
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop.run(0.5)
+        loop.hardware.data.qvel[:] = math.nan
+        res = walk_eval.endurance("diverge-p11", loop, [((0.0, 0.0, 0.0), 1.0)])
+        assert not res.ok and res.tripped == "simulation diverged", res
+        assert res.seconds <= 0.02, res.seconds
+
+        # 2. Pre-diverged standing_torque() exits immediately with 0.0 s clock advance and all-NaN torques
+        t0 = loop.hardware.now()
+        st = walk_eval.standing_torque(loop, seconds=0.2)
+        assert all(math.isnan(v) for v in st.values()), st
+        assert loop.hardware.now() == t0, (loop.hardware.now(), t0)
+    finally:
+        loop.hardware.close()
+
+    # 3. Direct pre-tick divergence (sim.diverged=True while supervisor is still RUNNING):
+    #    both endurance() and standing_torque() must fail closed with 0.0 s elapsed (kills dropping _diverged checks)
+    loop_pre = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop_pre.run(0.5)
+        loop_pre.hardware.data.qvel[:] = math.nan
+        loop_pre.hardware.step()
+        assert loop_pre.hardware.diverged is True
+        t_pre = loop_pre.hardware.now()
+        st_pre = walk_eval.standing_torque(loop_pre, seconds=0.2)
+        assert all(math.isnan(v) for v in st_pre.values()), st_pre
+        assert loop_pre.hardware.now() == t_pre, (loop_pre.hardware.now(), t_pre)
+        res_pre = walk_eval.endurance("pre-tick-div", loop_pre, [((0.0, 0.0, 0.0), 1.0)])
+        assert not res_pre.ok and res_pre.tripped == "simulation diverged", res_pre
+        assert res_pre.seconds == 0.0, res_pre.seconds
+    finally:
+        loop_pre.hardware.close()
+
+    # 4. Fresh NaN qvel right before standing_torque() exits on the first ramp tick (not after the full 2 s ramp)
+    loop2 = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop2.run(0.5)
+        t_start = loop2.hardware.now()
+        loop2.hardware.data.qvel[:] = math.nan
+        st2 = walk_eval.standing_torque(loop2, seconds=0.2)
+        assert all(math.isnan(v) for v in st2.values()), st2
+        assert loop2.hardware.diverged is True
+        assert loop2.hardware.now() - t_start <= 0.02, loop2.hardware.now() - t_start
+    finally:
+        loop2.hardware.close()
+
+
+def test_walk_eval_opus_r9_3_bounds_huge_seconds_rest_and_guards_clock_runs_standing(monkeypatch, capsys) -> None:
+    """OPUS-R9-3: --seconds and --rest enforce finite upper bounds (preventing OverflowError/hang with exit 2 and no
+    simulation, and ValueError for library callers), and standing() failures in clock_runs/gate_runs return a tripped
+    Endurance so the legs gate and verdict still print."""
+    import math
+    from types import SimpleNamespace
+
+    # 1. CLI rejects huge --seconds / --rest with exit code 2 without starting any simulation
+    def must_not_run(*_a, **_k):
+        raise AssertionError("simulation must not start for out-of-range CLI arguments")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "run", must_not_run)
+        patch.setattr(walk_eval, "clock_runs", must_not_run)
+        patch.setattr(walk_eval, "gate_runs", must_not_run)
+        assert walk_eval.main(["--seconds", "1e308"]) == 2
+        assert walk_eval.main(["--seconds", "1e9"]) == 2
+        assert walk_eval.main(["--rest", "1e308", "--long"]) == 2
+        assert walk_eval.main(["--rest", "1e9", "--long"]) == 2
+    err = capsys.readouterr().err
+    assert "--seconds" in err and "--rest" in err
+
+    # 2. Library entry points reject huge finite durations with ValueError (never OverflowError)
+    dummy_loop = SimpleNamespace(
+        hardware=SimpleNamespace(diverged=False, now=lambda: 0.0),
+        robot=SimpleNamespace(supervisor=SimpleNamespace(mode=None, overload={})),
+    )
+    for huge in (1e308, 1e9, walk_eval.MAX_SECONDS + 1.0):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.run(DEFAULT_POLICY, huge)
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("huge"), seconds=huge)
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.carry(DEFAULT_POLICY, seconds=huge)
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.standing_torque(dummy_loop, seconds=huge)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.endurance("huge", dummy_loop, [((0.0, 0.0, 0.0), huge)])  # type: ignore[arg-type]
+    for huge_rest in (1e308, 1e9, walk_eval.MAX_REST + 1.0):
+        with pytest.raises(ValueError, match="rest"):
+            walk_eval.lap_schedule(huge_rest)
+        with pytest.raises(ValueError, match="rest"):
+            walk_eval.clock_runs(DEFAULT_POLICY, rest=huge_rest)
+
+    # 3. standing() raising RuntimeError during the first clock_run does not abort before legs gate & verdict print
+    quick = walk_eval.Result(
+        True, "", (), {j.name: 0.0 for j in LEG_JOINTS}, {j.name: 0.0 for j in LEG_JOINTS}
+    )
+    ok_endurance = walk_eval.Endurance(
+        "ok",
+        1.0,
+        "",
+        {j.name: 0.0 for j in LEG_JOINTS},
+        rms={j.name: 0.0 for j in LEG_JOINTS},
+    )
+    fail_endurance = dataclasses.replace(ok_endurance, name="legs gate fail", tripped="tripped in gate")
+
+    calls = [0]
+
+    def stand_first_raises(_policy_path):
+        calls[0] += 1
+        if calls[0] == 1:
+            raise RuntimeError("the simulated robot diverged while standing: simulation diverged")
+        return SimpleNamespace(hardware=SimpleNamespace(close=lambda: None))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "run", lambda *a, **k: quick)
+        patch.setattr(walk_eval, "starts", lambda *a, **k: [])
+        patch.setattr(walk_eval, "carry", lambda *a, **k: ([], "skipped"))
+        patch.setattr(walk_eval, "gait_clashes", lambda poses: [])
+        patch.setattr(walk_eval, "standing", stand_first_raises)
+        patch.setattr(walk_eval, "endurance", lambda name, *_a, **_k: dataclasses.replace(ok_endurance, name=name))
+        patch.setattr(walk_eval, "gate_runs", lambda _p: [fail_endurance])
+        code = walk_eval.main(["--long"])
+    out = capsys.readouterr().out
+    assert code == 1, out
+    assert "simulation diverged" in out, out
+    assert "the legs gate (any trip or refusal fails):" in out, out
+    assert "legs gate fail" in out and "NOT passing" in out, out
+
+    # 4. clock_runs() directly returns a tripped Endurance for failed standing() and report_endurance handles it cleanly
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            walk_eval,
+            "standing",
+            lambda _p: (_ for _ in ()).throw(RuntimeError("stand exploded")),
+        )
+        results = walk_eval.clock_runs(DEFAULT_POLICY, rest=10.0)
+        assert len(results) == 3
+        for item in results:
+            assert not item.ok and item.tripped == "stand exploded", item
+            walk_eval.report_endurance(item)
+        # gate_runs() also fails closed cleanly without uncaught traceback when standing() raises
+        gate_results = walk_eval.gate_runs(DEFAULT_POLICY)
+        assert len(gate_results) == 2
+        for item in gate_results:
+            assert not item.ok and item.tripped == "stand exploded", item
+            assert math.isnan(item.peak)
+            walk_eval.report_endurance(item)
+    capsys.readouterr()

@@ -7,11 +7,17 @@ if its oracle succeeds and an agent that does nothing fails (tests/test_kinebenc
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import os
 import re
-from collections.abc import Callable
+import tempfile
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -148,18 +154,149 @@ def _hanging(side: str) -> dict[str, float]:
     return {f"{side}_{name}": 0.0 for name in (*ARM_ORDER, "wrist_roll")}
 
 
-@lru_cache(maxsize=4096)
+_REACH_LOCK = threading.Lock()
+_REACH_CACHE: dict[str, bool] | None = None
+_REACH_LOADED_PATH: Path | None = None
+_REACH_PATH: Path | None = None
+_FLOAT_RE = r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_REACH_KEY_RE = re.compile(
+    rf"^(?:g:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}"
+    rf"|p:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}:{_FLOAT_RE})$"
+)
+
+
+def _canon(value: float) -> float:
+    return 0.0 if value == 0.0 else float(value)
+
+
+def _reach_cache_dir() -> Path:
+    override = os.environ.get("TK1_REACH_CACHE_DIR")
+    if override:
+        return Path(override)
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "tk1"
+
+
+@lru_cache(maxsize=1)
+def _reach_digest() -> str:
+    import skills.kinematics as skills_kinematics
+    import skills.robot as skills_robot
+    import spec.actuators as spec_actuators
+    import spec.kinematics as spec_kinematics
+    import spec.robot as spec_robot
+
+    digest = hashlib.sha256()
+    for module_file in (
+        Path(spec_actuators.__file__ or ""),
+        Path(spec_robot.__file__ or ""),
+        Path(spec_kinematics.__file__ or ""),
+        Path(skills_kinematics.__file__ or ""),
+        Path(skills_robot.__file__ or ""),
+        Path(__file__).resolve(),
+    ):
+        digest.update(module_file.read_bytes())
+    digest.update(f"{TABLE_TOP}:{DROP}:{STAND.base_height}".encode())
+    return digest.hexdigest()[:16]
+
+
+def _reach_cache_path() -> Path:
+    if _REACH_PATH is not None:
+        return _REACH_PATH
+    return _reach_cache_dir() / f"kinebench-reach-{_reach_digest()}.json"
+
+
+def _load_reach_cache(path: Path) -> dict[str, bool]:
+    try:
+        if not path.exists():
+            return {}
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {
+        k: v
+        for k, v in loaded.items()
+        if isinstance(k, str) and _REACH_KEY_RE.match(k) is not None and isinstance(v, bool)
+    }
+
+
+def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
+    tmp_name: str | None = None
+    try:
+        cache_dir = _reach_cache_dir()
+        existed = path.parent.exists()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not existed and path.parent == cache_dir:
+            os.chmod(path.parent, 0o700)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cache, fh, allow_nan=False)
+        os.replace(tmp_name, path)
+        tmp_name = None
+    except OSError:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _reset_reach_cache(path: Path | None = None) -> None:
+    """Clear in-memory reach caches and optionally point the disk cache at `path` (for test isolation)."""
+    global _REACH_CACHE, _REACH_LOADED_PATH, _REACH_PATH
+    with _REACH_LOCK:
+        _REACH_CACHE = None
+        _REACH_LOADED_PATH = None
+        _REACH_PATH = path
+        _reach_digest.cache_clear()
+
+
+def _reach_lookup(key: str, compute: Callable[[], bool]) -> bool:
+    global _REACH_CACHE, _REACH_LOADED_PATH
+    with _REACH_LOCK:
+        path = _reach_cache_path()
+        if _REACH_CACHE is None or _REACH_LOADED_PATH != path:
+            _REACH_CACHE = _load_reach_cache(path)
+            _REACH_LOADED_PATH = path
+        if key in _REACH_CACHE:
+            return _REACH_CACHE[key]
+    value = bool(compute())
+    with _REACH_LOCK:
+        path = _reach_cache_path()
+        if _REACH_CACHE is None or _REACH_LOADED_PATH != path:
+            _REACH_CACHE = _load_reach_cache(path)
+            _REACH_LOADED_PATH = path
+        _REACH_CACHE[key] = value
+        _save_reach_cache(path, _REACH_CACHE)
+    return value
+
+
 def _graspable(x: float, y: float, kind: Kind) -> bool:
     side = "left" if y >= 0.0 else "right"
-    target = np.array([x, y, TABLE_TOP + kind.half_height - STAND.base_height])
-    return grasp_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
+    x_val, y_val = _canon(x), _canon(y)
+    half_h, width = _canon(kind.half_height), _canon(kind.width)
+    key = f"g:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}"
+
+    def compute() -> bool:
+        target = np.array([x_val, y_val, TABLE_TOP + half_h - STAND.base_height])
+        return grasp_plan(side, target, width, _hanging(side)) is not None  # type: ignore[arg-type]
+
+    return _reach_lookup(key, compute)
 
 
-@lru_cache(maxsize=4096)
 def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
     side = "left" if y >= 0.0 else "right"
-    target = np.array([x, y, top + kind.half_height + DROP - STAND.base_height])
-    return place_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
+    x_val, y_val, top_val = _canon(x), _canon(y), _canon(top)
+    half_h, width = _canon(kind.half_height), _canon(kind.width)
+    key = f"p:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}:{top_val!r}"
+
+    def compute() -> bool:
+        target = np.array([x_val, y_val, top_val + half_h + DROP - STAND.base_height])
+        return place_plan(side, target, width, _hanging(side)) is not None  # type: ignore[arg-type]
+
+    return _reach_lookup(key, compute)
 
 
 def _spot(
@@ -195,12 +332,47 @@ def _rest(episode: Episode, item: Item) -> np.ndarray:
     return np.array([*item.xy, TABLE_TOP + item.kind.half_height])
 
 
+def _finite_state(episode: Episode, items: Sequence[Item] = ()) -> bool:
+    """True only when simulation has not diverged and clock, physics state, base pose, and named props are finite."""
+    sim = episode.sim
+    if getattr(sim, "diverged", False):
+        return False
+    data = sim.data
+    if not (
+        math.isfinite(float(sim.now()))
+        and math.isfinite(float(sim.tilt()))
+        and math.isfinite(float(sim.base_height()))
+        and np.isfinite(sim.base_position()).all()
+        and np.isfinite(data.body(BASE).xmat).all()
+        and np.isfinite(data.qpos).all()
+        and np.isfinite(data.qvel).all()
+        and np.isfinite(data.xpos).all()
+        and np.isfinite(data.xmat).all()
+    ):
+        return False
+    for item in items:
+        if not (
+            np.isfinite(sim.prop_position(item.name)).all()
+            and np.isfinite(data.body(item.name).xmat).all()
+            and np.isfinite(data.joint(item.name).qvel).all()
+        ):
+            return False
+    return True
+
+
 def _lifted(episode: Episode, item: Item) -> bool:
-    return bool(episode.sim.prop_position(item.name)[2] > TABLE_TOP + item.kind.half_height + 0.03)
+    pos = episode.sim.prop_position(item.name)
+    return bool(np.isfinite(pos).all() and pos[2] > TABLE_TOP + item.kind.half_height + 0.03)
 
 
 def _upright(episode: Episode, name: str) -> bool:
-    return bool(episode.sim.data.body(name).xmat[8] > math.cos(math.radians(15.0)))
+    body = episode.sim.data.body(name)
+    xmat = body.xmat
+    return bool(
+        np.isfinite(body.xpos).all()
+        and np.isfinite(xmat).all()
+        and float(xmat[8]) > math.cos(math.radians(15.0))
+    )
 
 
 SETTLE = 1.0
@@ -209,6 +381,8 @@ in flight or still sliding comes to rest first: the scorers judged the instant `
 2026-12-02, M13). Short, as a held object creeps out of the simulated jaws after 11 to 15 s."""
 STILL = 0.02
 """m/s. A placed object moving faster than this is not standing on its pad."""
+STAND_MIN_HEIGHT = 0.28
+"""m. Minimum legged base height considered upright, matching WalkEnv's fall check (sim/train/env.py)."""
 
 
 def _touching(episode: Episode, item: Item) -> tuple[bool, bool]:
@@ -230,9 +404,13 @@ def _touching(episode: Episode, item: Item) -> tuple[bool, bool]:
 
 def _on_pad(episode: Episode, item: Item, pad: Pad) -> bool:
     centre = episode.sim.prop_position(item.name)
+    qvel = episode.sim.data.joint(item.name).qvel
+    if not (np.isfinite(centre).all() and np.isfinite(qvel).all()):
+        return False
     inside = all(abs(centre[i] - pad.xy[i]) < pad.half for i in (0, 1))
     resting = abs(centre[2] - (pad.top + item.kind.half_height)) < 0.01
-    still = float(np.linalg.norm(episode.sim.data.joint(item.name).qvel[:3])) < STILL
+    speed = float(np.linalg.norm(qvel[:3]))
+    still = math.isfinite(speed) and speed < STILL
     return inside and resting and still and _upright(episode, item.name)
 
 
@@ -247,8 +425,13 @@ def _disturbed(episode: Episode, items: list[Item], keep: set[str]) -> list[str]
     for item in items:
         if item.name in keep:
             continue
-        moved = np.linalg.norm(episode.sim.prop_position(item.name) - _rest(episode, item))
-        if moved > 0.05 or not _upright(episode, item.name):
+        pos = episode.sim.prop_position(item.name)
+        moved = float(np.linalg.norm(pos - _rest(episode, item)))
+        if (
+            not (np.isfinite(pos).all() and math.isfinite(moved))
+            or moved > 0.05
+            or not _upright(episode, item.name)
+        ):
             out.append(item.label)
     return out
 
@@ -287,11 +470,11 @@ def _pick_named_setup(rng: np.random.Generator) -> Setup:
     )
 
 
-def _pick_named_score(episode: Episode) -> Score:
-    """Held means up, touched by the robot and by nothing else, with the robot running: a target set down on another
-    object scored 'holding' with both hands empty (Neon review 2026-12-02, M13)."""
-    episode.settle(SETTLE)
+def _pick_named_score_settled(episode: Episode) -> Score:
+    """Score a pick-named episode on its already-settled state."""
     items, target = episode.setup.truth["items"], episode.setup.truth["target"]
+    if not _finite_state(episode, items):
+        return Score(False, 0.0, "non-finite simulation state")
     knocked = _disturbed(episode, items, {target.name})
     if not _lifted(episode, target):
         return Score(False, 0.0, f"the {target.label} is not held up")
@@ -306,6 +489,13 @@ def _pick_named_score(episode: Episode) -> Score:
     if safety != "running":
         return Score(False, 0.5, f"the {target.label} is in the hand but the robot has stopped (safety: {safety})")
     return Score(True, 1.0, f"holding the {target.label}")
+
+
+def _pick_named_score(episode: Episode) -> Score:
+    """Held means up, touched by the robot and by nothing else, with the robot running: a target set down on another
+    object scored 'holding' with both hands empty (Neon review 2026-12-02, M13)."""
+    episode.settle(SETTLE)
+    return _pick_named_score_settled(episode)
 
 
 def _pick_named_oracle(episode: Episode) -> None:
@@ -335,10 +525,15 @@ def _place_setup(rng: np.random.Generator) -> Setup:
 def _place_score(episode: Episode) -> Score:
     episode.settle(SETTLE)
     item, pad = episode.setup.truth["item"], episode.setup.truth["pad"]
+    if not _finite_state(episode, [item]):
+        return Score(False, 0.0, "non-finite simulation state")
     in_hand = _touching(episode, item)[0]
     if _on_pad(episode, item, pad):
         if in_hand:
             return Score(False, 0.5, f"the {item.label} is on the pad but still in the hand")
+        safety = episode.daemon.call("status", {})["safety"]
+        if safety != "running":
+            return Score(False, 0.5, f"the {item.label} stands on the pad but the robot has stopped (safety: {safety})")
         return Score(True, 1.0, f"the {item.label} stands on the pad")
     if _lifted(episode, item) and in_hand:
         return Score(False, 0.5, f"still holding the {item.label}")
@@ -374,10 +569,18 @@ def _count_setup(rng: np.random.Generator) -> Setup:
 
 
 def _count_score(episode: Episode) -> Score:
+    if hasattr(episode, "sim") and not _finite_state(episode, episode.setup.truth.get("items", ())):
+        return Score(False, 0.0, "non-finite simulation state")
     wanted = episode.setup.truth["answer"]
-    numbers = re.findall(r"\d+", episode.answer or "")
-    if numbers and int(numbers[0]) == wanted:
-        return Score(True, 1.0, f"answered {wanted}")
+    numbers = re.findall(r"[-\u2212]?(?:\d+(?:\.\d+)?|\.\d+)", episode.answer or "")
+    if len(numbers) == 1:
+        token = numbers[0]
+        sign = -1 if token[0] in ("-", "\u2212") else 1
+        body = token[1:] if sign < 0 else token
+        whole, _, frac = body.partition(".")
+        if whole and len(whole) <= 6 and len(frac) <= 6 and (not frac or set(frac) <= {"0"}):
+            if sign * int(whole) == wanted:
+                return Score(True, 1.0, f"answered {wanted}")
     return Score(False, 0.0, f"answered {episode.answer!r}, the count is {wanted}")
 
 
@@ -447,8 +650,19 @@ def _sort_setup(rng: np.random.Generator) -> Setup:
 
 def _sort_score(episode: Episode) -> Score:
     episode.settle(SETTLE)
-    pairs = list(zip(episode.setup.truth["items"], episode.setup.truth["pads"], strict=True))
+    items = episode.setup.truth["items"]
+    if not _finite_state(episode, items):
+        return Score(False, 0.0, "non-finite simulation state")
+    pairs = list(zip(items, episode.setup.truth["pads"], strict=True))
     done = [item.label for item, pad in pairs if _placed(episode, item, pad)]
+    if len(done) == len(pairs):
+        safety = episode.daemon.call("status", {})["safety"]
+        if safety != "running":
+            return Score(
+                False,
+                0.5,
+                f"on their pads: {', '.join(done)}, but the robot has stopped (safety: {safety})",
+            )
     return Score(
         len(done) == len(pairs), len(done) / len(pairs), f"on their pads: {', '.join(done) or 'none'}"
     )
@@ -481,19 +695,52 @@ def _walk_setup(rng: np.random.Generator) -> Setup:
 
 
 def _walk_score(episode: Episode) -> Score:
-    if episode.sim.tilt() > math.radians(40.0):
+    episode.settle(SETTLE)
+    if not _finite_state(episode):
+        return Score(False, 0.0, "non-finite simulation state")
+    base_pos = episode.sim.base_position()
+    base_height = float(episode.sim.base_height())
+    tilt = float(episode.sim.tilt())
+    if not (
+        math.isfinite(tilt)
+        and tilt <= math.radians(40.0)
+        and math.isfinite(base_height)
+        and base_height >= STAND_MIN_HEIGHT
+        and float(base_pos[2]) >= STAND_MIN_HEIGHT
+    ):
         return Score(False, 0.0, "the robot fell")
-    ball = episode.sim.prop_position("ball")[:2]  # where it is now, not where it was put
-    gap = float(np.linalg.norm(episode.sim.base_position()[:2] - ball))
+    ball_pos = episode.sim.prop_position("ball")  # where it is now, not where it was put
+    ball_xmat = episode.sim.data.body("ball").xmat
+    ball_qvel = episode.sim.data.joint("ball").qvel
+    if not (
+        np.isfinite(ball_pos).all()
+        and np.isfinite(ball_xmat).all()
+        and np.isfinite(ball_qvel).all()
+    ):
+        return Score(False, 0.0, "non-finite simulation state")
+    ball = ball_pos[:2]
+    gap = float(np.linalg.norm(base_pos[:2] - ball))
     moved = float(np.linalg.norm(ball - np.array(episode.setup.truth["ball"])))
+    if not (math.isfinite(gap) and math.isfinite(moved)):
+        return Score(False, 0.0, "non-finite simulation state")
     closeness = max(0.0, min(1.0, 1.0 - (gap - 0.56) / 1.2))
     if moved > BALL_MOVED:
         return Score(False, 0.5 * closeness, f"the robot knocked the ball {moved:.2f} m away")
     if gap >= 0.5 + BALL_RADIUS:
         return Score(False, closeness, f"{gap:.2f} m from the ball's centre")
-    behaviour = episode.daemon.call("status", {})["behaviour"]
+    status = episode.daemon.call("status", {})
+    behaviour = status["behaviour"]
     if behaviour != "stand":
         return Score(False, 0.5, f"{gap:.2f} m from the ball's centre but not stopped: the robot is in '{behaviour}'")
+    if status["safety"] != "running":
+        return Score(
+            False,
+            0.5,
+            f"{gap:.2f} m from the ball's centre but the robot has stopped (safety: {status['safety']})",
+        )
+    root_speed = float(np.linalg.norm(episode.sim.data.joint("root").qvel[:3]))
+    if not math.isfinite(root_speed) or root_speed >= STILL:
+        return Score(False, 0.5, f"{gap:.2f} m from the ball's centre but still moving ({root_speed:.2f} m/s)")
     return Score(True, 1.0, f"stopped {gap:.2f} m from the ball's centre")
 
 
@@ -505,6 +752,78 @@ def _walk_oracle(episode: Episode) -> None:
     episode.call(
         "walk_to",
         {"forward": x * scale, "left": y * scale, "heading_degrees": math.degrees(math.atan2(y, x))},
+    )
+    episode.call("finish", {"answer": "done"})
+
+
+# --- walk to a table and pick an object (legs) -----------------------------------------------------------
+
+
+def _walk_and_pick_setup(rng: np.random.Generator) -> Setup:
+    distance = float(rng.uniform(0.6, 1.0))
+    table = Prop(
+        "table",
+        "box",
+        (0.2, 0.35, TABLE_TOP / 2),
+        (distance + 0.36, 0.0, TABLE_TOP / 2),
+        20.0,
+        TABLE.rgba,
+        fixed=True,
+    )
+    colours = [str(c) for c in rng.choice(list(COLOURS), size=2, replace=False)]
+    side = _side(rng)
+    target = Item("item0", colours[0], BLOCK, (distance + 0.21, side * 0.15))
+    other = Item("item1", colours[1], BLOCK, (distance + 0.24, -side * 0.15))
+    items = [target, other]
+    return Setup(
+        f"Walk up to the table, pick up the {target.label} and hold it.",
+        LEGS,
+        [table, *(i.prop() for i in items)],
+        {"distance": distance, "items": items, "target": target},
+    )
+
+
+def _walk_and_pick_score(episode: Episode) -> Score:
+    """Walk-and-pick runs on legs: hold the target undisturbed while upright and standing still."""
+    episode.settle(SETTLE)
+    if not _finite_state(episode, episode.setup.truth["items"]):
+        return Score(False, 0.0, "non-finite simulation state")
+    base_pos = episode.sim.base_position()
+    base_height = float(episode.sim.base_height())
+    tilt = float(episode.sim.tilt())
+    if not (
+        math.isfinite(tilt)
+        and tilt <= math.radians(40.0)
+        and math.isfinite(base_height)
+        and base_height >= STAND_MIN_HEIGHT
+        and float(base_pos[2]) >= STAND_MIN_HEIGHT
+    ):
+        return Score(False, 0.0, "the robot fell")
+    result = _pick_named_score_settled(episode)
+    if not result.success:
+        return result
+    behaviour = episode.daemon.call("status", {})["behaviour"]
+    if behaviour != "stand":
+        target = episode.setup.truth["target"]
+        return Score(False, 0.5, f"holding the {target.label} but not standing: the robot is in '{behaviour}'")
+    root_speed = float(np.linalg.norm(episode.sim.data.joint("root").qvel[:3]))
+    if not math.isfinite(root_speed) or root_speed >= STILL:
+        target = episode.setup.truth["target"]
+        return Score(False, 0.5, f"holding the {target.label} but still moving ({root_speed:.2f} m/s)")
+    return result
+
+
+def _walk_and_pick_oracle(episode: Episode) -> None:
+    target = episode.setup.truth["target"]
+    distance = episode.setup.truth["distance"]
+    _start(episode)
+    episode.call("walk_to", {"forward": distance - 0.02, "left": 0.0, "heading_degrees": 0.0})
+    base = episode.sim.base_position()
+    rot = episode.sim.data.body(BASE).xmat.reshape(3, 3)
+    rel = rot.T @ (episode.sim.prop_position(target.name) - base)
+    episode.call(
+        "pick",
+        {"x": float(rel[0]), "y": float(rel[1]), "z": float(rel[2]), "width": target.kind.width},
     )
     episode.call("finish", {"answer": "done"})
 
@@ -553,6 +872,13 @@ TASKS: dict[str, Task] = {
         ),
         Task(
             "walk-to-ball", "Walk to a ball 1.2 to 1.7 m away (legs)", _walk_setup, _walk_score, _walk_oracle
+        ),
+        Task(
+            "walk-and-pick",
+            "Walk up to a table and pick up a named block (legs)",
+            _walk_and_pick_setup,
+            _walk_and_pick_score,
+            _walk_and_pick_oracle,
         ),
     )
 }
