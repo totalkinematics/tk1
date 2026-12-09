@@ -372,11 +372,15 @@ def test_c1_times_the_stop_delay_on_a_loaded_output_over_ten_presses() -> None:
 
 
 def test_c1_checks_the_timer_relay_the_way_the_robot_uses_it() -> None:
-    """R4-BP-4: powered with CH1 already high, CH1 opened and not grounded, a pull-down. The whole-second fallback
+    """R4-BP-4 / NEON-1 / OPUS-2: under fail-safe COM-NO wiring, CH1 starts open (pulled low by the 3.3 kohm
+    pull-down) until the receiver links ~1 s after power-up; C1 tests that LOW->HIGH start first, plus the
+    pre-energized start if stage 2 forces a two-stage power-up ahead of the key. The whole-second fallback
     (T1 = 1 s, stop_cut_timeout raised to 1.3 s) is gone: a module that cannot key 0.1 s is not used (Neon review
     2026-12-02, M15, F10)."""
     row = _rows()["C1"]
+    assert "apply 5 V to the module with CH1 open" in row and "wait about 1 s, then apply 5 V to CH1" in row
     assert "tie CH1 to the 5 V lead first and only then apply 5 V to the module" in row
+    assert "loop is already closed when the board's 5 V comes up" not in row
     assert "Open CH1" in row and "rather than grounding it" in row and "Pull CH1 low" not in row
     assert "3.3 kohm resistor from CH1 to DC-" in row
     assert "whole seconds is not used" in row and "`stop_cut_timeout`" not in row and "T1 + 0.3 s" not in row
@@ -420,7 +424,7 @@ def test_power_read_clamp_also_reads_the_remote_setting() -> None:
         def send(self, frame) -> None:
             self.sent.append(frame)
             index = struct.unpack_from("<H", frame.data)[0]
-            self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xI", index, self.remote)))
+            self.pending.append(pb.param_reply_frame(pb.Param(index), self.remote))
 
         def receive(self) -> list:
             frames, self.pending = self.pending, []
@@ -430,7 +434,7 @@ def test_power_read_clamp_also_reads_the_remote_setting() -> None:
         board = Board(remote)
         assert pb.read_setting(board, pb.Param.REMOTE_CONTROL, lambda: 0.0, lambda _s: None) == remote
         assert [f.can_id >> 24 for f in board.sent] == [pb.Type.READ_PARAM], "it only reads"
-    reply = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", pb.Param.DISCHARGE_VOLTAGE, 45.0))
+    reply = pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 45.0)
     assert pb.parse_param(reply, pb.Param.DISCHARGE_VOLTAGE) == pytest.approx(45.0)
 
 

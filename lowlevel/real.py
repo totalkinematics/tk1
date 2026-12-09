@@ -147,6 +147,7 @@ def choose_body(
     expected: str | None,
     motor_power: bool | None,
     sleep: Callable[[float], None] = time.sleep,
+    power_channel: str = "can4",
 ) -> Body:
     """The body to run: the lower module that answers, checked against `expected` (config/robot.yaml's `lower`).
 
@@ -183,7 +184,8 @@ def choose_body(
     why = "motor power is off" if motor_power is False else "the power board gave no status"
     raise BodyUnknown(
         f"{why}, so silence on the leg buses cannot tell unpowered legs from the stand. Set lower: in "
-        "config/robot.yaml (legs, wheels or stand), or release the stops, run sysid.bench power-clear and start again"
+        f"config/robot.yaml (legs, wheels or stand), or release the stops, run "
+        f"`sysid.bench power-clear --channel {power_channel}` and start again"
     )
 
 
@@ -227,24 +229,39 @@ class RealHardware:
         # The board first: whether motor power is on decides whether a silent leg bus means anything (R3-SW-1)
         status = powerboard.read_status(self._power, time.monotonic, time.sleep)
         self.body: Body = choose_body(
-            self.buses, self.config.lower, None if status is None else status.motor_power_on
+            self.buses,
+            self.config.lower,
+            None if status is None else status.motor_power_on,
+            power_channel=self.config.power_channel,
         )
         overcurrent = powerboard.overcurrent_setting(self.body)
         setup = powerboard.configure(
-            self._power, self.config.power_source, time.monotonic, time.sleep, overcurrent=overcurrent
-        )
-        self._board = powerboard.Monitor(
             self._power,
             self.config.power_source,
             time.monotonic,
-            LIMITS.battery_timeout,
-            setup.key_cycle_owed,
-            query_after=LIMITS.battery_query_after,
+            time.sleep,
             overcurrent=overcurrent,
-            answered=setup.answered,
+            channel=self.config.power_channel,
         )
-        self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
-        self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
+        try:
+            self._board = powerboard.Monitor(
+                self._power,
+                self.config.power_source,
+                time.monotonic,
+                LIMITS.battery_timeout,
+                setup.key_cycle_owed,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=overcurrent,
+                answered=setup.answered,
+                lost_readbacks=setup.lost_readbacks,
+                channel=self.config.power_channel,
+            )
+            self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
+            self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
+        except Exception as error:
+            if setup.readback_lost is not None and powerboard.readback_lost_of(error) is None:
+                raise powerboard.PowerStartupFailed(str(error), readback_lost=setup.readback_lost) from error
+            raise
 
     def now(self) -> float:
         return time.monotonic()
@@ -267,6 +284,11 @@ class RealHardware:
 
     def imu_report(self) -> dict:
         return self._imu.report()
+
+    @property
+    def power_channel(self) -> str:
+        """The SocketCAN channel configured for the power board in config/robot.yaml."""
+        return self.config.power_channel
 
     @property
     def imu_trim(self) -> list[float]:
@@ -294,15 +316,11 @@ class RealHardware:
         self._power.send(powerboard.control(motor_power=False))
 
     def board_report(self) -> dict:
-        """The power board's own fault names, how often it was set up again after a silence, any setup error, and
-        whether a key cycle is owed because the clamp setting changed."""
-        report = self._board.latest
-        return {
-            "faults": [] if report is None else list(report.status.faults),
-            "restarts": self._board.restarts,
-            "setup_error": self._board.setup_error,
-            "key_cycle_owed": self._board.key_cycle_owed,
-        }
+        """The power board's own fault names, how often it was set up again after a detected restart or register
+        reversion (`restarts`, plus optional `resetups` when mid-run bench-overvoltage latches also re-sent setup),
+        any setup error or pending re-setup/read-back, whether a key cycle is owed because a setting changed, any
+        lost read-back warning, and optional `voltage_untrusted` / `telemetry_latched` flags."""
+        return self._board.report()
 
     def set_servo(self, name: str, angle: float) -> None:
         self._servos.set_angle(name, angle)

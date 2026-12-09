@@ -138,7 +138,7 @@ def test_the_xt30s_rating_is_quoted_once_and_c9_takes_the_trunks_heat() -> None:
 
 
 def test_c1_qualifies_the_dump_fuse_near_a_packs_voltage() -> None:
-    """M15 (F8): at a pack's 43 to 45 V a stuck dump draws 144 to 150% of 3 A, which a good 0997 fuse may carry for
+    """M15 (F8): at a pack's 43 to 45 V a stuck dump draws 143 to 150% of 3 A, which a good 0997 fuse may carry for
     minutes; C1 tested only 173%. The board holds a dump down to its clamp plus 2 V, so 47.5 V is the nearest it gets."""
     c1 = _row("C1")
     assert "47.5 V" in c1 and "within 2 minutes" in c1

@@ -16,7 +16,7 @@ complete and verified in simulation. To build one, buy the parts, have the custo
 | Read | For |
 |---|---|
 | [docs/plan.md](docs/plan.md) | What the robot is, how each choice was checked, what changed from the first plan |
-| [docs/bom.md](docs/bom.md) | Every item to buy, with price, link and date, in three orders |
+| [docs/bom.md](docs/bom.md) | Every item to buy, with price, link and date, in four orders (three planned, one optional) |
 | [docs/build.md](docs/build.md) | Making the parts, assembly, wiring, commissioning, gates |
 | [docs/harness.md](docs/harness.md) | Cable cut list |
 | [docs/fixtures.md](docs/fixtures.md) | The workshop hoist: a rolling 2x4 frame that holds the robot up while it is built and catches it while it walks |
@@ -56,8 +56,8 @@ TK1_SIM=1 uv run python -m mcp_server.server
 | `ios/` | The iPhone app: the robot's face and extra senses |
 | `tools/` | Gates and generators: torque check, walk evaluation, BOM, wiring, harness, renders |
 | `bom/` | Purchase data behind `docs/bom.md` |
-| `config/` | The robot computer's settings, udev rules, CAN network, service file |
-| `tests/` | About 140 checks |
+| `config/` | The robot computer's settings, udev rules, CAN network, service files |
+| `tests/` | Over 1,500 checks across 140+ test files |
 | `assets/brand/` | The Total Kinematics mark and lockups. `tools/brand.py` draws them from the founder's sketch |
 
 Vendor models are not redistributed. `tools.fetch_vendor` downloads them from RobStride's and The Robot

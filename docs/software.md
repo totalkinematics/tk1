@@ -16,7 +16,7 @@ Only the daemon touches hardware, and only `lowlevel.safety.SafeRobot` builds ac
 ```sh
 uv sync --extra cad --extra train
 uv run python -m tools.fetch_vendor
-TK1_REQUIRE_CAD=1 uv run pytest                  # about 100 checks, a few minutes
+TK1_REQUIRE_CAD=1 uv run pytest                  # over 1,500 checks, a few minutes
 uv run python -m tools.torque_check              # static torque gate on the CAD masses
 uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack
 uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model
@@ -78,6 +78,7 @@ uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests
 sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
 sudo cp config/99-tk1.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
 sudo usermod -aG dialout,video,audio robot   # serial ports; cameras; speakerphone (the MCP server runs over SSH)
+sudo install -d -o robot -g robot /var/lib/tk1   # persistent power-board key-cycle-owed record across restarts and bench writes
 sudo cp config/tk1-daemon.service config/tk1-daemon-harness.service /etc/systemd/system/ && sudo systemctl daemon-reload
 ```
 
@@ -146,10 +147,10 @@ uv run --frozen python -m lowlevel.client status
 uv run python -m mcp_server.server            # the MCP client starts this itself, over SSH
 ```
 
-The client also takes `stand`, `stop` and `walk`; `docs/build.md` section 8 lists them.
+The client also takes `stand`, `stop`, `walk`, `arm-walk` and `level-imu`; `docs/build.md` section 8 lists them.
 
 Commissioning checks by hand, with no MCP client connected (one process at a time streams the cameras):
-`uv run --frozen python -m skills.check reach`, `locate`, `look` and `phone-track`, each with `--help`. They drive the
+`uv run --frozen python -m skills.check reach`, `locate`, `look`, `phone-track` and `coast`, each with `--help`. They drive the
 robot the MCP tools drive and print the numbers C7, C7a and C9 ask for (`docs/build.md` section 8). Against
 `lowlevel.daemon --sim`, set `TK1_SIM=1` first, as for the MCP server.
 

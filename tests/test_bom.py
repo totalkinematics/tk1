@@ -293,3 +293,194 @@ def test_c4b_order2_fasteners_and_blind_thread_clearance_across_orders() -> None
         assert f.order in (1, 2), f"bench/test fastener deferred past order 2: {f.use!r} -> order {f.order}"
         assert int(rows[f.spec][f"order_{f.order}"]) >= f.count, (f.spec, f.order, f.count)
 
+
+def test_the_committed_bom_files_match_their_generator(tmp_path, monkeypatch) -> None:
+    """tk1-power-bom-docs-16: committed bom/bom.csv and docs/bom.md match tools.bom.write() byte-for-byte."""
+    committed_csv = bom.BOM_CSV.read_text()
+    committed_md = bom.BOM_MD.read_text()
+    monkeypatch.setattr(bom, "BOM_CSV", tmp_path / "bom.csv")
+    monkeypatch.setattr(bom, "BOM_MD", tmp_path / "bom.md")
+    bom.write(bom.build(), yaml.safe_load(bom.ITEMS.read_text()))
+    assert (tmp_path / "bom.csv").read_text() == committed_csv, "run tools.bom and commit bom/bom.csv"
+    assert (tmp_path / "bom.md").read_text() == committed_md, "run tools.bom and commit docs/bom.md"
+
+
+def test_build_doc_quotes_the_current_estimate_totals() -> None:
+    """tk1-power-bom-docs-14: docs/build.md quotes the computed estimated-price totals, not a stale rounded guess."""
+    lines = bom.build()
+    planned_est = sum(line.total for line in lines if line.order in bom.PLANNED_ORDERS and line.basis != "listed")
+    all_est = sum(line.total for line in lines if line.basis != "listed")
+    text = (bom.REPO / "docs" / "build.md").read_text()
+    assert f"${planned_est:,.0f}" in text, f"docs/build.md missing planned estimate total ${planned_est:,.0f}"
+    assert f"${all_est:,.0f}" in text, f"docs/build.md missing all-orders estimate total ${all_est:,.0f}"
+
+
+def test_amazon_robstride_order_2_and_4_carts_wait_for_jlccnc_shipment() -> None:
+    """R4 NEON-6: docs/bom.md Order 2 and Order 4 cart tables must match docs/build.md's JLCCNC ship gate
+    for Amazon (RobstrideDynamics) so builders do not burn Amazon's 30-day return window early."""
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    vendor = "Amazon (RobstrideDynamics)"
+    assert "RCDrone" in bom.seller(vendor, data, 1).when
+    assert "JLCCNC" in bom.seller(vendor, data, 2).when
+    assert bom.seller(vendor, data, 3).when == "With the order"
+    assert "JLCCNC" in bom.seller(vendor, data, 4).when
+
+    bom_md = bom.BOM_MD.read_text()
+    for order in (2, 4):
+        carts_sec = bom_md.split(f"### Order {order} carts")[1].split("\n## ")[0]
+        row = next(line for line in carts_sec.splitlines() if f"| {vendor} |" in line)
+        place_it = row.split("|")[2].strip()
+        assert "JLCCNC" in place_it and place_it != "With the order", f"Order {order} cart row: {row}"
+
+
+def test_fastener_sizes_excludes_vendor_supplied_and_sendcutsend_installed_hardware() -> None:
+    """R5 NEON-R4-5: tools/bom.py:fastener_sizes() must not double-count Misumi-supplied (HBLFSSW8-SET)
+    or SendCutSend-installed (PEM S-M3-1 / PEM S-M4-0) hardware as McMaster-Carr packs, while keeping
+    Order 4's conditional Xometry clinch-nut fallback budgeted."""
+    import csv
+
+    with bom.FASTENERS_CSV.open() as handle:
+        rows = list(csv.DictReader(handle))
+
+    sizes = bom.fastener_sizes()
+    for order in bom.ORDER_NAMES:
+        col = f"order_{order}"
+        all_rows = [row for row in rows if int(row[col]) > 0]
+        excluded = [
+            row
+            for row in all_rows
+            if ("supplied in" in row["fastener"].lower() or "installed by sendcutsend" in row["fastener"].lower())
+        ]
+        expected_mcmaster = len(all_rows) - len(excluded)
+        assert sizes[order] == expected_mcmaster, (
+            f"order {order}: fastener_sizes()={sizes[order]} != McMaster-only count {expected_mcmaster} "
+            f"(excluded {[r['fastener'] for r in excluded]})"
+        )
+    # Confirm we actually excluded non-McMaster hardware in Orders 1, 2, 3 and kept Order 4's Xometry fallback
+    assert any("HBLFSSW8-SET" in row["fastener"] and int(row["order_1"]) > 0 for row in rows)
+    assert any("installed by SendCutSend" in row["fastener"] and int(row["order_2"]) > 0 for row in rows)
+    assert any("installed by SendCutSend" in row["fastener"] and int(row["order_3"]) > 0 for row in rows)
+    xometry_o4 = [row for row in rows if "installed by Xometry" in row["fastener"] and int(row["order_4"]) > 0]
+    assert len(xometry_o4) == 1 and not bom.is_vendor_supplied_fastener(xometry_o4[0]["fastener"])
+
+    # docs/build.md Orders 1 & 2 and Section 4 must note skipping Misumi/SendCutSend rows
+    build = (bom.REPO / "docs" / "build.md").read_text()
+    placing1 = build.split("### Placing order 1")[1].split("Arrival checks")[0]
+    placing2 = build.split("### Placing order 2")[1].split("Order-2 arrival checks")[0]
+    sec4 = build.split("## 4. Hardware standards")[1].split("\n## ")[0]
+    assert "Misumi" in next(line for line in placing1.splitlines() if "McMaster-Carr" in line)
+    assert "SendCutSend" in next(line for line in placing1.splitlines() if "McMaster-Carr" in line)
+    assert "SendCutSend" in next(line for line in placing2.splitlines() if "McMaster-Carr" in line)
+    assert "Misumi" in sec4 and "SendCutSend" in sec4
+
+
+def test_order_1_buys_a_ferrule_crimper_whenever_harness_uses_ferrules() -> None:
+    """R7 NEON-2: six power/stop leads in tools/harness.py mandate ferruled wire ends (including C1
+    PRE/DIS_R and EM_NO screw terminals); Order 1 tools must include a bootlace ferrule crimper."""
+    from tools import harness
+
+    ferruled = [
+        row
+        for table in (harness.POWER_LEADS, harness.BENCH_LEADS)
+        for row in table
+        if "ferrule" in row[3].lower()
+    ]
+    assert len(ferruled) >= 5, f"expected >= 5 ferruled leads in harness tables, found {len(ferruled)}"
+
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    tools_line = items["tools"]
+    assert tools_line["order"] == 1
+    assert "ferrule crimper" in tools_line["name"].lower(), tools_line["name"]
+    assert "22 to 10 AWG" in tools_line["name"] or "23 to 10 AWG" in tools_line["name"], tools_line["name"]
+
+
+def test_order_1_buys_c1_branch_load_and_dc_switch_matching_direct_proof() -> None:
+    """R7 OPUS-2: Order 1 must budget the C1 direct 0x8001 branch-load resistor assembly and DC-rated
+    switch matching C1's resistance/current/pulse-power spec, with its switched XT30 lead in BENCH_LEADS."""
+    import re
+
+    from tools import harness
+
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    assert "branch-load" in items, "bom/items.yaml is missing Order 1 'branch-load' line for C1 0x8001 direct proof"
+    load = items["branch-load"]
+    assert load["order"] == 1 and load["category"] == "test" and load["covers"] == []
+    name_and_notes = f"{load['name']} {load.get('notes', '')}"
+    assert "HS100" in load["name"] and "8.2 ohm" in load["name"] and "parallel" in load["name"]
+    assert "4.1 ohm" in load["name"]
+    m_sw = re.search(r"(?:>=|at least)\s*(\d+)\s*V\s*DC.*?(?:>=|at least)\s*(\d+)\s*A", load["name"])
+    assert m_sw and int(m_sw.group(1)) >= 60 and int(m_sw.group(2)) >= 15, load["name"]
+
+    # Verify resistance, +/-5% current window (strictly inside 10..12.5 A), and combined 5 s pulse rating
+    r_eff = 8.2 / 2.0
+    i_nom = 48.0 / r_eff
+    p_nom = 48.0 * i_nom
+    assert 10.0 < 48.0 / (r_eff * 1.05) < i_nom < 48.0 / (r_eff * 0.95) < 12.5
+    pulse_rating_5s = 2 * 500.0  # Arcol/Ohmite HS100 datasheet: 5x 100 W for 5 s per resistor
+    assert pulse_rating_5s >= p_nom and pulse_rating_5s >= 600.0
+    assert "500 W" in name_and_notes and "1,000 W" in name_and_notes
+
+    # Verify docs/build.md C1 direct proof matches the BOM's 4.1 ohm / 11.7 A / 562 W figure
+    build = (bom.REPO / "docs" / "build.md").read_text()
+    c1 = next(line for line in build.splitlines() if line.startswith("| C1 |"))
+    direct = c1[c1.index("Direct proof of 0x8001 act-timing") :]
+    assert "4.1 ohm" in direct and "11.7 A" in direct and "562 W" in direct
+
+    # Verify tools/harness.py BENCH_LEADS includes the switched XT30 female branch-load lead matching XT30PW-M (R8 NEON-4)
+    load_leads = [row for row in harness.BENCH_LEADS if "0x8001" in row[0] or "branch-load" in row[0].lower()]
+    assert len(load_leads) == 1, load_leads
+    assert load_leads[0][1] == "14 AWG" and "XT30 female" in load_leads[0][3] and "XT30U-F" in load_leads[0][3]
+    assert "XT30PW-M" in load_leads[0][3] and "switch" in load_leads[0][3].lower()
+    assert "XT30 male at the board" not in load_leads[0][3]
+    assert "plain XT30 male" not in name_and_notes and "XT30 female" in name_and_notes and "XT30U-F" in name_and_notes
+    harness_md = (bom.REPO / "docs" / "harness.md").read_text()
+    assert "XT30 male at the board" not in harness_md and "XT30 female (XT30U-F" in harness_md
+
+    # Verify genuine DC hydraulic-magnetic curve (not 50/60 Hz AC 63F) and realistic DigiKey pricing (R9 NEON-5)
+    assert "63F" not in name_and_notes and "723-1481-ND" not in name_and_notes, (
+        "Airpax 63F is a 50/60 Hz AC motor-start curve; branch-load must specify a DC (5x) or DC/60Hz (7x) breaker"
+    )
+    assert "IEL1-1-51-20.0-01-V" in name_and_notes and "80 V DC" in name_and_notes
+    assert "51" in name_and_notes and "52" in name_and_notes and "72" in name_and_notes
+    assert float(load["unit"]) >= 80.0, f"branch-load unit price {load['unit']} underprices two HS100 8R2 J + IEL1-1-51-20.0-01-V"
+    assert "~22 USD" not in name_and_notes
+
+    # R10 CARBON-R9-2: #10 (M5) insulated ring/fork terminals for 14 AWG on IEL1-1-51-20.0-01-V's #10-32 screws
+    assert "#10" in load["name"] and "M5" in load["name"]
+    assert "ring or fork" in load["name"].lower() and "14 awg" in load["name"].lower()
+    assert "#10-32" in load["name"]
+    assert "#10" in load_leads[0][3] and "M5" in load_leads[0][3] and "#10-32" in load_leads[0][3]
+    assert "insulated ring or fork" in load_leads[0][3].lower()
+    assert "#10 (M5)" in harness_md and "#10-32" in harness_md
+    # R11 deep-w3 m8: accurate breaker capacity wording (38% spare capacity / 62% above 12.3 A, not ">38% margin above")
+    assert ">38% margin above the 12.3 A" not in name_and_notes
+    assert "62% above" in name_and_notes
+
+
+def test_bom_cost_passes_order_and_cost_add_validates_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R11 deep-w3 m6: cost() must pass order to seller() just like cart_table(), and Cost.__add__ must
+    reject summing costs with mismatched tax_rate or contingency."""
+    seen_orders: list[int | None] = []
+    real_seller = bom.seller
+
+    def spy_seller(vendor: str, data: dict, order: int | None = None) -> bom.Seller:
+        seen_orders.append(order)
+        return real_seller(vendor, data, order)
+
+    monkeypatch.setattr(bom, "seller", spy_seller)
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    lines = bom.build()
+    bom.cost(lines, data, 2)
+    assert seen_orders and all(o == 2 for o in seen_orders), seen_orders
+
+    c1 = bom.Cost(100.0, 0.0, 10.0, 0.07, 0.15)
+    c2 = bom.Cost(50.0, 0.0, 5.0, 0.08, 0.15)
+    c3 = bom.Cost(50.0, 0.0, 5.0, 0.07, 0.20)
+    with pytest.raises(ValueError, match="tax_rate"):
+        _ = c1 + c2
+    with pytest.raises(ValueError, match="contingency"):
+        _ = c1 + c3
+
+
+
+

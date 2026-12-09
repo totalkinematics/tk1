@@ -323,9 +323,10 @@ def run(use_estimate: bool, scenarios: tuple[Scenario, ...] | None = None) -> in
         )
     print(
         "cyclic: a static single-support pose at the gait's duty, not the walk. It reads the ankles near zero because the"
-        " pose keeps the centre of mass over them; the shipped carry-retrain policy's live walking RMS in simulation is"
-        " 6.6 N·m at the knee and 3.5 N·m (3.2 to 4.4 N·m across speeds) at ankle pitch, while C4b holds conservative"
-        " pre-retrain stress loads (9.5 and 7.7 N·m) on the legs' plates with a 4.5 N·m retry floor."
+        " pose keeps the centre of mass over them; in simulation the shipped carry-retrain policy runs at knee 6.7 N·m"
+        " (up to 7.5 N·m carrying 0.5 kg) and ankle pitch 3.5 right / 4.1 left N·m (3.2 to 4.4 N·m carrying 0.5 kg) RMS"
+        " with 0.00 overload allowance, while C4b holds the conservative pre-retrain 9.5 / 7.7 N·m stress loads (retrying"
+        " at 7.6 / 4.5 N·m) on the legs' plates."
     )
     print(f"{STANDING.name}, for C9 (size of the torque `status` reports; the right leg mirrors the left):")
     print(f"{'joint':<22}{'model':<6}{'standing':>9}{'from':>7}{'to':>7}")

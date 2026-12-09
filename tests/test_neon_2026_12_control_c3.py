@@ -38,7 +38,9 @@ class WritingBoard(Board):
         if frame.can_id >> 24 == pb.Type.WRITE_PARAM:
             param = struct.unpack_from("<H", frame.data)[0]
             if param in self.params:
-                self.params[param] = pb.parse_param(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, frame.data), param)
+                self.params[param] = pb.parse_param(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID, frame.data), param
+                )
 
 
 def test_a_setup_refused_after_its_writes_still_reads_back_the_trip_the_board_held() -> None:
@@ -103,10 +105,16 @@ def test_an_id_change_refuses_a_bus_where_no_actuator_answers(monkeypatch) -> No
 
 
 def test_motor_power_stays_off_when_the_pack_reads_past_any_pack() -> None:
-    board = Board(volts=300.0)
+    board = Board(volts=491.7)
     with pytest.raises(pb.PackLow, match="VOLTS_ORDER"):
         pb.power_on(board, board.now, board.sleep, stops_released=lambda: True)
     assert board.controls() == []
+    # Non-swap-explainable OOR (300.0 V = 0x7530 -> 124.05 V swapped) still keeps motor power off as a telemetry fault.
+    board_telem = Board(volts=300.0)
+    with pytest.raises(pb.PackLow, match="sysid\\.bench power-raw --channel can4") as exc_info:
+        pb.power_on(board_telem, board_telem.now, board_telem.sleep, stops_released=lambda: True)
+    assert "VOLTS_ORDER" not in str(exc_info.value)
+    assert board_telem.controls() == []
 
 
 @pytest.mark.parametrize("n", [0, 1, 5])

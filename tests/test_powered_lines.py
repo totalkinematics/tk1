@@ -164,7 +164,7 @@ def test_the_generators_feed_the_usb_hub_from_its_own_fused_converter_on_the_12_
             for a, b in zip(points, points[1:], strict=False)
         )
 
-    power = [wire for wire in drawn.wires if wire[1] == wiring.POWER]
+    power = [wire for wire in drawn.wires if wire[1] in wiring.POWER_COLORS]
 
     def ends_on(shape: tuple) -> list[tuple]:
         return [wire for wire in power if touches(shape, wire[0][0]) or touches(shape, wire[0][-1])]
@@ -178,11 +178,12 @@ def test_the_generators_feed_the_usb_hub_from_its_own_fused_converter_on_the_12_
     assert converter[4] == ("12 V rail, 3 A fuse: feeds the USB hub only",)
     assert "5 V out (2 A): the stop chain only" in board[4]
 
-    # two power wires land on the hub's box: its own 5 V, and the servo bus for the servo adapter listed inside it
+    # only the hub's own 5 V power wire lands on the hub's box; the 12 V servo bus lands on Servo adapter (CARBON-4)
     servo_title, servo = box("48 V to 12 V servo converter")
-    (supply,) = [wire for wire in ends_on(hub) if not touches(servo, wire[0][0])]
-    (servo_bus,) = [wire for wire in ends_on(hub) if wire is not supply]
-    assert servo_bus[2] == "12 V servo bus"
+    _, servo_adapter = box("Servo adapter")
+    (supply,) = ends_on(hub)
+    (servo_bus,) = ends_on(servo_adapter)
+    assert servo_bus[2] == "12 V servo bus" and touches(servo, servo_bus[0][0])
     assert supply[2] == "5 V" and touches(converter, supply[0][0]), "the hub's 5 V starts at its own converter"
     feeds = [wire for wire in ends_on(converter) if wire is not supply]
     assert len(feeds) == 1 and feeds[0][2] == "3 A fuse", "one feed into the converter, through its own fuse"

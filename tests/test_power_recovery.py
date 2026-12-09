@@ -4,7 +4,6 @@ that restarts is set up again (Fable R2 PWR-05)."""
 from __future__ import annotations
 
 import struct
-from types import SimpleNamespace
 
 import pytest
 
@@ -179,7 +178,18 @@ def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
     monkeypatch.setattr(real, "release_actuators", lambda fd: None)
     monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
     monkeypatch.setattr(
-        real.powerboard, "configure", lambda *a, **k: built.update(configured=k) or SimpleNamespace(key_cycle_owed=None, answered=True)
+        real.powerboard,
+        "configure",
+        lambda *a, **k: (
+            built.update(configured=k)
+            or pb.Setup(
+                full_charge=50.4,
+                stored=50.4,
+                overcurrent=k["overcurrent"],
+                overcurrent_stored=k["overcurrent"],
+                input_volts=48.0,
+            )
+        ),
     )
     monkeypatch.setattr(real.powerboard, "Monitor", Recording)
     monkeypatch.setattr(real, "SerialReader", lambda port, clock: None)
@@ -187,8 +197,9 @@ def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
     real.RealHardware(real.RealConfig(lower="stand"))
     assert built["silence"] == LIMITS.battery_timeout and built["query_after"] == LIMITS.battery_query_after
     # R4-PW-6: the branch overcurrent trip is written from the body, at start and again after a board restart
-    assert built["configured"] == {"overcurrent": LIMITS.branch_overcurrent_stand}
+    assert built["configured"] == {"overcurrent": LIMITS.branch_overcurrent_stand, "channel": "can4"}
     assert built["overcurrent"] == LIMITS.branch_overcurrent_stand
+    assert built["channel"] == "can4"
 
 
 def test_the_branch_overcurrent_trip_is_set_from_the_body_and_sent_with_every_setup():
@@ -231,8 +242,14 @@ def test_a_restarted_board_on_a_full_pack_gets_the_pack_clamp_even_when_set_to_b
     board, clock = FakeBoard(), Clock()
     monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0, overcurrent=20.0)
     clock.time = 5.0
-    board.report(50.0)  # above the bench limit: a pack is fitted
+    board.report(50.0)  # above the bench limit: blocked while confirming across BENCH_REGEN_WINDOW
     monitor.poll()
+    assert board.full_charge_writes() == []
+    assert monitor.setup_error is not None and "bench" in monitor.setup_error
+    for step in (5.2, 5.4, 5.6, 5.8):
+        clock.time = step
+        board.report(50.0)
+        monitor.poll()
     assert board.full_charge_writes() == [pytest.approx(pb.FULL_CHARGE[pb.PowerSource.PACK])]
     assert monitor.setup_error is not None and "bench" in monitor.setup_error
 

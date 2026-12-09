@@ -8,6 +8,7 @@ lowlevel/safety.py, spec.robot and the BOM.
 from __future__ import annotations
 
 import math
+import re
 import struct
 
 import pytest
@@ -69,7 +70,9 @@ def test_c2_records_the_voltage_byte_order_from_the_raw_log() -> None:
     assert "The driver reads either byte order" not in PLAN.read_text()
 
 
-def test_section_7_states_the_branch_overcurrent_setting() -> None:
+def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
+    from lowlevel import powerboard as pb
+
     wiring = _flat(_section("## 7. Wiring"))
     stand, legs = LIMITS.branch_overcurrent_stand, LIMITS.branch_overcurrent_legs
     for fact in (
@@ -79,14 +82,164 @@ def test_section_7_states_the_branch_overcurrent_setting() -> None:
         "The daemon writes the one for the body it found at every start, and again when the board restarts",
         f"`sysid.bench power-setup` writes the stand's {stand:g} A",
         "C1's `power-overcurrent-test`",
+        "comes from C1's clamp test (0x8003)",
+        "shows only whether the board stores and keeps 0x8001 across a key cycle, not when the trip takes effect",
     ):
         assert fact in wiring, fact
     assert "The driver does not write it yet" not in wiring
+    assert "Whether the board acts on the write at once or only after a key cycle is C1's `power-overcurrent-test`" not in wiring
     row = _rows()["C1"]
     assert "`sysid.bench power-overcurrent-test --channel can4`" in row.split("|")[3]
     assert "`power-overcurrent-test` writes 10 A, the lowest the board takes, and reads it back" in row
     assert f"`power-setup --source bench` writes {stand:g} A again" in row
     assert "power every new or reworked harness tethered first" in wiring
+    # R5 OPUS-1 / R6 NEON-1 & CARBON-R5-1: C1 must not call volatile 80 A fine without proving
+    # 0x8001 immediate act-timing, must never leave TRIP_NEEDS_KEY_CYCLE=True on a volatile 80 A board,
+    # and must never delete Section 12's key rule while TRIP_NEEDS_KEY_CYCLE remains True.
+    assert "and either is fine because the daemon writes it at every start" not in row
+    assert "either 0x8001 read-back (10 A or 80 A) is fine" not in row
+    assert "Optional direct proof of 0x8001 act-timing" not in row
+    assert "retention only, not when 0x8001 acts" in row
+    out_a = row[row.index("(a) The write acts at once") : row.index("(b) At once")]
+    out_b = row[row.index("(b) At once") : row.index("(c) Only after a power cycle")]
+    out_c = row[row.index("(c) Only after a power cycle") : row.index("(d) Only after a cycle")]
+    out_d = row[row.index("(d) Only after a cycle") : row.index("Direct proof of 0x8001 act-timing")]
+    for label, text in (("(a)", out_a), ("(b)", out_b)):
+        assert "CLAMP_NEEDS_KEY_CYCLE = False" in text and "trip_cycle_owed" in text, label
+        assert "10 A (persistent)" in text and "80 A (volatile" in text, label
+        assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in text, label
+        assert "do not delete section 12's key rule while `TRIP_NEEDS_KEY_CYCLE` is `True`" in text, label
+        assert "narrow section 12's key rule to 0x8001" in text, label
+        assert "TRIP_NEEDS_KEY_CYCLE = False" in text, label
+        assert "stop and ask before any pack session" in text, label
+        # R6 OPUS-1 (D01/D02) / R7 OPUS-4: non-tautological assertions on BOTH persistent and volatile branches
+        persistent_branch, volatile_branch = text.split("If 0x8001 read back 80 A", 1)
+        assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in persistent_branch, label
+        assert "set `TRIP_NEEDS_KEY_CYCLE = False`" in persistent_branch, label
+        assert persistent_branch.index("keep `TRIP_NEEDS_KEY_CYCLE = True`") < persistent_branch.index(
+            "set `TRIP_NEEDS_KEY_CYCLE = False`"
+        ), label
+        if label == "(a)":
+            assert (
+                "once RobStride or the >10 A branch-load test below proves 0x8001 also acts at once, "
+                "set `TRIP_NEEDS_KEY_CYCLE = False`"
+            ) in persistent_branch
+        else:
+            assert (
+                "once 0x8001 immediate act-timing is proven on its own, set `TRIP_NEEDS_KEY_CYCLE = False`"
+            ) in persistent_branch
+        assert "if proven to act at once" in volatile_branch, label
+        assert "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`" in volatile_branch, label
+        assert volatile_branch.index("if proven to act at once") < volatile_branch.index(
+            "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`"
+        ), label
+        assert "otherwise stop and ask before any pack session" in volatile_branch, label
+        assert "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`" not in persistent_branch, label
+    # R6 OPUS-1 (D19): (c) must keep CLAMP_NEEDS_KEY_CYCLE=True, TRIP_NEEDS_KEY_CYCLE=True, and section 12's key rule
+    assert "keep `CLAMP_NEEDS_KEY_CYCLE = True` and section 12's key rule" in out_c
+    assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in out_c
+    assert "only a 10 A read-back on 0x8001 is fine" in out_c
+    assert "80 A" in out_c and "stop and ask before any pack session" in out_c
+    assert "TRIP_NEEDS_KEY_CYCLE = False" in out_c
+    assert "tethered or pack session" in out_d
+    # R6 OPUS-1 (D18): section 12 must keep its bold 5 s key-pull rule
+    sec12 = BUILD.read_text().split("## 12. Tethered mode", 1)[1]
+    assert "**Pull the key for 5 s after a power-board setting changes.**" in sec12
+    # R6 OPUS-4 (D17) / R7 NEON-1, CARBON-R6-1, OPUS-1: direct 0x8001 branch-load proof must establish a verified
+    # >= 20 A active baseline (5 s key cycle + power-read-clamp never 10 A), fit the switched load with motor power
+    # off (never closed during key-in soft-start, preventing the 10 ohm PRE/DIS_R divider -> 13.7 V bit 14 soft start
+    # fault, and never hot-plugging bare pins/XT30), pass a 1 s negative control at >= 20 A (LED lit + clamp current +
+    # power-status no fault), run power-overcurrent-test WITHOUT pulling the key for the before-cycle <= 1 s pulse,
+    # require BOTH LRS-600-48 green LED lit AND power-status bit 12 ("branch overcurrent", NOT bit 14 "soft start
+    # fault"), restrict the after-key-cycle leg to persistent boards only (volatile resets to 80 A), and restore 20 A
+    # active (including a 5 s key cycle if 0x8001 persisted or TRIP_NEEDS_KEY_CYCLE stays True).
+    direct_proof = row[row.index("Direct proof of 0x8001 act-timing") : row.index("If the read-back says no reply")]
+    assert "mandatory before any pack session if 0x8001 read back 80 A" in direct_proof
+    load_match = re.search(
+        r"~?(\d+(?:\.\d+)?)\s*ohm,\s*~?(\d+(?:\.\d+)?)\s*A\s*/\s*(\d+(?:\.\d+)?)\s*W\s*at\s*48\.0\s*V",
+        direct_proof,
+    )
+    assert load_match is not None, f"missing R/I/P numbers in direct 0x8001 load test: {direct_proof}"
+    r_ohm, i_amp, p_watt = (float(load_match.group(k)) for k in (1, 2, 3))
+    assert abs(48.0 / r_ohm - i_amp) <= 0.2, (r_ohm, i_amp)
+    assert abs(48.0 * i_amp - p_watt) <= 10.0, (i_amp, p_watt)
+    assert 10.0 < i_amp < 12.5, f"load current {i_amp} A must exceed 10 A trip and stay under 12.5 A supply rating"
+    # Even at +/-5% resistor tolerance, load stays strictly above 10 A and under LRS-600-48's 12.5 A rating
+    assert 48.0 / (r_ohm * 1.05) > 10.0, (r_ohm, 48.0 / (r_ohm * 1.05))
+    assert 48.0 / (r_ohm * 0.95) < 12.5, (r_ohm, 48.0 / (r_ohm * 0.95))
+
+    ordered_milestones = (
+        "power-setup --channel can4 --source bench",
+        "pull the key for 5 s",
+        "power-read-clamp",
+        "never 10 A",
+        "--motor-power off",
+        "open DC-rated switch",
+        "--motor-power on --no-bridge",
+        "negative control",
+        "before-key-cycle check",
+        "power-overcurrent-test",
+        "do not pull the key",
+        "branch overcurrent",
+        "before the key cycle",
+        "soft start fault",
+        "after-key-cycle check",
+        "persistent boards only",
+        "volatile",
+        "trips before the key cycle means 0x8001 acts at once",
+        "trips only after the key cycle means 0x8001 acts only after a power cycle",
+        "inconclusive, so stop and ask before any pack session",
+        "finish with `power-setup --source bench`",
+    )
+    positions = []
+    search_from = 0
+    for phrase in ordered_milestones:
+        idx = direct_proof.lower().find(phrase.lower(), search_from)
+        assert idx >= 0, f"direct_proof missing ordered milestone {phrase!r} after offset {search_from}"
+        positions.append((phrase, idx))
+        search_from = idx + len(phrase)
+    assert [idx for _, idx in positions] == sorted(idx for _, idx in positions)
+
+    # Specific hazard & control checks
+    assert "60 V DC" in direct_proof and "15 A" in direct_proof
+    assert "bit 3" in direct_proof and "sampled overcurrent" in direct_proof
+    assert "bit 12" in direct_proof and "bit 14" in direct_proof
+    assert "only bit 12" not in direct_proof.lower(), "NEON-3: V1.3 manual allows bit 3 ('sampled overcurrent') or bit 12 ('branch overcurrent')"
+    assert "no ~11.7 a draw on the clamp meter" not in direct_proof.lower(), "NEON-3: 30 ms trip beats UT210E 2-3 Sa/s refresh"
+    assert "30 ms" in direct_proof and ("2 to 3" in direct_proof or "2-3" in direct_proof)
+    # OPUS-4: Step 3 fallback must specify 'off at the wall' and never ask to raise 4.1 ohm slightly (impossible with kit)
+    step3 = direct_proof[direct_proof.index("Step 3:") : direct_proof.index("Step 4:")]
+    assert "off at the wall" in step3.lower(), "OPUS-4: LRS-600-48 note 9 requires AC off at the wall for ~4 minutes"
+    assert "increase load resistance slightly" not in step3.lower(), "OPUS-4: kit has two fixed 8.2 ohm resistors"
+    assert "13.7 V" in direct_proof or "PRE/DIS_R" in direct_proof
+    assert "LED" in direct_proof and "OCP" in direct_proof
+    assert "clamp meter" in direct_proof
+    assert "release after 1 s" in direct_proof or "at most 1 s" in direct_proof
+    assert "without hot-plugging" in direct_proof.lower() or "never hot-plug" in direct_proof.lower()
+    # Exit must restore 20 A and key-cycle if 0x8001 persisted / TRIP_NEEDS_KEY_CYCLE stays True
+    exit_tail = direct_proof[direct_proof.lower().index("finish with `power-setup --source bench`") :]
+    assert "pull the key for 5 s" in exit_tail and "10 A" in exit_tail
+    # Volatile wording must not demand an impossible "after a key cycle" leg at 10 A
+    assert "(before and after a key cycle)" not in direct_proof
+    # sysid/bench.py power-overcurrent-test output must put 'do NOT pull the key yet' before 'pull the key' and accept bit 3 or bit 12
+    bench_src = (bom.REPO / "sysid" / "bench.py").read_text()
+    oc_block = bench_src[bench_src.index('elif args.action == "power-overcurrent-test":') : bench_src.index('elif args.action == "power-read-clamp":')]
+    assert "before pulling the key" in oc_block
+    assert "do NOT pull the key yet" in oc_block
+    assert oc_block.index("do NOT pull the key yet") < oc_block.index("pull the key for 5 s")
+    assert "sampled overcurrent" in oc_block and "branch overcurrent" in oc_block and "soft start fault" in oc_block
+    assert "pull the key for 5 s" in oc_block[oc_block.index("power-setup --channel {args.channel} --source bench") :]
+    # R5 OPUS-1: vendor question list must include 0x8001
+    email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])
+    assert "(0x6004, 0x8001, 0x8003)" in email
+    # R5 OPUS-1: trip_cycle_owed must survive a clamp-only deletion (CLAMP_NEEDS_KEY_CYCLE = False)
+    assert pb.CLAMP_NEEDS_KEY_CYCLE is True and pb.TRIP_NEEDS_KEY_CYCLE is True
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    setup = pb.Setup(full_charge=48.0, stored=50.4, overcurrent=40.0, overcurrent_stored=80.0, input_volts=48.0)
+    assert setup.clamp_cycle_owed is None
+    assert setup.trip_cycle_owed is not None and "branch overcurrent trip was 80 A and 40 A was written" in setup.trip_cycle_owed
+    assert setup.key_cycle_owed == setup.trip_cycle_owed
+    assert "full-charge setting" not in setup.key_cycle_owed
 
 
 def test_c3b_checks_cutoff_1_with_imu_log_and_the_config_says_where_the_imu_sits() -> None:
@@ -127,7 +280,7 @@ def test_the_robstride_email_goes_with_order_1_and_asks_every_question() -> None
         "RS00's radial and tilting load rating",
         "EL05's torque scale",
         "already pressed at power-up latches the outputs",
-        "(0x6004, 0x8003) take effect at once or only after a power cycle, and whether they survive one",
+        "(0x6004, 0x8001, 0x8003) take effect at once or only after a power cycle, and whether they survive one",
         "regen dump needs the 12 V output",
         "bit 22 of the status word",
         "byte order of the voltages in the status frame",
@@ -187,6 +340,42 @@ def test_the_legs_gates_run_numbers_are_what_walk_eval_prints() -> None:
         "hand and the right in turn"
     ) in legs
 
+    # OPUS-5: hold C4b's and docs/plan.md's quoted continuous + carrying RMS figures and retry gates to live walk_eval
+    import re
+
+    from spec.actuators import RS03
+
+    carries = [
+        walk_eval.endurance(
+            f"carry {side}",
+            walk_eval.standing(DEFAULT_POLICY),
+            [((0.0, 0.0, 0.0), 4.0, side), ((walk_eval.LONG_SPEED, 0.0, 0.0), 20.0, side)],
+        )
+        for side in walk_eval.HANDS
+    ]
+    assert all(run.ok for run in carries)
+    knee_cont = max(continuous.rms["left_knee"], continuous.rms["right_knee"])
+    knee_carry = max(run.rms[j] for run in carries for j in ("left_knee", "right_knee"))
+    ankle_r, ankle_l = continuous.rms["right_ankle_pitch"], continuous.rms["left_ankle_pitch"]
+    ankle_carry = [run.rms[j] for run in carries for j in ("left_ankle_pitch", "right_ankle_pitch")]
+    c4b = _rows()["C4b"]
+    assert f"knee {knee_cont:.1f} N·m" in c4b and f"{knee_carry:.1f} N·m carrying" in c4b
+    assert f"ankle pitch {ankle_r:.1f} N·m right / {ankle_l:.1f} N·m left" in c4b
+    assert f"{min(ankle_carry):.1f} to {max(ankle_carry):.1f} N·m carrying" in c4b
+    plan = PLAN.read_text()
+    assert f"{ankle_r:.1f} N·m (right) to {ankle_l:.1f} N·m (left) RMS" in plan
+    assert f"{min(ankle_carry):.1f} to {max(ankle_carry):.1f} N·m RMS carrying" in plan
+    retries = [float(v) for v in re.findall(r"repeat at ([\d.]+) N·m", c4b)]
+    assert len(retries) == 2, retries
+    knee_retry, ankle_retry = retries
+    assert max(knee_cont, knee_carry) < knee_retry < RS03.stall_torque, (knee_cont, knee_carry, knee_retry)
+    assert max(ankle_r, ankle_l, max(ankle_carry)) < ankle_retry < RS06.stall_torque, (
+        ankle_r,
+        ankle_l,
+        max(ankle_carry),
+        ankle_retry,
+    )
+
 
 def test_c9_asks_for_a_check_that_can_be_commanded() -> None:
     row = _rows()["C9"]
@@ -231,3 +420,12 @@ def test_the_simulated_robot_standing_passes_c9s_standing_torque_check(capsys) -
     assert failing in ([], ["left_hip_roll"]), failing  # the carried walk's hip roll: the owner's call (tk1-hardware-3 R3-1)
     line = next(row for row in printed.split("standing in the stand hold's pose")[1].splitlines() if "left_knee" in row)
     assert line.split()[2:] == [f"{v:.2f}" for v in case["left_knee"]], line
+
+
+def test_section_6_stand_probe_matches_real_choose_body() -> None:
+    """CARBON-R7-2: docs/build.md section 6 must match lowlevel/real.py:choose_body(), which probes
+    one GET_ID per leg bus and refuses to start if powered legs answer under lower: stand."""
+    sec6 = BUILD.read_text().split("### Changing the lower module", 1)[1].split("### Wheeled base", 1)[0]
+    assert "Set to `stand` it never scans the leg" not in sec6
+    assert "GET_ID" in sec6 and "refuses to start if fitted, powered" in sec6
+

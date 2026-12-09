@@ -43,6 +43,7 @@ from lowlevel.realtime import (
 )
 from lowlevel.robot import ARM_PACE
 from lowlevel.safety import LIMITS, TELEMETRY_FAILED
+from lowlevel.safety import Mode as SafetyMode
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
@@ -590,6 +591,13 @@ class Daemon:
     ) -> dict[str, Any]:
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
+        blocked = self.loop.robot.board_block()
+        if blocked is not None:
+            if self.loop.robot.supervisor.mode == SafetyMode.RUNNING:
+                self.loop.robot.supervisor.trip(blocked)
+                self.loop.idle()
+            self._end_velocity()
+            return {"ok": False, "reason": blocked}
         unarmed = self._walk_unarmed()
         if unarmed is not None:  # an arming that runs out mid-walk: the legs settle now, not 0.5 s on (Neon M1)
             self._end_velocity()
@@ -609,6 +617,12 @@ class Daemon:
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not arm joints: {unknown}"}
+        blocked = self.loop.robot.board_block()
+        if blocked is not None:
+            if self.loop.robot.supervisor.mode == SafetyMode.RUNNING:
+                self.loop.robot.supervisor.trip(blocked)
+                self.loop.idle()
+            return {"ok": False, "reason": blocked}
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
@@ -806,7 +820,7 @@ def main() -> None:
         else:
             from can import CanError
 
-            from lowlevel import real
+            from lowlevel import powerboard, real
             from lowlevel.bus import ActuatorsBusy, BusError
 
             try:
@@ -817,7 +831,24 @@ def main() -> None:
                 # A bus that refuses frames, a lower module that cannot be told, a setting the robot cannot run with,
                 # a USB device that is not plugged in (pyserial and python-can name the port or channel): one line
                 # that names the cause, not a traceback (Fable R3 R3-SW-1, R4 R4-SW-8). No actuator was enabled.
+                try:
+                    power_channel = real.RealConfig.load().power_channel
+                except Exception:
+                    power_channel = powerboard.POWER_CHANNEL
+                owed = powerboard.load_key_cycle_owed(channel=power_channel)
+                if owed is not None:
+                    print(f"WARNING: {owed}", flush=True)
+                readback_lost = powerboard.readback_lost_of(error)
+                if readback_lost is not None:
+                    print(f"WARNING: {readback_lost}", flush=True)
                 raise SystemExit(f"refused to start, no actuator enabled: {error}") from None
+            report = hardware.board_report() or {}
+            owed = report.get("key_cycle_owed")
+            if owed is not None:
+                print(f"WARNING: {owed}", flush=True)
+            readback_lost = report.get("readback_lost")
+            if readback_lost is not None:
+                print(f"WARNING: {readback_lost}", flush=True)
         balancing = hardware.body.floating and not args.harness
         daemon = Daemon(
             hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling
@@ -840,9 +871,6 @@ def main() -> None:
                     print(f"WARNING: started damped: {daemon.loop.robot.supervisor.reason}", flush=True)
                 if daemon.scheduling_error is not None:
                     print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
-                owed = (hardware.board_report() or {}).get("key_cycle_owed")
-                if owed is not None:
-                    print(f"WARNING: {owed}", flush=True)
                 server.serve_forever()
         except KeyboardInterrupt:
             pass

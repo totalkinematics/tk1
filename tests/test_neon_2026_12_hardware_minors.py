@@ -87,12 +87,12 @@ def test_the_wiring_drawing_feeds_both_3a_fuses_off_the_12v_rail_and_wires_the_d
     from tools import wiring
 
     drawing = wiring.diagram()
-    rail_y = next(points for points, _, label in drawing.wires if label == "12 V")[-1][1]
-    fused = [points for points, _, label in drawing.wires if label == "3 A fuse"]
+    rail_y = next(points for points, _, label, _ in drawing.wires if label == "12 V")[-1][1]
+    fused = [points for points, _, label, _ in drawing.wires if label == "3 A fuse"]
     assert len(fused) == 2 and all(points[0][1] == rail_y for points in fused), fused
     assert fused[0][0][0] != fused[1][0][0], "each feed has its own drop off the rail"
     relay = next(box for title, box in drawing.boxes.items() if title.startswith("Stop delay relay"))
-    ends = [end for points, _, _ in drawing.wires for end in (points[0], points[-1])]
+    ends = [end for points, _, _, _ in drawing.wires for end in (points[0], points[-1])]
     assert sum(_on_edge(end, relay) for end in ends) >= 3, "trigger loop in, output to the board, 5 V"
 
 

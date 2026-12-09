@@ -49,7 +49,7 @@ class Board:
             self.switch = (self.time + 0.05, frame.data[1] == pb.ON)
         elif kind == pb.Type.READ_PARAM:
             index = struct.unpack_from("<H", frame.data)[0]
-            self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", index, self.params[index])))
+            self.pending.append(pb.param_reply_frame(pb.Param(index), self.params[index]))
 
     def receive(self) -> list[pb.Frame]:
         frames, self.pending = self.pending, []

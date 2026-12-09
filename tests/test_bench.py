@@ -1251,3 +1251,660 @@ def test_the_overcurrent_test_is_a_bench_command_that_takes_the_actuator_lock() 
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS, "it rewrites a setting: not beside a running daemon"
     assert "power-overcurrent-test --channel can4" in bench.__doc__
+
+
+def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R8 OPUS-1 / R9 OPUS-4 / R10 NEON-2
+    parser = bench.build_parser()
+    args = parser.parse_args(["power-key-cycled", "--channel", "can4"])
+    bench.check_args(parser, args)
+    assert args.action in bench.CLAIMS, "it confirms a key cycle while the daemon is stopped"
+    assert "power-key-cycled --channel can4" in bench.__doc__
+    wait_args = parser.parse_args(["power-key-cycled", "--channel", "can4", "--wait-cycle"])
+    bench.check_args(parser, wait_args)
+    assert wait_args.wait_cycle is True
+    reset_args = parser.parse_args(["power-key-cycled", "--channel", "can4", "--wait-cycle", "--reset-corrupt"])
+    bench.check_args(parser, reset_args)
+    assert reset_args.reset_corrupt is True
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["power-status", "--channel", "can4", "--wait-cycle"]))
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["power-status", "--channel", "can4", "--reset-corrupt"]))
+
+
+def test_power_board_cli_subcommands_catch_bus_error_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R10 NEON-3: BusError (e.g. ENOBUFS with key out or ENETDOWN) in power-* CLI handlers must
+    raise a clean SystemExit refusal with actionable CAN/key guidance, never a raw traceback."""
+    from lowlevel.bus import BusError
+
+    class FailingBus:
+        def send(self, frame) -> None:
+            raise BusError("can4: [Errno 105] No buffer space available")
+
+        def receive(self) -> list:
+            raise BusError("can4: [Errno 100] Network is down")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: FailingBus())
+    monkeypatch.setattr(bench, "stop_check", lambda port, nb: (lambda: True, lambda: None))
+
+    for argv in (
+        ["bench", "power-setup", "--channel", "can4", "--source", "bench"],
+        ["bench", "power-status", "--channel", "can4"],
+        ["bench", "power-clear", "--channel", "can4", "--no-bridge"],
+        ["bench", "power-log", "--channel", "can4", "--seconds", "0.1"],
+        ["bench", "power-vmbus", "--channel", "can4", "--motor-power", "off"],
+        ["bench", "power-vmbus", "--channel", "can4", "--motor-power", "on", "--no-bridge"],
+        ["bench", "power-clamp-test", "--channel", "can4"],
+        ["bench", "power-overcurrent-test", "--channel", "can4"],
+        ["bench", "power-read-clamp", "--channel", "can4"],
+        ["bench", "power-key-cycled", "--channel", "can4"],
+        ["bench", "power-restart", "--channel", "can4", "--no-bridge"],
+        ["bench", "power-raw", "--channel", "can4", "--seconds", "0.1"],
+    ):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit) as exc_info:
+            bench.main()
+        msg = str(exc_info.value.code)
+        assert "can4" in msg and ("key" in msg.lower() or "ip link set" in msg.lower()), (argv, msg)
+
+
+def test_power_setup_merges_persisted_key_cycle_note_and_bench_handles_state_oserror(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9 NEON-3: power-setup must merge pre-existing persisted key-cycle obligations into NOTE:
+    even when configure() also returns a new obligation, and power-setup/power-clamp-test/
+    power-overcurrent-test/power-key-cycled must catch /var/lib/tk1 OSError as a clean SystemExit."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    class FakeBoardBus:
+        def __init__(self, clamp: float = 48.0, trip: float = 80.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.pending: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    # 1) Pre-existing clamp obligation on disk must NOT be dropped when power-setup also owes a trip cycle
+    pb.record_key_cycle_owed(clamp=(50.4, 48.0, "PREEXISTING_CLAMP_OWED"), state_file=state_file)
+    board = FakeBoardBus(clamp=48.0, trip=80.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    bench.main()
+    out = capsys.readouterr().out
+    assert "NOTE:" in out
+    assert "PREEXISTING_CLAMP_OWED" in out
+    assert "80 A and 20 A" in out
+
+    # 2) OSError when persisting/clearing /var/lib/tk1 must raise clean SystemExit (no raw traceback)
+    def fail_oserror(*args, **kwargs):
+        raise PermissionError("/var/lib/tk1/key-cycle-owed is not writable")
+
+    for argv, fn_name in (
+        (["bench", "power-setup", "--channel", "can4", "--source", "bench"], "configure"),
+        (["bench", "power-clamp-test", "--channel", "can4"], "clamp_test"),
+        (["bench", "power-overcurrent-test", "--channel", "can4"], "overcurrent_test"),
+        (["bench", "power-key-cycled", "--channel", "can4"], "acknowledge_key_cycle"),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(pb, fn_name, fail_oserror)
+            mp.setattr("sys.argv", argv)
+            with pytest.raises(SystemExit) as exc_info:
+                bench.main()
+            assert isinstance(exc_info.value.code, str)
+            assert "refused" in exc_info.value.code.lower()
+            assert "/var/lib/tk1/key-cycle-owed" in exc_info.value.code
+
+
+def test_power_setup_prints_persisted_key_cycle_note_on_refusal(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R14 CARBON-R13-4: when `sysid.bench power-setup` hits PowerSetupRefused after configure() wrote
+    50.4 V / 20 A and persisted a key-cycle obligation (e.g. supply still trimmed to 52.0 V after C1),
+    it must print `NOTE: <owed>` before exiting non-zero (and print no NOTE when no obligation is owed)."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    class HighSupplyBus:
+        def __init__(self, clamp: float, trip: float, volts: float = 52.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.volts = volts
+            self.pending: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    # 1) Board after C1 tests (45.0 V / 10 A) with supply still at 52.0 V -> writes 50.4 V / 20 A, persists & prints NOTE
+    board = HighSupplyBus(clamp=45.0, trip=10.0, volts=52.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit) as exc_info:
+        bench.main()
+    out = capsys.readouterr().out
+    assert "52.0 V" in str(exc_info.value.code)
+    assert "The pack setting was written instead." in str(exc_info.value.code)
+    assert "NOTE:" in out
+    assert "45.0 V and 50.4 V" in out and "10 A and 20 A" in out
+    assert state_file.exists()
+
+    # 2) Board already holding 50.4 V / 20 A with no prior state file -> refuses cleanly with NO spurious NOTE
+    state_file.unlink()
+    board_same = HighSupplyBus(clamp=50.4, trip=20.0, volts=52.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board_same)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit) as exc_info2:
+        bench.main()
+    out2 = capsys.readouterr().out
+    assert "52.0 V" in str(exc_info2.value.code)
+    assert "NOTE:" not in out2
+    assert not state_file.exists()
+
+
+def test_power_read_clamp_and_tests_report_invalid_replies_without_timeout(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15 NEON-R14-3 / CARBON-R14-1: power-read-clamp, power-clamp-test, and power-overcurrent-test
+    must decode 0xFFFFFFFF (NaN), out-of-range floats (75.0 V / 85.0 A), and unexpected 0x6004 values
+    immediately (< 0.5 s) via validate=False, still ignore local SocketCAN request echoes, print clear
+    invalid/out-of-range diagnostics (never 'no reply'), and persist valid strict JSON key-cycle-owed."""
+    import json
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID
+
+    class CorruptReplyBus:
+        def __init__(self, clamp_raw: bytes, remote_raw: bytes, trip_raw: bytes, *, stores_writes: bool = False) -> None:
+            self.raw: dict[pb.Param, bytes] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp_raw,
+                pb.Param.REMOTE_CONTROL: remote_raw,
+                pb.Param.OVERCURRENT: trip_raw,
+            }
+            self.stores_writes = stores_writes
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.read_param(p))  # local SocketCAN echo must be ignored
+                self.rx.append(pb.Frame(reply_id, struct.pack("<H2x", p) + self.raw[p]))
+            elif kind == pb.Type.WRITE_PARAM and self.stores_writes:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.raw[p] = frame.data[4:8]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) power-read-clamp against 0x8003=0xFFFFFFFF (NaN), 0x6004=2, 0x8001=85.0 A
+    t[0] = 0.0
+    bus_read = CorruptReplyBus(b"\xff\xff\xff\xff", struct.pack("<I", 2), struct.pack("<f", 85.0))
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus_read)
+    monkeypatch.setattr("sys.argv", ["bench", "power-read-clamp", "--channel", "can4"])
+    bench.main()
+    out_read = capsys.readouterr().out
+    assert t[0] < 0.5, f"power-read-clamp timed out instead of decoding invalid replies: elapsed={t[0]}"
+    assert "no reply" not in out_read.lower(), out_read
+    assert "0x8003" in out_read and "nan" in out_read.lower() and "invalid" in out_read.lower()
+    assert "0x6004" in out_read and "2" in out_read and "invalid" in out_read.lower()
+    assert "0x8001" in out_read and "85" in out_read and "invalid" in out_read.lower()
+
+    # 2) power-clamp-test against ignored 0xFFFFFFFF (NaN) -> NOT TAKEN, explicit invalid output, strict JSON persisted
+    sf_ct = tmp_path / "bench-ct"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_ct)
+    t[0] = 0.0
+    bus_ct = CorruptReplyBus(b"\xff\xff\xff\xff", struct.pack("<I", 1), struct.pack("<f", 20.0), stores_writes=False)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus_ct)
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    bench.main()
+    out_ct = capsys.readouterr().out
+    assert t[0] < 0.5
+    assert "NOT TAKEN" in out_ct and "no reply" not in out_ct.lower() and "invalid" in out_ct.lower()
+    assert sf_ct.exists()
+    parsed_ct = json.loads(sf_ct.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+    assert pb._inspect_state(sf_ct)[1:] == (None, False) and "stored" not in parsed_ct["clamp"]
+
+    # 3) power-overcurrent-test against ignored 85.0 A -> NOT TAKEN, explicit invalid output, strict JSON persisted
+    sf_oc = tmp_path / "bench-oc"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_oc)
+    t[0] = 0.0
+    bus_oc = CorruptReplyBus(struct.pack("<f", 48.0), struct.pack("<I", 1), struct.pack("<f", 85.0), stores_writes=False)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus_oc)
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    bench.main()
+    out_oc = capsys.readouterr().out
+    assert t[0] < 0.5
+    assert "NOT TAKEN" in out_oc and "no reply" not in out_oc.lower() and "85" in out_oc and "invalid" in out_oc.lower()
+    assert sf_oc.exists()
+    parsed_oc = json.loads(sf_oc.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+    assert pb._inspect_state(sf_oc)[1:] == (None, False) and "stored" not in parsed_oc["trip"]
+
+    # 4) power-setup on a live board that drops READ_PARAM prints WARNING with lost register codes
+    class LiveMuteReadBus:
+        def __init__(self) -> None:
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            if frame.can_id >> 24 == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    sf_mute = tmp_path / "bench-mute"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_mute)
+    t[0] = 0.0
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: LiveMuteReadBus())
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    bench.main()
+    out_mute = capsys.readouterr().out
+    assert "WARNING:" in out_mute and "0x8003" in out_mute and "0x8001" in out_mute
+
+
+def test_power_setup_pack_no_status_prints_persisted_key_cycle_note(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15 OPUS-R14-3 (mutant h2): `sysid.bench power-setup --source pack` with no status reply must
+    print `NOTE: <owed>` before exiting `FAILED: no status` whenever a persisted key-cycle record
+    exists, and print no `NOTE:` when no obligation is owed."""
+    from lowlevel import powerboard as pb
+
+    class SilentBus:
+        def send(self, frame: pb.Frame) -> None:
+            pass
+
+        def receive(self) -> list[pb.Frame]:
+            return []
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    sf = tmp_path / "pack-no-status-note"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: SilentBus())
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) Persisted key-cycle obligation exists -> NOTE printed before FAILED: no status
+    pb.record_key_cycle_owed(clamp=(48.0, 50.4, "PREEXISTING_PACK_OWED"), state_file=sf)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc_info:
+        bench.main()
+    out = capsys.readouterr().out
+    assert "FAILED: no status" in str(exc_info.value.code)
+    assert "NOTE:" in out and "PREEXISTING_PACK_OWED" in out
+
+    # 2) Clean state (no persisted obligation) -> FAILED: no status with no spurious NOTE
+    sf.unlink()
+    t[0] = 0.0
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc_info2:
+        bench.main()
+    out2 = capsys.readouterr().out
+    assert "FAILED: no status" in str(exc_info2.value.code)
+    assert "NOTE:" not in out2
+
+
+def test_bench_prints_readback_lost_warning_for_tests_and_setup_refusal(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R16 NEON-R15-3: power-clamp-test, power-overcurrent-test, and refused power-setup must print
+    WARNING: <readback_lost> whenever a live board drops pre-write READ_PARAM before writes go out."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    class DropPreReadBus:
+        def __init__(self, *, volts: float = 48.0, drop_all_reads: bool = False) -> None:
+            self.volts = volts
+            self.drop_all_reads = drop_all_reads
+            self.reads_seen = 0
+            self.params: dict[pb.Param, float] = {
+                pb.Param.DISCHARGE_VOLTAGE: 50.4,
+                pb.Param.OVERCURRENT: 80.0,
+            }
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                self.reads_seen += 1
+                if self.drop_all_reads or self.reads_seen == 1:
+                    return
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.params:
+                    self.params[p] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-rbl-state")
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) power-clamp-test dropped pre-write read -> prints WARNING with 0x8003
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: DropPreReadBus())
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    bench.main()
+    out_ct = capsys.readouterr().out
+    assert "WARNING:" in out_ct and "0x8003" in out_ct
+
+    # 2) power-overcurrent-test dropped pre-write read -> prints WARNING with 0x8001
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: DropPreReadBus())
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    bench.main()
+    out_oc = capsys.readouterr().out
+    assert "WARNING:" in out_oc and "0x8001" in out_oc
+
+    # 3) power-setup refused after blind writes to live 50.4 V board -> prints WARNING with 0x8003 & 0x8001
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: DropPreReadBus(volts=50.4, drop_all_reads=True))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit, match="50.4 V"):
+        bench.main()
+    out_ref = capsys.readouterr().out
+    assert "WARNING:" in out_ref and "0x8003" in out_ref and "0x8001" in out_ref
+
+
+def test_power_setup_pack_partial_reply_live_board_prints_readback_lost_warning(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R18 NEON-R17-1: `sysid.bench power-setup --source pack` must print WARNING: <readback_lost>
+    BEFORE exiting on `setup.input_volts is None` whenever a partial-reply live board answered one
+    READ_PARAM while dropping status and the other READ_PARAM (and on partial BusError after blind
+    writes), while leaving completely offline boards free of spurious readback_lost warnings."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    class PartialPackBoard:
+        def __init__(self, *, answer_params: set[pb.Param], fail_oc_write: bool = False) -> None:
+            self.answer_params = answer_params
+            self.fail_oc_write = fail_oc_write
+            self.params: dict[pb.Param, float] = {
+                pb.Param.DISCHARGE_VOLTAGE: 50.4,
+                pb.Param.OVERCURRENT: 20.0,
+            }
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.answer_params:
+                    self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if self.fail_oc_write and p is pb.Param.OVERCURRENT:
+                    raise BusError("ENOBUFS on 0x8001")
+                if p in self.params:
+                    self.params[p] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "pack-partial-rbl")
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) Drops status + 0x8003, answers 0x8001 -> WARNING names 0x8003 before FAILED: no status
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: PartialPackBoard(answer_params={pb.Param.OVERCURRENT}))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc1:
+        bench.main()
+    out1 = capsys.readouterr().out
+    assert "WARNING:" in out1 and "0x8003" in out1 and "0x8001" not in out1
+    assert "FAILED: no status" in str(exc1.value.code)
+    assert "answered parameter read-back" in str(exc1.value.code)
+    assert "nothing says it took" not in str(exc1.value.code)
+
+    # 2) Drops status + 0x8001, answers 0x8003 -> WARNING names 0x8001 before FAILED: no status
+    t[0] = 0.0
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: PartialPackBoard(answer_params={pb.Param.DISCHARGE_VOLTAGE}))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc2:
+        bench.main()
+    out2 = capsys.readouterr().out
+    assert "WARNING:" in out2 and "0x8001" in out2 and "0x8003" not in out2
+    assert "FAILED: no status" in str(exc2.value.code)
+    assert "answered parameter read-back" in str(exc2.value.code)
+
+    # 3) Completely offline board (drops status + both READ_PARAM) -> no WARNING, original offline exit text
+    t[0] = 0.0
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: PartialPackBoard(answer_params=set()))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc3:
+        bench.main()
+    out3 = capsys.readouterr().out
+    assert "WARNING:" not in out3
+    assert "FAILED: no status" in str(exc3.value.code)
+    assert "nothing says it took" in str(exc3.value.code)
+
+    # 4) Partial BusError on OVERCURRENT after blind 0x8003 write -> WARNING names 0x8003 before bus refusal
+    t[0] = 0.0
+    monkeypatch.setattr(
+        bench,
+        "SocketCanBus",
+        lambda ch: PartialPackBoard(answer_params={pb.Param.OVERCURRENT}, fail_oc_write=True),
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc4:
+        bench.main()
+    out4 = capsys.readouterr().out
+    assert "WARNING:" in out4 and "0x8003" in out4 and "0x8001" not in out4
+    assert "ENOBUFS on 0x8001" in str(exc4.value.code)
+
+
+def test_bench_post_write_bus_error_for_setup_frames2_clamp_test_and_overcurrent_test(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R19 NEON-R18-1 & OPUS-R18-2 (M16):
+    1. power-setup hitting BusError on frames[2] (REMOTE_CONTROL) after dropped 0x8003 pre-read prints
+       WARNING naming 0x8003 and states setup frames were already sent (kills M16).
+    2. power-clamp-test and power-overcurrent-test hitting BusError on post-write read-back print
+       NOTE (when stored != written persisted /var/lib/tk1/key-cycle-owed) or WARNING (when pre-write
+       read-back was lost) and state that the test write was already sent (kills NEON-R18-1)."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    class PostWriteFailBus:
+        def __init__(
+            self,
+            *,
+            stored_clamp: float | None = 48.0,
+            stored_oc: float | None = 20.0,
+            fail_remote_write: bool = False,
+            fail_post_read: bool = False,
+        ) -> None:
+            self.stored_clamp = stored_clamp
+            self.stored_oc = stored_oc
+            self.fail_remote_write = fail_remote_write
+            self.fail_post_read = fail_post_read
+            self.wrote = False
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                if self.wrote and self.fail_post_read:
+                    raise BusError("ENOBUFS on post-write readback")
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                val = self.stored_clamp if p is pb.Param.DISCHARGE_VOLTAGE else self.stored_oc
+                if val is not None:
+                    self.rx.append(pb.param_reply_frame(p, val))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if self.fail_remote_write and p is pb.Param.REMOTE_CONTROL:
+                    raise BusError("ENOBUFS on 0x6004")
+                self.wrote = True
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) M16: power-setup BusError on frames[2] (0x6004) after dropped 0x8003 pre-read
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-m16")
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=None, stored_oc=20.0, fail_remote_write=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit) as exc_m16:
+        bench.main()
+    out_m16 = capsys.readouterr().out
+    assert "WARNING:" in out_m16 and "0x8003" in out_m16 and "0x8001" not in out_m16
+    assert "already sent" in str(exc_m16.value.code) and "ENOBUFS on 0x6004" in str(exc_m16.value.code)
+
+    # 2a) NEON-R18-1: power-clamp-test post-write BusError with stored=48.0 != 45.0 -> NOTE printed, state kept
+    sf_ct = tmp_path / "bench-ct-owed"
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_ct)
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=48.0, stored_oc=20.0, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_ct_owed:
+        bench.main()
+    out_ct_owed = capsys.readouterr().out
+    assert sf_ct.exists() and "NOTE:" in out_ct_owed and "45.0 V" in out_ct_owed
+    assert "WARNING:" not in out_ct_owed
+    assert "45.0 V test write was already sent" in str(exc_ct_owed.value.code)
+    assert "ENOBUFS on post-write readback" in str(exc_ct_owed.value.code)
+
+    # 2b) NEON-R18-1: power-clamp-test post-write BusError with stored=None -> WARNING printed naming 0x8003
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-ct-lost")
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=None, stored_oc=20.0, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_ct_lost:
+        bench.main()
+    out_ct_lost = capsys.readouterr().out
+    assert "WARNING:" in out_ct_lost and "0x8003" in out_ct_lost
+    assert "45.0 V test write was already sent" in str(exc_ct_lost.value.code)
+
+    # 3a) NEON-R18-1: power-overcurrent-test post-write BusError with stored=20.0 != 10.0 -> NOTE printed, state kept
+    sf_oc = tmp_path / "bench-oc-owed"
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_oc)
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=48.0, stored_oc=20.0, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_oc_owed:
+        bench.main()
+    out_oc_owed = capsys.readouterr().out
+    assert sf_oc.exists() and "NOTE:" in out_oc_owed and "10 A" in out_oc_owed
+    assert "WARNING:" not in out_oc_owed
+    assert "10 A test write was already sent" in str(exc_oc_owed.value.code)
+    assert "ENOBUFS on post-write readback" in str(exc_oc_owed.value.code)
+
+    # 3b) NEON-R18-1: power-overcurrent-test post-write BusError with stored=None -> WARNING printed naming 0x8001
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-oc-lost")
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=48.0, stored_oc=None, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_oc_lost:
+        bench.main()
+    out_oc_lost = capsys.readouterr().out
+    assert "WARNING:" in out_oc_lost and "0x8001" in out_oc_lost
+    assert "10 A test write was already sent" in str(exc_oc_lost.value.code)
+
+
+
+
+

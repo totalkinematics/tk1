@@ -47,7 +47,7 @@ def test_damping_sends_a_position_that_is_not_a_number_as_zero() -> None:
 
 def test_a_corrupt_battery_reading_neither_starts_the_cut_nor_reads_as_fresh() -> None:
     supervisor = Supervisor()
-    assert supervisor.battery_cut_due(1.0, BatteryReading(math.nan, 1.0)) is False
+    assert supervisor.battery_cut_due(1.0, BatteryReading(math.nan, 1.0), voltage_untrusted=False) is False
     assert supervisor._low_since is None
     assert supervisor.battery_missing(1.0, BatteryReading(48.0, math.nan)) is not None
 
