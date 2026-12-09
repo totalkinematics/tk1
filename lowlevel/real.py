@@ -319,7 +319,8 @@ class RealHardware:
         """The power board's own fault names, how often it was set up again after a detected restart or register
         reversion (`restarts`, plus optional `resetups` when mid-run bench-overvoltage latches also re-sent setup),
         any setup error or pending re-setup/read-back, whether a key cycle is owed because a setting changed, any
-        lost read-back warning, and optional `voltage_untrusted` / `telemetry_latched` flags."""
+        lost read-back warning, and optional `voltage_untrusted` / `voltage_untrusted_reason` / `telemetry_latched`
+        fields."""
         return self._board.report()
 
     def set_servo(self, name: str, angle: float) -> None:
