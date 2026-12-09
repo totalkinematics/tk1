@@ -9,6 +9,7 @@ It is also the operator's command line against the running daemon (Fable R2 BP2-
     uv run --frozen python -m lowlevel.client walk --forward 0.2 --seconds 5
     uv run --frozen python -m lowlevel.client arm-walk --minutes 30
     uv run --frozen python -m lowlevel.client level-imu --seconds 5
+    uv run --frozen python -m lowlevel.client clear-parked --side left
 
 arm-walk is the operator's alone, at the robot with it hanging in the hoist. It writes the arming as root through sudo,
 which asks for the password at this terminal; the daemon takes no arming over its RPC, and the MCP server has no tool for
@@ -218,6 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
         "level-imu", help="with the torso set level, average the IMU's gravity and print the imu_trim line to paste"
     )
     level.add_argument("--seconds", type=float, default=5.0)
+    clear_parked = commands.add_parser(
+        "clear-parked",
+        help="clear a parked-arm obstacle record after confirming the spot beside that arm is physically empty",
+    )
+    clear_parked.add_argument("--side", choices=("left", "right"), required=True, help="arm side to clear")
     return parser
 
 
@@ -386,6 +392,14 @@ def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
         return _level(link, args, out)
     if args.command == "arm-walk":
         return _arm_walk(link, args, out)
+    if args.command == "clear-parked":
+        reply = link.call("set_parked", side=args.side, spot=None)
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            reason = reply.get("reason") if isinstance(reply, dict) else reply
+            print(f"refused: {reason}", file=out)
+            return 1
+        print(f"cleared parked record for the {args.side} arm", file=out)
+        return 0
     if args.command == "stand":
         reply = link.call("stand")
         if not reply["ok"] and reply["reason"].startswith(WAKING):

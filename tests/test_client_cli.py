@@ -394,4 +394,21 @@ def test_neon_r7_5_level_imu_keeps_fresh_samples_rejects_negative_or_none_age_an
     ]
 
 
+def test_r11_carbon_r10_1_clear_parked_cli_clears_daemon_record(served) -> None:
+    """CARBON-R10-1: `lowlevel.client clear-parked --side left|right` clears the daemon's parked record so an
+    operator on a non-walking stand can recover once the obstruction is physically cleared."""
+    daemon, port = served
+    assert daemon.call("stand", {})["ok"]
+    assert daemon.call(
+        "set_parked",
+        {"side": "left", "spot": [0.22, 0.04, 0.25], "width": 0.04, "height": 0.45},
+    )["ok"]
+    assert "left" in daemon.call("status", {})["parked"]
+
+    code, text = _run(port, "clear-parked", "--side", "left")
+    assert code == 0 and "cleared parked record for the left arm" in text, (code, text)
+    assert daemon.call("status", {})["parked"] == {}
+
+
+
 

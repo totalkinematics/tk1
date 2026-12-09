@@ -630,3 +630,102 @@ def test_coast_refuses_what_it_cannot_measure() -> None:
         daemon.stop()
         sim.close()
     assert "wheeled base" in out.getvalue()
+
+
+def test_r11_neon_r10_4_reach_check_parked_stow_is_abortable_and_holds_on_ctrl_c(at_table) -> None:
+    """NEON-R10-4 + CARBON-R10-1:
+    1. KeyboardInterrupt during parked-arm `_stow_empty_side()` inside `reach_check` calls `robot._hold()` and
+       propagates without prompting `measured`.
+    2. `stop` during parked-arm `_stow_empty_side()` returns 1 with `FAIL: stopped` (never uncaught `Refused`).
+    3. `stop` + `stand` during parked-arm `_stow_empty_side()` is caught by `@_abortable` (`stop_count`/`epoch`
+       baseline) and returns 1 with `FAIL: stopped` without invoking `measured`.
+    4. On `lower: stand` (`max_speed == []`), an un-stowable parked arm prints a stand-accurate hint without
+       telling the operator to call `walk_to(-0.2)`."""
+    import numpy as np
+
+    sim, daemon, robot = at_table
+    spot = np.array([0.22, 0.04, 0.20])
+
+    # 1. KeyboardInterrupt during parked stow calls _hold() and never calls measured
+    robot._set_parked("left", spot, 0.04, 0.45)
+    hold_calls: list[bool] = []
+    measured_calls: list[str] = []
+    orig_hold = robot._hold
+    orig_stow = robot._stow_empty_side
+
+    def spy_hold() -> None:
+        hold_calls.append(True)
+        orig_hold()
+
+    def raise_ctrlc(side, status, *a, **k):
+        raise KeyboardInterrupt
+
+    robot._hold = spy_hold  # type: ignore[method-assign]
+    robot._stow_empty_side = raise_ctrlc  # type: ignore[method-assign]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            check.reach_check(robot, "left", np.array([0.25, 0.13, 0.095]), io.StringIO(), measured_calls.append)
+        prev_holds = len(hold_calls)
+        assert prev_holds >= 1 and not measured_calls
+        rc_ctrlc = check.main(
+            ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, io.StringIO(), measured_calls.append
+        )
+        assert rc_ctrlc == 130 and len(hold_calls) > prev_holds and not measured_calls
+    finally:
+        robot._hold = orig_hold  # type: ignore[method-assign]
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+
+    # 2. stop during parked stow returns 1 with FAIL: stopped
+    assert robot.stand().ok
+    robot._set_parked("left", spot, 0.04, 0.45)
+    measured_calls.clear()
+
+    def stop_mid_stow(side, status, *a, **k):
+        daemon.call("stop", {})
+        robot.status()
+        return True
+
+    robot._stow_empty_side = stop_mid_stow  # type: ignore[method-assign]
+    try:
+        out_stop = io.StringIO()
+        rc_stop = check.main(["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out_stop, measured_calls.append)
+    finally:
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+    assert rc_stop == 1 and "FAIL: stopped" in out_stop.getvalue() and not measured_calls, out_stop.getvalue()
+
+    # 3. stop + stand during parked stow must still abort under @_abortable (never invoke measured)
+    assert robot.stand().ok
+    robot._set_parked("left", spot, 0.04, 0.45)
+    measured_calls.clear()
+
+    def stop_then_stand_mid_stow(side, status, *a, **k):
+        daemon.call("stop", {})
+        daemon.call("stand", {})
+        robot.status()
+        return True
+
+    robot._stow_empty_side = stop_then_stand_mid_stow  # type: ignore[method-assign]
+    try:
+        out_restand = io.StringIO()
+        rc_restand = check.main(
+            ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out_restand, measured_calls.append
+        )
+    finally:
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+    assert rc_restand == 1 and "FAIL: stopped" in out_restand.getvalue() and not measured_calls, out_restand.getvalue()
+
+    # 4. CARBON-R10-1: un-stowable parked arm on STAND prints stand-accurate hint without walk_to(-0.2)
+    assert robot.stand().ok
+    robot._set_parked("left", spot, 0.04, 0.45)
+    robot._stow_empty_side = lambda *a, **k: False  # type: ignore[method-assign]
+    try:
+        out_parked = io.StringIO()
+        rc_parked = check.main(
+            ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out_parked, measured_calls.append
+        )
+    finally:
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+    assert rc_parked == 1 and "walk_to" not in out_parked.getvalue() and "clear the spot" in out_parked.getvalue(), (
+        out_parked.getvalue()
+    )
+

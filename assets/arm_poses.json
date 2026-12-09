@@ -3,8 +3,8 @@
  "width": 0.04,
  "payload_kg": 0.5,
  "targets": 1170,
- "reached": 471,
- "poses": 2750,
+ "reached": 509,
+ "poses": 2784,
  "worst": {
   "left_shoulder_pitch": {
    "target": [
@@ -26,21 +26,21 @@
   },
   "left_shoulder_roll": {
    "target": [
-    0.22,
+    0.26,
     0.36,
-    0.075
+    0.155
    ],
    "height": null,
    "step": "place 1",
    "held": true,
    "pose": {
-    "left_shoulder_pitch": -0.27619593921355434,
-    "left_shoulder_roll": 0.12687863147902617,
-    "left_arm_yaw": 0.755214557348031,
-    "left_elbow": -0.7996302591158191,
-    "left_wrist_roll": 1.4596962346911975
+    "left_shoulder_pitch": -0.31443878122189217,
+    "left_shoulder_roll": 0.1309192882967336,
+    "left_arm_yaw": 0.6278833222749417,
+    "left_elbow": -1.0683403346105536,
+    "left_wrist_roll": 1.4882530037401849
    },
-   "torque": 1.552
+   "torque": 1.547
   },
   "left_arm_yaw": {
    "target": [

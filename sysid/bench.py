@@ -569,8 +569,10 @@ class Guard:
 
     def refuses(self, low: float, high: float) -> str | None:
         """Why a profile that asks for joint angles from `low` to `high` may not start, or None."""
+        joint = self.joint
+        if not (math.isfinite(low) and math.isfinite(high)):
+            return f"{joint.code} {joint.name} profile range ({low!r} to {high!r}) must be finite"
         if low < self.lower or high > self.upper:
-            joint = self.joint
             return (
                 f"{joint.code} {joint.name} may be commanded from {self.lower:+.2f} to {self.upper:+.2f} rad, and this "
                 f"asks for {low:+.2f} to {high:+.2f}. Use nudge, which stays inside the range"
@@ -580,11 +582,15 @@ class Guard:
     def stops(self, position: float, velocity: float) -> str | None:
         """Why the profile must stop now, from the joint's measured angle and speed, or None."""
         joint = self.joint
+        if not math.isfinite(position):
+            return f"{joint.code} {joint.name} position reading is not finite ({position!r})"
         if not joint.lower - LIMITS.overtravel <= position <= joint.upper + LIMITS.overtravel:
             return (
                 f"{joint.code} {joint.name} reads {position:+.2f} rad, outside its range {joint.lower:+.2f} to "
                 f"{joint.upper:+.2f}. Zero it at its zero position first (docs/build.md section 6)"
             )
+        if not math.isfinite(velocity):
+            return f"{joint.code} {joint.name} velocity reading is not finite ({velocity!r})"
         if abs(velocity) > self.speed:
             return f"{joint.code} {joint.name} moved at {velocity:+.1f} rad/s, over the {self.speed:.1f} rad/s limit"
         return None

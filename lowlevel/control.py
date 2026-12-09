@@ -527,10 +527,14 @@ class ControlLoop:
         height: float | None = None,
     ) -> str | None:
         """Record that `side`'s empty arm is parked beside an obstacle at `spot` (base frame) of `(width, height)`,
-        or clear the record when `spot` is None. Returns why it was refused, or None (CARBON-R9-1)."""
+        or clear the record when `spot` is None. Returns why it was refused, or None (CARBON-R9-1, NEON-R10-7)."""
+        if side not in ("left", "right"):
+            return f"no hand '{side}': left or right"
         if spot is None:
             self.targets.parked.pop(side, None)
             return None
+        if side in self.targets.held:
+            return f"the {side} hand holds something and cannot be marked parked"
         if (
             isinstance(spot, (str, bytes))
             or not isinstance(spot, (Sequence, np.ndarray))

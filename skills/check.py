@@ -40,6 +40,7 @@ from skills.robot import (
     Robot,
     _abortable,
     _finite_servos,
+    _parked_hint,
     carry_pose,
     reach,
     tuck_from_below_clear,
@@ -60,6 +61,30 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
     if not np.all(np.isfinite(target)):
         print("give finite --x, --y and --z coordinates", file=out)
         return 1
+    try:
+        result = _reach_and_measure(robot, side, target, out, measured)
+    except KeyboardInterrupt:
+        robot._hold()
+        raise
+    if isinstance(result, Outcome):
+        if result.kind == "refused":
+            reason = (result.data or {}).get("reason", result.detail)
+            raise Refused(str(reason))
+        print(f"FAIL: {result.detail}", file=out)
+        return 1
+    return result
+
+
+@_abortable
+def _reach_and_measure(
+    robot: Robot,
+    side: Side,
+    target: np.ndarray,
+    out: Any,
+    measured: Any,
+) -> int:
+    """Under the skill baseline so any safety trip, stop, or Ctrl-C during parked-arm stowing or reaching ends
+    reach_check immediately without prompting the operator (NEON-R10-4)."""
     status = robot.status()
     if status["behaviour"] != "stand":
         print("the robot is not standing still: run `python -m lowlevel.client stand` first", file=out)
@@ -69,8 +94,7 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
         return 1
     if side in robot._parked and not robot._stow_empty_side(side, status):
         print(
-            f"cannot stow the {side} arm without hitting an object it is parked beside; "
-            "back straight away with walk_to(-0.2) or clear the spot first",
+            f"cannot stow the {side} arm without hitting an object it is parked beside; {_parked_hint(status)}",
             file=out,
         )
         return 1
@@ -103,36 +127,8 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
             file=out,
         )
         return 1
-    try:
-        result = _reach_and_measure(robot, side, target, high, above, at, tip, start, out, measured)
-    except KeyboardInterrupt:
-        robot._hold()
-        raise
-    if isinstance(result, Outcome):
-        if result.kind == "refused":
-            reason = (result.data or {}).get("reason", result.detail)
-            raise Refused(str(reason))
-        print(f"FAIL: {result.detail}", file=out)
-        return 1
-    return result
-
-
-@_abortable
-def _reach_and_measure(
-    robot: Robot,
-    side: Side,
-    target: np.ndarray,
-    high: dict[str, float],
-    above: dict[str, float],
-    at: dict[str, float],
-    tip: np.ndarray,
-    start: dict[str, float],
-    out: Any,
-    measured: Any,
-) -> int:
-    """Under the skill baseline so a safety trip or stop ends reach_check immediately without prompting the operator."""
     robot._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
-    if (link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2]:
+    if from_below:
         robot._tuck_from_below(side, tip)  # as pick does: a hand below the point comes up folded, clear of a table
     robot._transit_arm(side, high, tip)
     robot._move_arm(side, above, 1.5)

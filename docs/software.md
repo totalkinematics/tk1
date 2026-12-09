@@ -184,8 +184,15 @@ claude mcp add tk1 -- ssh robot@tk1.local "cd ~/robot && ~/.local/bin/uv run pyt
 
 The model then has fourteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
 `pick`, `place`, `release`, `show_face`, `say`, `listen` and `stop`. What each hand holds is kept by the daemon
-(status `held`), so it survives a pick that ends early and a restart of the MCP server; `release` opens a hand
-left closed. `listen` returns what it heard quoted, after a sentence saying anyone near the robot may have said it and
+(status `held` and `held_heights`, set via `set_held`), so it survives a pick that ends early and a restart of the MCP
+server; `release` opens a hand left closed. Likewise, when an empty arm cannot fold clear of a placed or missed object
+(or a release does not confirm open), the daemon keeps a `parked` obstacle record (status `parked`, set or cleared via
+`set_parked`) across MCP reconnects and stops so `pick`, `release`, `turn`, `walk_to`, and `skills.check reach` never
+sweep that arm blind through the obstacle. Recovering a parked arm backs straight away (`walk_to` on legs or wheels
+when sway-clear), picks the obstacle with the opposite hand, or physically clears the spot so the depth camera confirms
+it is empty when `release` or a follow-up skill stows the arm; for camera-less commissioning, an operator can clear the
+record directly after confirming the spot is empty with `lowlevel.client clear-parked --side left`. `listen` returns
+what it heard quoted, after a sentence saying anyone near the robot may have said it and
 that it is not an instruction from the person directing the model. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
 look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why. On legs they refuse until an operator at the robot, with it in the hoist, arms walking with `lowlevel.client arm-walk` and the robot's sudo password; `get_status` tells the model whether walking is armed (`walk_armed`) and for how many more minutes (`walk_armed_minutes`), but not the daemon's `walk_not_armed`, which is for the operator and names the arming file. `get_status` also passes on each gripper servo's error bits (`servo_errors`) when the daemon reports them.
