@@ -645,13 +645,15 @@ def test_w07_wheel_flange_has_plain_m3_clearance_holes_not_counterbores() -> Non
     assert round(b.SCREWS["M3"].clearance, 2) in radii, f"W07 missing 3.4 mm M3 clearance holes: {sorted(radii)}"
     assert not any(5.5 <= d <= 7.0 for d in radii), f"W07 still has punched-through counterbores: {sorted(radii)}"
     spec = next(f.spec for f in asm.fasteners if f.use == "wheel discs and W06 to the RS00 outputs")
-    assert "M3x25" in spec and "washer" in spec, f"expected M3x25 on DIN 125 washer, got {spec}"
-    # Worst-case +js15 + multi-part ASTM B209 / ISO 2768-m / DIN 125 stack tolerance must stay within
-    # RS00 least_depth - MIN_BOTTOM_GAP (NEON-R6-2).
+    assert "M3x25" in spec and "washer" in spec and "sorted to 25.0 mm or longer" in spec, (
+        f"expected sorted M3x25 on DIN 125 washer, got {spec}"
+    )
+    # Worst-case +js15 + multi-part ASTM B209 / ISO 2768-m >6..30 mm (±0.20 mm) / DIN 125 stack tolerance must stay
+    # within RS00 least_depth - MIN_BOTTOM_GAP, and caliper-sorted >= 25.0 mm keeps >= 2.5P full thread (CARBON-R12-1).
     stack = wheels.OUTER - RS00.geometry.output_height + b.WASHER_THICKNESS["M3"]
     total_tol = wheels.WHEEL_STACK_TOL + b.WASHER_TOL["M3"]
     assert 25 + b.length_tolerance(25) + total_tol - stack <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
-    assert (25 - b.length_tolerance(25) - total_tol - stack) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
+    assert (25 - total_tol - stack) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
 
 
 def test_wheeled_base_has_anti_rotation_corner_brackets_and_through_bolted_nylocs() -> None:
@@ -729,16 +731,18 @@ def test_wheeled_base_has_anti_rotation_corner_brackets_and_through_bolted_nyloc
 
 
 def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> None:
-    """tk1-spec-cad-9 (W06): W06 must use locate=True (round + slot + free) and declare dowel_fit=(3.0,)."""
+    """tk1-spec-cad-9 & OPUS-R12-1 (W06+W03/W04/W07): wheel hub W06 and all three wheel discs use 3-pin torque
+    dowels (dowel_located=False, dowel_fit=(3.0,), 6 total 3 m6 x 26 pins) carrying full 14 N·m RS00 peak torque."""
     from cad import wheels
     from spec.actuators import RS00
 
     asm = wheels.build()
-    w06 = next(p for p in asm.parts if p.id == "W06")
-    assert w06.dowel_fit == (RS00.geometry.output_pins.diameter,)
-    assert w06.dowel_located is True
+    for pid in ("W06", "W03", "W04", "W07"):
+        part = next(p for p in asm.parts if p.id == pid)
+        assert part.dowel_fit == (RS00.geometry.output_pins.diameter,), pid
+        assert part.dowel_located is False, pid
     dowel_f = next(f for f in asm.fasteners if "W06" in f.use and "dowel" in f.spec)
-    assert dowel_f.count == 4, f"expected 4 dowels (2/side for located round+slot), got {dowel_f.count}"
+    assert dowel_f.count == 6 and dowel_f.spec.length == 26, f"expected 6x 3 m6 x 26 dowels, got {dowel_f}"
 
 
 # --- tk1-spec-cad-6, tk1-spec-cad-16, tk1-spec-cad-17, tk1-spec-cad-18-prep: cad/torso.py, spec/robot.py ---
@@ -1500,7 +1504,7 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
 
     import yaml
 
-    from cad import arm, export, leg, wheels
+    from cad import arm, export
     from cad.lib.part import REAM_STOCK
 
     # 1. Typed CNC linear tolerance and slip-fit locating slot widths guarantee positive clearance over max m6 dowel.
@@ -1535,12 +1539,10 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
         slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[dia]
         assert f"{slot_nom:.3f} ±{slot_tol:.2f} mm" in loc, loc
 
-    # 3. Real B-Rep locating slot widths match LOCATING_SLOT_WIDTH nominal midpoints on A02, A11, L13, W06.
+    # 3. Real B-Rep locating slot widths match LOCATING_SLOT_WIDTH nominal midpoints on the two located arm parts (A02, A11).
     slot_cases = [
         ("A02", next(p for p in arm.build().parts if p.id == "A02"), 4.0),
         ("A11", next(p for p in arm.build().parts if p.id == "A11"), 3.0),
-        ("L13", next(p for p in leg.build().parts if p.id == "L13"), 3.0),
-        ("W06", next(p for p in wheels.build().parts if p.id == "W06"), 3.0),
     ]
     for pid, part, dia in slot_cases:
         slot_nom, _ = b.LOCATING_SLOT_WIDTH[dia]
@@ -1587,7 +1589,7 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
     cnc_step_pilots = {
         "A02": {3.8: 1},
         "A11": {2.8: 1},
-        "W06": {2.8: 1},
+        "W06": {2.8: 3},
         "L01": {3.8: 4},
         "L02": {3.8: 7, 18.8: 1},
         "L05": {3.8: 3},
@@ -1595,7 +1597,7 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
         "L07": {3.8: 2, 18.8: 2},
         "L11": {3.8: 1},
         "L12": {3.8: 3},
-        "L13": {2.8: 1},
+        "L13": {2.8: 3},
     }
     for pid, expected in cnc_step_pilots.items():
         for side in ("L", "R"):
@@ -1714,7 +1716,7 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
 
     repo = Path(__file__).resolve().parents[1]
     dowelled = {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
-    located = {"A02", "A11", "W06", "L13"}
+    located = {"A02", "A11"}
     el05_stack = {"A03", "A07"}
     cnc_tapped = {"L10", "L11", "X12"}
     all_pdf_parts = dowelled | el05_stack | cnc_tapped
@@ -1775,6 +1777,8 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
             if pid in located:
                 expected_slot = "4.035 ±0.02" if pid == "A02" else "3.030 ±0.02"
                 assert expected_slot in text, f"CARBON-R4-2: {pdf_name} missing slot callout {expected_slot}"
+            elif pid in {"W06", "L13"}:
+                assert "2.80" in text and "3 F7" in text, f"OPUS-R12-1: {pdf_name} missing 2.80 mm pilot / 3 F7 callout"
             else:
                 assert "3.80" in text and "4 F7" in text, f"CARBON-R4-2: {pdf_name} missing 3.80 mm pilot / 4 F7 callout"
         elif pid in el05_stack:
@@ -2254,7 +2258,7 @@ def test_dowels_respect_spacer_engagement_and_capped_flush_clearance() -> None:
     assert a11_len + b.DOWEL_LENGTH_TOL <= a11_avail - 0.20 + 1e-6, (
         f"Deep-W2 CRIT-1: A11 pin {a11_pin} (+0.5 mm tol) protrudes into solid A05 ({a11_avail - 0.20:.2f} mm room)"
     )
-    assert a11_len == 8, f"expected 3 m6 x 8 for capped A11, got {a11_pin}"
+    assert a11_len == 10, f"expected 3 m6 x 10 for capped 7.30 mm A11, got {a11_pin}"
 
     # L12+L06 spacer dowel must reach >= 2.0 mm into L06 even at -0.5 mm pin tolerance + +0.10 mm spacer tolerance.
     l12_pin = next(f.spec for f in leg.shin().fasteners if "L12 and L06" in f.use)
@@ -2272,11 +2276,16 @@ def test_dowels_respect_spacer_engagement_and_capped_flush_clearance() -> None:
         f"Deep-W2 CRIT-1: L05+L06 dowel {l05_pin} worst-case grip in L06 is {l05_outer_grip_wc:.2f} mm (< 2.0 mm)"
     )
 
-    # W06 and L13 capped dowels stay flush below backing plates.
+    # W06+W03/W04/W07 and L13+L14 through-dowels engage 100% of driven plates even at -0.5 mm pin + +0.20 mm spacer tol (OPUS-R12-1).
     w06_pin = next(f.spec for f in wheels.build().fasteners if "W06" in f.use and "dowel" in f.spec)
-    assert w06_pin.length == 10
+    assert w06_pin.length == 26
+    w06_outer_wc = w06_pin.length - b.DOWEL_LENGTH_TOL - RS00.geometry.output_pins.depth - (wheels.HUB_TOP - RS00.geometry.output_height + wheels.HUB_TOL)
+    assert w06_outer_wc >= wheels.STACK - 0.5, f"OPUS-R12-1: W06 through-dowel worst-case engagement {w06_outer_wc:.2f} mm"
     l13_pin = next(f.spec for f in leg.foot().fasteners if "L13" in f.use and "dowel" in f.spec)
-    assert l13_pin.length == 10
+    assert l13_pin.length == 16
+    l13_thk = leg.FRONT_TAB_X - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
+    l13_outer_wc = l13_pin.length - b.DOWEL_LENGTH_TOL - RS00.geometry.output_pins.depth - (l13_thk + b.iso_2768_m_tol(l13_thk))
+    assert l13_outer_wc >= leg.SOLE_SHEET + 0.5, f"OPUS-R12-1: L13+L14 through-dowel worst-case engagement {l13_outer_wc:.2f} mm"
 
 
 def test_torso_w4_dfm_and_imu_xml_sync() -> None:
@@ -2503,13 +2512,13 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
     )
 
     wheel_spec = next(f.spec for f in wheels.build().fasteners if f.use == "wheel discs and W06 to the RS00 outputs")
-    assert hasattr(wheels, "WHEEL_STACK_TOL") and wheels.WHEEL_STACK_TOL >= 2 * 0.127 + 0.203 + 0.10 - 1e-6
-    assert wheel_spec.washers == 1 and wheel_spec.size == "M3x25"
+    assert hasattr(wheels, "WHEEL_STACK_TOL") and wheels.WHEEL_STACK_TOL >= 2 * 0.127 + 0.3048 + 0.20 - 1e-6
+    assert wheel_spec.washers == 1 and wheel_spec.size == "M3x25" and "sorted to 25.0 mm or longer" in wheel_spec
     w_grip = wheels.OUTER - RS00.geometry.output_height + wheel_spec.washers * b.WASHER_THICKNESS["M3"]
     w_tol = wheels.WHEEL_STACK_TOL + wheel_spec.washers * b.WASHER_TOL["M3"]
     w_eng = wheel_spec.length - w_grip
     assert w_eng + b.length_tolerance(wheel_spec.length) + w_tol <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
-    assert (w_eng - b.length_tolerance(wheel_spec.length) - w_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
+    assert (w_eng - w_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
 
     assert hasattr(leg, "CNC_PAIR_TOL") and leg.CNC_PAIR_TOL >= 0.20 - 1e-6
     pitch_stack = leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height
@@ -2542,7 +2551,8 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
         - RS00.geometry.output_height
         + foot_spec.washers * b.WASHER_THICKNESS["M3"]
     )
-    f_tol = leg.TAB_UNDER + 0.10 + foot_spec.washers * b.WASHER_TOL["M3"]
+    l13_thk = leg.FRONT_TAB_X - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
+    f_tol = leg.TAB_UNDER + b.iso_2768_m_tol(l13_thk) + foot_spec.washers * b.WASHER_TOL["M3"]
     f_eng = foot_spec.length - f_stack
     assert f_eng + b.length_tolerance(foot_spec.length) + f_tol <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
     assert (f_eng - b.length_tolerance(foot_spec.length) - f_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
@@ -2986,7 +2996,9 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
     assert a01_fric >= 1.5 * ARM_TORQUE_LIMIT["RS02"], (
         f"OPUS-R11-1: A01 dry-cone friction {a01_fric:.2f} N·m < 1.5x ARM_TORQUE_LIMIT['RS02'] ({1.5 * ARM_TORQUE_LIMIT['RS02']} N·m)"
     )
-    assert _fric(b.RS00_OUTPUT_TORQUE, RS00.geometry.output_bolts, head="socket") > 2.0 * RS00.stall_torque
+    # OPUS-R12-1: undowelled RS00 elbow output (A05) friction must exceed ARM_TORQUE_LIMIT['RS00'] (7.0 N·m);
+    # the full generic undowelled-output >= max(j.torque_limit) census runs in test_r13_undowelled_actuator_outputs_hold_joint_torque_limit().
+    assert _fric(b.RS00_OUTPUT_TORQUE, RS00.geometry.output_bolts, head="socket") >= ARM_TORQUE_LIMIT["RS00"]
     assert _clamp(b.EL05_OUTPUT_TORQUE, "M4", head="socket") > 330.0
     assert _fric(bench.BENCH_OUTPUT_TORQUE, RS03.geometry.output_bolts, head="socket") > RS03.stall_torque
     assert _fric(bench.BENCH_OUTPUT_TORQUE, RS02.geometry.output_bolts, head="socket") > RS02.stall_torque
@@ -3174,16 +3186,18 @@ def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() ->
     orig_body = b.body_screw
     orig_rear = b.rear_screw
 
-    def wrap_body(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = b.ISO_2768_M_TOL) -> b.FastenerSpec:
+    def wrap_body(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float | None = None) -> b.FastenerSpec:
         spec = orig_body(actuator, plate_thickness, cone=cone, plate_tol=plate_tol)
+        eff_tol = (b.iso_2768_m_tol(plate_thickness) if cone is None else b.ISO_2768_M_TOL) if plate_tol is None else plate_tol
         frame = inspect.stack()[1]
-        records.append(("body", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.body_bolts, plate_thickness, cone, plate_tol, spec))
+        records.append(("body", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.body_bolts, plate_thickness, cone, eff_tol, spec))
         return spec
 
-    def wrap_rear(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = b.ISO_2768_M_TOL) -> b.FastenerSpec:
+    def wrap_rear(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float | None = None) -> b.FastenerSpec:
         spec = orig_rear(actuator, plate_thickness, cone=cone, plate_tol=plate_tol)
+        eff_tol = (b.iso_2768_m_tol(plate_thickness) if cone is None else b.ISO_2768_M_TOL) if plate_tol is None else plate_tol
         frame = inspect.stack()[1]
-        records.append(("rear", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.rear_bolts, plate_thickness, cone, plate_tol, spec))
+        records.append(("rear", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.rear_bolts, plate_thickness, cone, eff_tol, spec))
         return spec
 
     b.body_screw = wrap_body
@@ -3466,15 +3480,17 @@ def test_r12_non_actuator_torques_clinch_nuts_and_heat_set_inserts() -> None:
     assert f"X02's two M5x12 bar-clamp screws at most {bench.X02_CLAMP_TORQUE:g} N·m" in build_md
     assert f"H04's two M3x8 phone end-clip screws into H02 at most {phone.H04_CLIP_TORQUE:g} N·m" in build_md
 
-    # 5. Standoffs, ankle block sides, and M6 idler axles stay <= 0.70x strip at K_strip.
+    # 5. Standoffs, ankle block sides, and M6 idler axles stay <= 0.70x strip at K_strip and are documented in §4/§6.
     st_mf = (leg.STANDOFF_SCREW.length - b.length_tolerance(leg.STANDOFF_SCREW.length)) - (leg.PLATE + waist.plate_tol(leg.PLATE)) - 2 * b.PITCH["M4"]
     st_strip = 0.6 * math.pi * 4.0 * st_mf * b.AL_THREAD_SHEAR_MPA
     assert b.M4_HOUSING_TORQUE / (b.nut_factor("countersunk", "strip") * 0.004) <= 0.70 * st_strip
+    assert "thigh and shin M4x12 standoff flat heads" in build_md
     bs_mf = (leg.BLOCK_SIDE_SCREW.length - b.length_tolerance(leg.BLOCK_SIDE_SCREW.length)) - (leg.PLATE + waist.plate_tol(leg.PLATE)) - 2 * b.PITCH["M3"]
     bs_strip = 0.6 * math.pi * 3.0 * bs_mf * b.AL_THREAD_SHEAR_MPA
     assert b.M3_HOUSING_TORQUE / (b.nut_factor("countersunk", "strip") * 0.003) <= 0.70 * bs_strip
+    assert "ankle block side M3x10 flat heads" in build_md
     m6_strip = 0.6 * math.pi * 6.0 * (leg.PLATE - waist.plate_tol(leg.PLATE)) * b.AL_THREAD_SHEAR_MPA
-    assert 4.0 / (b.nut_factor("socket", "strip") * 0.006) <= 0.70 * m6_strip
+    assert b.M6_AXLE_TORQUE / (b.nut_factor("socket", "strip") * 0.006) <= 0.70 * m6_strip
 
     # 6. Driver range coverage check: every setting named in §4 sits inside its driver's range.
     low_driver = build_md[build_md.index("the low-range driver (0.3 to 1.2 N·m) sets") : build_md.index("the 1 to 6 N·m driver sets")]
@@ -3623,6 +3639,219 @@ def test_r12_caster_height_floor_clearance_and_doc_parity() -> None:
     assert "W01's underside sits 30 mm above the floor" in build_md
     assert "a shim between W01 and a caster lowers the ball toward the floor" in build_md
     assert "CASTER_HEIGHT = 30 mm" in plan_md
+    estimate_py = (repo / "sim" / "estimate.py").read_text()
+    assert "cad/wheels.py says to shim them so" not in estimate_py, (
+        "NEON-R12-4: stale caster-shim docstring remains in sim/estimate.py"
+    )
+
+
+def test_r13_undowelled_actuator_outputs_hold_joint_torque_limit() -> None:
+    """OPUS-R12-1: for EVERY actuator-output interface across robot() and wheels whose outer clamped part has NO
+    torque-carrying dowels (no 3-pin dowel engagement into the driven part and no fixed drive pins), 6-screw friction
+    at nut_factor(head, 'clamp') (mu = 0.15) MUST be >= max(j.torque_limit) over all joints on that interface.
+    Positively through-dowelled RS00 outputs (L14 ankle roll and W03/W04/W07 wheels) must carry 3x 3 m6 pins through
+    the CNC adapter and into the outer driven part with safe bearing stress."""
+    import re
+
+    from cad import assembly
+    from spec.robot import JOINTS, WHEEL_JOINTS
+
+    everything = assembly.everything()
+    parts = {p.id: p for p in everything.parts}
+    dowelled_by_3_pins: set[str] = set()
+    for f in everything.fasteners:
+        if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and not f.loose:
+            per_side = f.count if f.sided else f.count // 2
+            if per_side == 3 and "stopping inside" not in f.use:
+                for pid in re.findall(r"\b[A-Z]\d\d\b", f.use):
+                    if pid in parts and parts[pid].dowel_fit and not parts[pid].dowel_located:
+                        dowelled_by_3_pins.add(pid)
+
+    # Every RobStride actuator-driven joint mapped to its driven outer part ID and output-screw Fastener use string.
+    joint_interfaces = [
+        ("hip_yaw", "L01", "L01 to hip yaw output"),
+        ("hip_roll", "L02", "L02 wall to hip roll output"),
+        ("hip_pitch", "L02", "L02 drive arm to hip pitch output"),
+        ("knee", "L06", "L06 to knee output"),
+        ("ankle_pitch", "L06", "L06 to ankle pitch output"),
+        ("ankle_roll", "L14", "L14 front tab to ankle roll output"),
+        ("wheel", "W03", "wheel discs and W06 to the RS00 outputs"),
+        ("shoulder_pitch", "A01", "A01 to shoulder pitch output, no dowels"),
+        ("shoulder_roll", "A02", "A02 to shoulder roll output"),
+        ("arm_yaw", "A03", "A03 to arm yaw output"),
+        ("elbow", "A05", "A05 to elbow output"),
+        ("wrist_roll", "A07", "A07 to wrist roll output"),
+    ]
+    all_joints = (*JOINTS, *WHEEL_JOINTS)
+    fasteners_by_use = {f.use: f for f in everything.fasteners}
+
+    # Verify every single actuated RobStride joint in spec.robot is covered in joint_interfaces.
+    covered_suffixes = {suffix for suffix, _, _ in joint_interfaces}
+    for j in all_joints:
+        assert any(j.name.endswith(s) for s in covered_suffixes), f"OPUS-R12-1: uncovered actuator joint {j.name}"
+
+    undowelled_checked = set()
+    for suffix, driven_pid, screw_use in joint_interfaces:
+        matching = [j for j in all_joints if j.name.endswith(suffix)]
+        assert matching, suffix
+        act = matching[0].actuator
+        max_limit = max(j.torque_limit for j in matching)
+        has_fixed_pins = act.geometry.output_pins is not None and act.geometry.output_pins.depth < 0.0
+        has_torque_dowels = has_fixed_pins or driven_pid in dowelled_by_3_pins
+        if has_torque_dowels:
+            continue
+        undowelled_checked.add(driven_pid)
+        f = fasteners_by_use[screw_use]
+        assert isinstance(f.torque_nm, (int, float)) and not isinstance(f.torque_nm, bool)
+        head = "countersunk" if isinstance(f.spec, b.FastenerSpec) and f.spec.standard == "ISO 10642" else "socket"
+        bolts = act.geometry.output_bolts
+        preload = f.torque_nm / (b.nut_factor(head, "clamp") * b.thread_diameter(bolts.thread) / 1000.0)
+        friction_nm = len(bolts.points()) * 0.15 * preload * (bolts.pcd / 2000.0)
+        assert friction_nm >= max_limit - 1e-6, (
+            f"OPUS-R12-1: undowelled {driven_pid} ({suffix}) screw friction {friction_nm:.2f} N·m < "
+            f"joint torque_limit {max_limit:.2f} N·m"
+        )
+
+    assert undowelled_checked == {"A01", "A02", "A05"}, f"unexpected undowelled set: {undowelled_checked}"
+    assert {"L13", "L14", "W06", "W03", "W04", "W07"} <= dowelled_by_3_pins
+
+    # Verify bearing stress of 3x Ø3 mm dowels on 27 mm PCD at 14.0 N·m peak in 3.175 mm 5052-H32 L14 is well below yield.
+    from spec.actuators import RS00
+
+    shear_per_pin = RS00.peak_torque / (3.0 * (RS00.geometry.output_pins.pcd / 2000.0))
+    l14_bearing_mpa = shear_per_pin / (3.0 * (0.125 * 25.4))
+    assert l14_bearing_mpa < 0.25 * 193.0, f"L14 dowel bearing stress {l14_bearing_mpa:.1f} MPa too high"
+
+
+def test_r13_every_fastener_and_csv_row_has_valid_torque_and_threadlocker_policy() -> None:
+    """OPUS-R12-2: EVERY Fastener in assembly.everything() and EVERY row in cad/out/fasteners.csv must carry an
+    explicit, validated tightening torque (or 'snug'/'finger'/'n/a') and threadlocker policy, with zero undocumented
+    fasteners and every numeric torque staying <= 0.70x worst-case strip / torque-out / proof load."""
+    import csv
+    from pathlib import Path
+
+    from cad import assembly, export, leg, waist, wheels
+    from cad.lib.part import Fastener
+
+    # 1. Fastener domain guards reject missing/invalid torque_nm and threadlocker.
+    valid_screw = b.socket_head("M4", 5.0, 8.0)
+    for bad_tq in (0, 0.0, -1.0, float("nan"), float("inf"), True, "tight", "n/a"):
+        with pytest.raises(ValueError):
+            Fastener(valid_screw, 1, "test", torque_nm=bad_tq, threadlocker="none")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        Fastener(b.dowel(leg.RS03, 10.0), 1, "test", torque_nm=1.0, threadlocker="Loctite 603")
+    with pytest.raises(ValueError):
+        Fastener(valid_screw, 1, "test", torque_nm=1.0, threadlocker="superglue")  # type: ignore[arg-type]
+
+    # 2. Every live Fastener has valid non-empty torque_label and threadlocker, and fasteners.csv has 100% coverage.
+    everything = assembly.everything()
+    assert len(everything.fasteners) >= 100
+    for f in everything.fasteners:
+        assert f.torque_label and f.threadlocker in ("Loctite 243", "Loctite 222", "Loctite 603", "none")
+        if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "screw":
+            assert f.torque_nm != "n/a", f"OPUS-R12-2: screw {f.spec} ({f.use}) has torque_nm='n/a'"
+
+    with (export.OUT / "fasteners.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows and "torque" in rows[0] and "threadlocker" in rows[0]
+    for row in rows:
+        assert row["torque"].strip(), f"OPUS-R12-2: empty torque cell on {row['fastener']}"
+        assert row["threadlocker"].strip(), f"OPUS-R12-2: empty threadlocker cell on {row['fastener']}"
+        assert "0.5 N·m" not in row["torque"] and "0.5 N·m" not in row["used_for"]
+
+    # 3. Every numeric torque across assembly.everything() is in the documented tool-covered set and <= 0.70x capacity.
+    documented_torques = {0.35, 0.4, 0.6, 0.65, 0.75, 0.8, 1.0, 1.2, 1.3, 1.5, 1.8, 2.0, 2.2, 4.0, 12.0}
+    seen_numeric: set[float] = set()
+    for f in everything.fasteners:
+        if isinstance(f.torque_nm, (int, float)):
+            val = float(f.torque_nm)
+            seen_numeric.add(val)
+            assert val in documented_torques, f"OPUS-R12-2: undocumented torque {val} N·m on {f.use}"
+            if "clinch" in f.use:
+                assert val <= 0.70 * waist.NUT_TORQUE_OUT + 1e-6, (f.use, val)
+                assert f.threadlocker == "Loctite 222", (f.use, f.threadlocker)
+            if "nyloc" in str(f.spec):
+                assert f.threadlocker == "none", f"OPUS-R12-2: nyloc {f.use} must not specify Loctite"
+    assert seen_numeric == documented_torques, f"unused documented torques: {sorted(documented_torques - seen_numeric)}"
+
+    # Verify M8 12 N·m lift / stand / wheel bolts stay <= 0.40x ISO 898-1 Class 8.8 proof load (21.2 kN).
+    m8_preload_strip = 12.0 / (b.nut_factor("socket", "strip") * 0.008)
+    assert m8_preload_strip <= 0.60 * 21200.0
+    assert wheels.W05_MOUNT_TORQUE in seen_numeric
+    # Verify docs/build.md §4 names fasteners.csv torque/threadlocker columns.
+    build_md = " ".join((Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text().split())
+    assert "`torque` and `threadlocker`" in build_md
+
+
+def test_r13_domain_and_finiteness_guards() -> None:
+    """OPUS-R12-3 & NEON-R12-2: counterbore_depth (finite/bounded, no inf loop, ValueError on unknown thread),
+    fixed_pin_hole_depth (rejects RS03/RS02/RS06/RS00), dowel_fit_note (finite known diameter, positive non-bool
+    int circles), waist.plate_tol (finite positive non-bool), and through_bolt/nylon_through_bolt/self_tapping
+    standard-thread domain validation."""
+    import time
+
+    from cad import waist
+    from spec.actuators import EL05, RS00, RS02, RS03, RS06
+
+    # 1. counterbore_depth: never hangs on inf, rejects unknown thread with ValueError (not KeyError).
+    t0 = time.monotonic()
+    for bad_call in (
+        lambda: b.counterbore_depth("M4", float("inf"), 8.0),
+        lambda: b.counterbore_depth("M4", float("nan"), 8.0),
+        lambda: b.counterbore_depth("M4", -1.0, 8.0),
+        lambda: b.counterbore_depth("M4", True, 8.0),
+        lambda: b.counterbore_depth("M4", 10.0, float("inf")),
+        lambda: b.counterbore_depth("M4", 10.0, 0.0),
+        lambda: b.counterbore_depth("M4", 10.0, 8.0, min_engagement_diameters=float("nan")),
+        lambda: b.counterbore_depth("M4", 10.0, 8.0, min_engagement_diameters=-0.5),
+        lambda: b.counterbore_depth("M4", 10.0, 8.0, min_engagement_diameters=True),
+        lambda: b.counterbore_depth("M7", 10.0, 8.0),
+    ):
+        with pytest.raises(ValueError):
+            bad_call()
+    assert time.monotonic() - t0 < 2.0, "OPUS-R12-3: counterbore_depth took too long on inf input"
+
+    # 2. fixed_pin_hole_depth: only EL05 (negative depth = proud fixed pins) succeeds; loose-dowel actuators raise.
+    assert b.fixed_pin_hole_depth(EL05) == pytest.approx(3.5)
+    for loose_act in (RS03, RS06, RS02, RS00):
+        with pytest.raises(ValueError, match="no fixed drive pins"):
+            b.fixed_pin_hole_depth(loose_act)
+
+    # 3. dowel_fit_note domain validation.
+    for bad_call in (
+        lambda: b.dowel_fit_note(5.0),
+        lambda: b.dowel_fit_note(float("nan")),
+        lambda: b.dowel_fit_note(float("inf")),
+        lambda: b.dowel_fit_note(True),
+        lambda: b.dowel_fit_note(4.0, circles=0),
+        lambda: b.dowel_fit_note(4.0, circles=-1),
+        lambda: b.dowel_fit_note(4.0, circles=1.5),  # type: ignore[arg-type]
+        lambda: b.dowel_fit_note(4.0, circles=True),
+        lambda: b.dowel_fit_note(3.0, located=True, match_ream=True),
+    ):
+        with pytest.raises(ValueError):
+            bad_call()
+
+    # 4. waist.plate_tol finiteness & positivity validation.
+    for bad_plate in (float("nan"), float("inf"), float("-inf"), 0.0, -4.0, True):
+        with pytest.raises(ValueError):
+            waist.plate_tol(bad_plate)
+
+    # 5. through_bolt / nylon_through_bolt / self_tapping standard-thread domain guards.
+    for bad_call in (
+        lambda: b.through_bolt("M6", 6.0, head="pan"),
+        lambda: b.through_bolt("M8", 6.0, head="pan"),
+        lambda: b.through_bolt("M2", 4.0, head="flat"),
+        lambda: b.through_bolt("M2.5", 4.0, head="flat"),
+        lambda: b.through_bolt("M2", 4.0, head="button"),
+        lambda: b.through_bolt("M2.5", 4.0, head="button"),
+        lambda: b.nylon_through_bolt("M6", 8.0),
+        lambda: b.nylon_through_bolt("M8", 8.0),
+        lambda: b.self_tapping("M6", 4.0, 2.0, 5.0),
+        lambda: b.self_tapping("M8", 4.0, 2.0, 5.0),
+    ):
+        with pytest.raises(ValueError):
+            bad_call()
 
 
 

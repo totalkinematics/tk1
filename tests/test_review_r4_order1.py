@@ -431,7 +431,10 @@ def test_order_one_buys_what_the_bench_steps_call_for() -> None:
     consumables = items["consumables"]
     assert "Loctite 222" in consumables["name"] and "plate for the dump resistor" in consumables["name"]
     assert 150 * 150 * 6.35 * 2.70e-3 >= 300.0, "the plate is the 300 g of aluminium C1's fuse test asks for"
-    assert "Two torque screwdrivers" in items["tools"]["name"] and "0.5 N·m" in items["tools"]["notes"]
+    assert "Two torque screwdrivers" in items["tools"]["name"]
+    assert "0.5 N·m" not in items["tools"]["notes"], "CARBON-R12-2: stale 0.5 N·m torque figure in bom/items.yaml"
+    for live in ("0.35 N·m", "0.4 N·m", "0.6 N·m", "1.0 N·m", "1.2 N·m"):
+        assert live in items["tools"]["notes"], f"CARBON-R12-2: live torque {live!r} missing from bom/items.yaml tools notes"
     for key in ("consumables", "hand-tools", "tools"):
         assert "skip what you own" in items[key]["notes"] and items[key]["order"] == 1, key
     load = items["bench-load"]

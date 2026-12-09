@@ -79,12 +79,14 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
     assert "M3x25" in wheel_section and "W07" in wheel_section and "W06" in wheel_section
     assert "M8x30" in wheel_section and "button" in wheel_section.lower() and "nyloc" in wheel_section.lower()
 
-    # CARBON-2 & CARBON-3: all four located 2-dowel joints named, L13 ankle roll takes 2 dowels (not 3).
+    # CARBON-2, CARBON-3 & OPUS-R12-1: two located arm joints (A02, A11) and all 3-pin torque-dowelled joints
+    # (L01, L02, L05, L06, L12, L13+L14, W06+W03/W04/W07) named in §4; L13+L14 ankle roll takes 3 through-dowels.
     hw_section = " ".join(build_md.split("## 4. Hardware standards")[1].split("\n## ")[0].split())
-    for pid in ("A02", "A11", "W06", "L13"):
-        assert pid in hw_section, f"CARBON-2/CARBON-3: located joint {pid} missing from Hardware standards"
-    ankle_line = next(line for line in build_md.splitlines() if "**Ankle roll.**" in line)
-    assert "Set 2 dowels" in ankle_line and "Set 3 dowels" not in ankle_line
+    for pid in ("A02", "A11", "W06", "W03", "W04", "W07", "L13", "L14"):
+        assert pid in hw_section, f"CARBON-2/OPUS-R12-1: dowelled joint {pid} missing from Hardware standards"
+    ankle_step = " ".join(build_md.split("3. **Ankle roll.**")[1].split("4. **Shin.**")[0].split())
+    assert "Set 3 dowels" in ankle_step and "Set 2 dowels" not in ankle_step
+    assert "3 m6 x 26" in wheel_section and "25.0 mm or longer" in wheel_section
 
     # CARBON-3: no stale "nylon standoffs" in docs/build.md; document left-T01 FRM01 bolt orientation.
     assert "nylon standoff" not in flat_build.lower()
@@ -105,12 +107,12 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
         f"NEON-R6-1: C9 row must state how deep the 20 mm pin sits below the plywood top (11.8 mm): {c9_row}"
     )
 
-    # CARBON-4 & NEON-R5-5: docs/plan.md reflects actual clamped 12.48 <= 13.00 N·m PASS and live CAD mass.
+    # CARBON-4 & NEON-R5-5: docs/plan.md reflects actual clamped 12.49 <= 13.00 N·m PASS and live CAD mass.
     from cad import export
 
     flat_plan = " ".join(plan_md.split())
     assert "13.28" not in flat_plan and "the one FAIL it prints" not in flat_plan
-    assert "12.48" in flat_plan and "13.00" in flat_plan
+    assert "12.49" in flat_plan and "13.00" in flat_plan
     groups = export.mass_rollup()
     cad_struct = groups["structure"] - 0.45
     total_mass = sum(groups.values())

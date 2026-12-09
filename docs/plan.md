@@ -20,7 +20,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | | |
 |---|---|
 | Height, width, depth | 1120 mm on straight legs to the top of the phone (1040 mm without it), 432 mm across the shoulders, 244 mm front to back |
-| Mass | 21.8 kg on legs in the CAD: 20.98 kg of parts and 0.79 kg of fasteners, against a budget of 21.88 kg; the parts include 0.45 kg held in reserve for the leg fixes decided for order 4. The top module alone is 9.7 kg |
+| Mass | 21.8 kg on legs in the CAD: 21.00 kg of parts and 0.80 kg of fasteners, against a budget of 21.88 kg; the parts include 0.45 kg held in reserve for the leg fixes decided for order 4. The top module alone is 9.7 kg |
 | Lower modules | Stand, wheeled base or legs. All three hold the waist at the same height, so every view, reach and skill is the same on each |
 | Actuated joints | RobStride actuators: 5 per arm, 6 per leg, or 2 driving wheels |
 | Other joints | Neck pan and tilt, two grippers: Feetech STS3215 bus servos |
@@ -42,25 +42,27 @@ each of which used under half its cap. The fasteners, never counted until then, 
 from the groups whose masses are vendor figures and 0.35 kg back from structure, which stood at 5.50 kg.
 
 On 2026-11-21 the total went to 21.88 kg (Fable R4 R4-ST-4, R3-PW-1). The budget now counts what is decided, not
-only what is drawn. Structure's cap is 5.87 kg: 5.42 kg in the CAD plus a 0.45 kg reserve for the leg fixes decided
+only what is drawn. Structure's cap is 5.89 kg: 5.44 kg in the CAD plus a 0.45 kg reserve for the leg fixes decided
 for order 4 (the pelvis plate at 0.25 in, the hip yaw bracket's flange, ring and web), which
 `spec.robot.STRUCTURE_RESERVE_KG` adds to those parts' masses, so the simulation's link inertias and every gate that
-reads them carry it. Electronics' cap is 1.66 kg, for parts that were bought and wired but had no place or mass in
+reads them carry it (0.02 kg moved from head 0.23 -> 0.22 kg and electronics 1.66 -> 1.65 kg to structure 5.87 -> 5.89 kg
+when the CNC RS00 housing walls on A03, A11, and L10 thickened to 6.70 mm for ISO 2768-m >6..30 mm, leaving the 21.88 kg
+total unchanged). Electronics' cap is 1.65 kg, for parts that were bought and wired but had no place or mass in
 the CAD: the Class T pack fuse block on its DIN rail (98 g where the bench's 50 g MAXI holder was drawn), the servo
 converter on its carrier (56 g: a board-mount Mean Well RSDW60G-12 replaces the 216 g DDR-60L-12), the stop delay
 relay, the USB hub's converter, the phone's PD module, the servo feed's fuse holder and the speakerphone (0.26 kg
 together, all estimates until weighed; the speakerphone's 150 g is a purchase limit). No other cap moved. The 0.73 kg
 is 3.5% more robot: the walking policy was retrained for that budget (the carry retrain, 2026-11-21: the gate table
-below holds its numbers), and the live CAD weighs 21.77 kg, where `tools.torque_check` and `tools.walk_eval` run.
+below holds its numbers), and the live CAD weighs 21.79 kg, where `tools.torque_check` and `tools.walk_eval` run.
 
 | Group | Cap (kg) |
 |---|---|
 | leg_actuators | 8.03 |
 | arm_actuators | 3.12 |
-| structure | 5.87 |
+| structure | 5.89 |
 | battery | 1.50 |
-| electronics | 1.66 |
-| head | 0.23 |
+| electronics | 1.65 |
+| head | 0.22 |
 | phone | 0.21 |
 | grippers | 0.28 |
 | hardware | 0.18 |
@@ -162,7 +164,7 @@ Each claim names the command that proves it. All of them run on a laptop.
 | Nothing collides | `python -m cad.check`: every joint swept through its range plus hard combined poses, and the stand and wheeled base under the top module, arms down and reaching. 0 clashes |
 | Every screw and dowel hole lines up | `cad.check` probes each actuator hole through the part that covers it. An injected 10 degree error is caught |
 | Screws and dowels are the right length | computed from each stack and thread depth in `cad/lib/build.py`, never typed in |
-| Actuators hold the static poses | `python -m tools.torque_check` on the CAD masses: standing, one leg, squats, and the arm poses the skills hold with 0.5 kg, swept by `python -m tools.arm_poses`. Every row passes (exit 0): with single-support hip roll clamped to the spec's 0.15 rad adduction stop, walking on the right leg with 0.5 kg carried in the left hand puts hip roll's cyclic figure at 12.48 N·m against the RS03's 13.00 N·m continuous rating (96% — tight margin worth verifying on hardware) |
+| Actuators hold the static poses | `python -m tools.torque_check` on the CAD masses: standing, one leg, squats, and the arm poses the skills hold with 0.5 kg, swept by `python -m tools.arm_poses`. Every row passes (exit 0): with single-support hip roll clamped to the spec's 0.15 rad adduction stop, walking on the right leg with 0.5 kg carried in the left hand puts hip roll's cyclic figure at 12.49 N·m against the RS03's 13.00 N·m continuous rating (96% — tight margin worth verifying on hardware) |
 | The robot walks and the actuators cope | `python -m tools.walk_eval`: the policy through the real driver, supervisor and simulated actuators. Tracks every commanded motion, starts from rest in every direction at the slowest speeds the skills send, and every leg joint is judged against rated torque / 1.3 RMS and peak torque / 1.2 on the torque each drive applies in every physics step, empty-handed and with 0.5 kg in each hand. The walking poses replayed through `cad.check` collide nowhere. Met by the shipped policy, retrained at 21.75 kg with a cost on the torque of every physics step, 0 to 0.6 kg in either hand and a reward for stopping in the default stance: the knee peaks at 28.0 N·m (the limit is 60 / 1.2 = 50; the policy before it reached 51.9), with 0.5 kg in either hand the ankle roll runs at most 1.44 N·m RMS (limit 5 / 1.3 = 3.85; before, 3.91), and the stand after a carry holds every leg joint under its standstill rating / 1.3, the nearest an ankle pitch at 5.28 N·m against 6.15 (`tests/test_walk_eval.py`, `tests/test_settle.py`) |
 | It survives disturbance | `walk_eval --stress`: walks 5 m in 20 s with each of a 60 N sideways shove every 4 s, a torso 1.5 kg heavier, a slippery floor, and actuators 15% weaker |
 | Pick and place work | `TK1_REQUIRE_CAD=1 pytest tests/test_grasp.py`: the jaw pads match the SO-101's faces in the vendor model; a bottle in the left hand and a block in the right are picked up, carried and stood upright within 2 cm |

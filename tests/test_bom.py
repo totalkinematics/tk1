@@ -241,4 +241,10 @@ def test_every_torque_in_build_md_is_covered_by_a_bom_torque_tool() -> None:
     assert expected <= torques, f"missing expected torques in docs/build.md section 4: {sorted(expected - torques)}"
     uncovered = [t for t in sorted(torques) if not any(lo < t <= hi for lo, hi in ranges)]
     assert not uncovered, f"OPUS-R8-2: docs/build.md torques {uncovered} not covered above bottom mark by {ranges}"
+    # CARBON-R12-2: stale 0.5 N·m torque figure must never reappear in bom/items.yaml or bom/bom.csv.
+    assert "0.5 N·m" not in items["tools"]["notes"], "CARBON-R12-2: stale 0.5 N·m in bom/items.yaml"
+    bom_csv = (bom.REPO / "bom" / "bom.csv").read_text()
+    assert "0.5 N·m" not in bom_csv, "CARBON-R12-2: stale 0.5 N·m in bom/bom.csv"
+    assert "ISO 2768-m (±0.10 mm)" not in bom.ITEMS.read_text(), "CARBON-R12-1: flat ±0.10 mm ISO 2768-m claim in items.yaml"
+    assert "ISO 2768-m (±0.10 mm)" not in bom_csv, "CARBON-R12-1: flat ±0.10 mm ISO 2768-m claim in bom.csv"
 

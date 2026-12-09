@@ -222,10 +222,12 @@ Order-2 arrival checks, each inside its seller's return window:
 
 Before the Xometry cart goes in, note that **L08 and L09 are not ready to cut for the ankle block until owner decision
 D8 is settled**: their eight end M3 countersinks (four on L08 and four on L09; 6.9 mm ISO 10642 rim diameter centred
-3.175 mm from each plate end on L10's and L11's mid-planes) break out of the plate ends by 0.275 mm, leaving part of
+3.175 mm from the rear plate end on L11's 6.35 mm mid-plane and 3.35 mm from the front plate end on L10's 6.70 mm
+mid-plane) break out of the plate ends by 0.275 mm rear and 0.10 mm front, leaving part of
 each flat head unsupported on a feather edge (Neon review 2026-12-02, M14; `tests/test_neon_2026_12_hardware_cad.py`
 holds this open as a strict xfail). Lengthening L08 and L09 to keep the 6.9 mm cones inside the ends closes the
-2.4 mm foot-tab clearance (`FOOT_GAP = 2.4 mm` between L10/L11 and L14's front and rear tabs), so before L08 and L09 go
+foot-tab clearances (`FOOT_GAP = 2.4 mm` rear between L11 and L14's rear tab and `FRONT_FOOT_GAP = 2.05 mm` front
+between L10 and L14's front tab), so before L08 and L09 go
 into this cart the owner must choose between: (a) replacing the eight end M3 flat heads with low-profile button/socket
 heads or M2.5 flat heads without lengthening the plates, (b) using thicker L10/L11 cross-plates with inset screw
 centres or smaller 6.0 mm cones, or (c) lengthening L08/L09 and shifting L14's tabs outward. L08's eight RS06 actuator
@@ -243,7 +245,7 @@ first load in the hoist at C9.
 
 | Process | Vendor | Upload | Settings |
 |---|---|---|---|
-| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` (unhanded `X12.step`), plus `cad/out/drawings/<ID>.pdf` for the 9 dowelled parts, `A03`, `A07`, `L10`, `L11`, and `X12` | 6061-T6, bead blasted, no anodizing. Default STEP-only tolerance is ISO 2768-m (±0.10 mm). For the 9 dowelled parts (`A02`, `A11`, `W06`, `L01`, `L02`, `L05`, `L06`, `L12`, `L13`), select JLCCNC's **±0.02 mm precision CNC tolerance tier** in checkout and upload `cad/out/drawings/<ID>.pdf` for the locating slots and 3-pin dowel bolt circles. For `A03` and `A07` (5.60 ±0.05 mm EL05 output stacks), select JLCCNC's **±0.05 mm CNC tolerance tier** and upload `A03.pdf` / `A07.pdf`. Upload `L10.pdf`, `L11.pdf`, and `X12.pdf` alongside their STEPs for shop tapped-thread callouts. All H7 and round F7 pilot bores (`3.8`/`2.8`/`18.8 mm`) are modeled directly in the STEP; paste the part notes from `parts.csv` into the order notes for tapped threads and bench-reaming pilots |
+| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` (unhanded `X12.step`), plus `cad/out/drawings/<ID>.pdf` for the 9 dowelled parts, `A03`, `A07`, `L10`, `L11`, and `X12` | 6061-T6, bead blasted, no anodizing. Default STEP-only tolerance is length-banded ISO 2768-m (±0.10 mm to 6 mm, ±0.20 mm >6..30 mm, ±0.30 mm >30..120 mm, ±0.50 mm >120..400 mm). For the 9 dowelled parts (`A02`, `A11`, `W06`, `L01`, `L02`, `L05`, `L06`, `L12`, `L13`), select JLCCNC's **±0.02 mm precision CNC tolerance tier** in checkout and upload `cad/out/drawings/<ID>.pdf` for the locating slots (`A02`, `A11`) and 3-pin dowel bolt circles (`L01`, `L02`, `L05`, `L06`, `L12`, `L13`, `W06`; `L02.pdf` also calls out the 3.66 ±0.10 mm hip-roll counterbore floor from the RS03 datum face). For `A03` and `A07` (5.60 ±0.05 mm EL05 output stacks), select JLCCNC's **±0.05 mm CNC tolerance tier** and upload `A03.pdf` / `A07.pdf`. Upload `L10.pdf`, `L11.pdf`, and `X12.pdf` alongside their STEPs for shop tapped-thread callouts. All H7 and round F7 pilot bores (`3.8`/`2.8`/`18.8 mm`) are modeled directly in the STEP; paste the part notes from `parts.csv` into the order notes for tapped threads and bench-reaming pilots |
 | Laser | SendCutSend | `cad/out/dxf/<ID>.dxf` (`T02`, `T06`, `X01`, `X07`, `X08`, `X09`, `X14`, `X15`, `S01`, `S02`, `W01`, `W02`) and `<ID>_L.dxf` & `_R.dxf` (`T03`, `W03`, `W04`, `W07`) | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their tapping service on the holes the notes name, their countersinking where the table below says so, and their hardware insertion for the clinch nuts: four PEM S-M4-0 in S01 and in W02, two PEM S-M4-0 in P04 for the pack fuse's DIN rail, and two PEM S-M3-1 in P04 for the IMU carrier T07, all pressed in from below, as the notes say. If the app lists no S-M3-1, take the M3 clinch nut it offers for 0.080 in 5052 and put its name and hole size in `cad/torso.py` (`IMU_NUT`, `IMU_NUT_HOLE`) before uploading P04 |
 | Laser, 0.160 in | Xometry | `cad/out/dxf/P02.dxf` and `<ID>_L.dxf` & `_R.dxf` (`L03`, `L04`, `L08`, `L09`) | L03, L04, L08, L09 and P02, 6061-T6: all order 4, and C4b's two test plates in order 2. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. P02 takes four PEM S-M4-0 clinch nuts from below: ask for hardware insertion in the quote, and if Xometry will not, press them in with the bench vise, each nut squeezed square between the bare jaws until its head sits flat on the plate. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
 | Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` (`P04`, `T04`, `T05`) and `<ID>_L.dxf` & `_R.dxf` (`L14`, `T01`, `A05`) | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
@@ -286,7 +288,8 @@ When they arrive, check before assembly:
 
 1. Hold each part over its drawing in `cad/out/drawings` and count holes.
 2. Ream every H7 hole and round F7 dowel hole to size. No vendor here holds IT7 (neither H7 nor F7, 10 to 21 um
-   bands): JLCCNC's default STEP-only tolerance is ISO 2768-m (±0.10 mm), its high-precision tier with an uploaded 2D
+   bands): JLCCNC's default STEP-only tolerance is length-banded ISO 2768-m (±0.10 mm to 6 mm, ±0.20 mm >6..30 mm,
+   ±0.30 mm >30..120 mm, ±0.50 mm >120..400 mm), its high-precision tier with an uploaded 2D
    callout PDF (`cad/out/drawings/<ID>.pdf`) holds ±0.02 mm, and a laser holds about ±0.13 mm. Every H7 hole and every
    round F7 dowel hole is therefore modeled 0.2 mm small (`3.8`, `2.8`, `18.8 mm`) directly in the exported `.step` and
    `.dxf` files and reamed on assembly with the tool kit's reamers: the 19 H7 bearing bores in L02, L07 and the foot
@@ -294,12 +297,14 @@ When they arrive, check before assembly:
    within half a millimetre of the bottom, which is enough for a locating pin), L02, L04, L07, L09, L11, L14 (after
    bending), and P02; the round 4 F7 output dowel holes (3.8 mm pilots) in A02 (order 2) and L01, L02, L05, L06 and L12
    (order 4; separate from the 4 H7 zero-pin holes on L01 and L02 — use the 4 F7 reamer on output dowel circles and the
-   4 H7 reamer on zero-pin holes); and the round 3 F7 output dowel holes (2.8 mm pilots) in A11 (order 2), W06 (order 3)
-   and L13 (order 4). For the 9 dowelled CNC parts, select JLCCNC's ±0.02 mm precision CNC tier and attach each part's
-   2D callout PDF (`cad/out/drawings/<ID>.pdf`) alongside the STEP so the four located parts' non-reamable elongated
-   slots (A02 at 4.035 ±0.020 mm; A11, W06 and L13 at 3.030 ±0.020 mm — always leaving at least +0.002 mm slip
-   clearance over an m6 dowel; ease any burr on the flat slot walls with a needle file) and the five 3-pin dowel bolt
-   circles (`L01`, `L02`, `L05`, `L06`, `L12`) are held to ±0.02 mm rather than default ISO 2768-m (±0.10 mm). Likewise,
+   4 H7 reamer on zero-pin holes); and the round 3 F7 output dowel holes (2.8 mm pilots) in A11 (order 2), W06 and
+   match-reamed wheel discs W03/W04/W07 (order 3), and L13 and match-reamed foot L14 (order 4, after bending). For the
+   9 dowelled CNC parts, select JLCCNC's ±0.02 mm precision CNC tier and attach each part's
+   2D callout PDF (`cad/out/drawings/<ID>.pdf`) alongside the STEP so the two located parts' non-reamable elongated
+   slots (`A02` at 4.035 ±0.020 mm; `A11` at 3.030 ±0.020 mm — always leaving at least +0.002 mm slip
+   clearance over an m6 dowel; ease any burr on the flat slot walls with a needle file) and the seven 3-pin dowel bolt
+   circles (`L01`, `L02`, `L05`, `L06`, `L12`, `L13`, `W06`) are held to ±0.02 mm rather than default length-banded
+   ISO 2768-m (±0.10 to 6 mm, ±0.20 mm >6..30 mm). Likewise,
    select JLCCNC's ±0.05 mm CNC tier and attach `A03.pdf` / `A07.pdf` for the 5.60 ±0.05 mm EL05 output stacks, and
    attach `L10.pdf`, `L11.pdf`, and `X12.pdf` for shop tapped-thread callouts. This
    keeps every CNC part at JLCCNC, about $700 under the only vendors quoting IT7 (Xometry for L01, PCBWay for L02 and
@@ -314,8 +319,8 @@ When they arrive, check before assembly:
 
 ## 4. Hardware standards
 
-- Buying: `fasteners.csv` gives each fastener's count for each order (`order_1` to `order_4`). Buy each order's
-  counts plus 10%, at least two spares of each.
+- Buying: `fasteners.csv` gives each fastener's count for each order (`order_1` to `order_4`) plus its exact
+  `torque` and `threadlocker` policy on every row. Buy each order's counts plus 10%, at least two spares of each.
 - Screws: 12.9 socket heads and 10.9 flat heads, M3 and M4, the lengths in `fasteners.csv`. The CAD picks
   each length so it engages at least one diameter and stops 0.6 mm short of the bottom of the actuator's thread, or,
   in a blind hole of ours, of the full thread a bottoming tap leaves three pitches above the drilled depth: L10's
@@ -323,7 +328,7 @@ When they arrive, check before assembly:
   A flat head's depth depends on its head as well, so its length is the longest that cannot reach the bottom even
   as the smallest head the standard allows on the longest screw its length tolerance allows.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
-- Torque: dual-bound VDI 2230 nut factors by head geometry for steel screws into 6061-T6 aluminum — flat-collar ISO 4762 socket heads use K = 0.14..0.20 (wet Loctite 243 K = 0.14 for thread-strip checks <= 70% robot / <= 50% bench and EL05; dry K = 0.20 for clamp, friction, and separation checks), while 90° ISO 10642 countersunk flat heads include the 1/sin(45°) cone wedge factor at K_csk = 0.175..0.28 (wet-cone K_csk = 0.175 for strip checks; dry-cone K_csk = 0.28 for clamp and friction checks). M3 into 8 mm actuator housings (RS02, RS06, EL05, including bench rings X07 and X09) 1.0 N·m (holds >= 58 N·m of friction on RS02/RS06 and 13.7 N·m of friction on EL05 at K_csk = 0.28), M3 into robot RS00 housings (L10, A03, W05) 0.6 N·m (shallow 5 mm threads; 16.1 N·m of friction across six flat heads on the 50 mm bolt circle at dry-cone K_csk = 0.28, > 14 N·m RS00 peak, at 0.48x strip), M3 into bench ring X08 (RS00 housing) 0.35 N·m (9.4 N·m of friction across six flat heads at K_csk = 0.28, keeping bench ring X08 under half of worst-case strip load), M3 into RS00 outputs 0.4 N·m (shallow 5 mm output threads; 8.1 N·m of friction across six socket heads at K = 0.20), M4 into robot RS03 housings (L01, L03) 2.2 N·m (116 N·m of friction at K_csk = 0.28), M4 into the bench RS03 housing through X01 1.2 N·m — and the same 1.2 N·m bolting bench adapter rings (X07, X08, X09) to X01 (keeps preload under half of worst-case strip load across the 1/4 in laser plate's tolerance while holding 63 N·m of friction at dry-cone K_csk = 0.28), M4 into robot RS outputs 1.3 N·m for ISO 4762 socket-head joints (L01, L02, L06, A02; keeps preload <= 68% of worst-case 6061-T6 thread strip load at K = 0.14), M4 flat heads into undowelled A01 shoulder pitch output 1.8 N·m (at conical K_csk = 0.175..0.28, keeps preload at 0.61x <= 0.70x worst-case strip load while holding 17.4 N·m of friction > RS02 17 N·m peak and >= 1.9x the 9 N·m arm limit), M4 into bench-fixture RS03 and RS02 X02 outputs 0.8 N·m, RS06 X02+X10 output 0.65 N·m, and C4a proof-load lever X14+X15 outputs 0.75 N·m (keeps every bench output under half of worst-case strip load at K = 0.14, within PA6-CF bearing limits, and above every C4 stall hold and C4a separation load at K = 0.20; sort X02+X10 M4x18 and X14+X15 M4x20/M4x25 screws to nominal length or longer as `fasteners.csv` states), M4 into a robot EL05 output 0.35 N·m (sort A03 and A07 M4x8 screws to 8.0 mm or longer as `fasteners.csv` states; C3's EL05 gauge-bar M4x12 screws are sorted to 12.0 mm or longer and fitted finger-tight only, never 0.35 N·m), M4 into X12 1.2 N·m (tapped through, it holds the M4x12 by at least 5.25 mm, 3.85 mm of it full thread past the point), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M5 into W01 2.0 N·m (W05 wheel motor mounts, M5x14 on DIN 125 washers into 6.35 mm 6061-T6: 0.59x <= 0.70x conservative strip load at K = 0.14 under ±0.20 mm CNC tolerance, 4.0 kN clamp per mount at K = 0.20; never standard 4–8 N·m M5 torque), M6 idler
+- Torque: dual-bound VDI 2230 nut factors by head geometry for steel screws into 6061-T6 aluminum — flat-collar ISO 4762 socket heads use K = 0.14..0.20 (wet Loctite 243 K = 0.14 for thread-strip checks <= 70% robot / <= 50% bench and EL05; dry K = 0.20 for clamp, friction, and separation checks), while 90° ISO 10642 countersunk flat heads include the 1/sin(45°) cone wedge factor at K_csk = 0.175..0.28 (wet-cone K_csk = 0.175 for strip checks; dry-cone K_csk = 0.28 for clamp and friction checks). M3 into 8 mm actuator housings (RS02, RS06, EL05, including bench rings X07 and X09) 1.0 N·m (holds >= 58 N·m of friction on RS02/RS06 and 13.7 N·m of friction on EL05 at K_csk = 0.28) — and the same 1.0 N·m for the ankle block side M3x10 flat heads (L08/L09 into L10/L11 edge-tapped holes), M3 into robot RS00 housings (L10, A03, W05) 0.6 N·m (6.70 mm CNC walls for ISO 2768-m ±0.20 mm, shallow 5 mm threads; 16.1 N·m of friction across six flat heads on the 50 mm bolt circle at dry-cone K_csk = 0.28, > 14 N·m RS00 peak, at 0.60x strip), M3 into bench ring X08 (RS00 housing) 0.35 N·m (9.4 N·m of friction across six flat heads at K_csk = 0.28, keeping bench ring X08 under half of worst-case strip load), M3 into RS00 outputs 0.4 N·m (shallow 5 mm output threads; sort W06's six M3x25 wheel screws to 25.0 mm or longer with calipers as `fasteners.csv` states to hold 0.55x strip under ISO 2768-m ±0.20 mm; L14 and W03/W04/W07 carry peak torque on three through-dowels while A05 holds 8.1 N·m of friction across six socket heads at K = 0.20), M4 into robot RS03 housings (L01, L03) 2.2 N·m (116 N·m of friction at K_csk = 0.28) — and the same 2.2 N·m for the thigh and shin M4x12 standoff flat heads (L03/L04 and L06/L07 into the 60 mm and 70 mm standoffs), M4 into the bench RS03 housing through X01 1.2 N·m — and the same 1.2 N·m bolting bench adapter rings (X07, X08, X09) to X01 (keeps preload under half of worst-case strip load across the 1/4 in laser plate's tolerance while holding 63 N·m of friction at dry-cone K_csk = 0.28), M4 into robot RS outputs 1.3 N·m for ISO 4762 socket-head joints (L01, L02, L06, A02; keeps preload <= 68% of worst-case 6061-T6 thread strip load at K = 0.14), M4 flat heads into undowelled A01 shoulder pitch output 1.8 N·m (at conical K_csk = 0.175..0.28, keeps preload at 0.61x <= 0.70x worst-case strip load while holding 17.4 N·m of friction > RS02 17 N·m peak and >= 1.9x the 9 N·m arm limit), M4 into bench-fixture RS03 and RS02 X02 outputs 0.8 N·m, RS06 X02+X10 output 0.65 N·m, and C4a proof-load lever X14+X15 outputs 0.75 N·m (keeps every bench output under half of worst-case strip load at K = 0.14, within PA6-CF bearing limits, and above every C4 stall hold and C4a separation load at K = 0.20; sort X02+X10 M4x18 and X14+X15 M4x20/M4x25 screws to nominal length or longer as `fasteners.csv` states), M4 into a robot EL05 output 0.35 N·m (sort A03 and A07 M4x8 screws to 8.0 mm or longer as `fasteners.csv` states; C3's EL05 gauge-bar M4x12 screws are sorted to 12.0 mm or longer and fitted finger-tight only, never 0.35 N·m), M4 into X12 1.2 N·m (tapped through, it holds the M4x12 by at least 5.25 mm, 3.85 mm of it full thread past the point), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M5 into W01 2.0 N·m (W05 wheel motor mounts, M5x14 on DIN 125 washers into 6.35 mm 6061-T6: 0.59x <= 0.70x conservative strip load at K = 0.14 under ±0.20 mm CNC tolerance, 4.0 kN clamp per mount at K = 0.20; never standard 4–8 N·m M5 torque), M6 idler
   axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.2 N·m would strip it. Use the torque tool whose range holds the value, not the bottom mark of the
   larger one: the low-range driver (0.3 to 1.2 N·m) sets 0.35, 0.4, 0.6, 0.65, 0.75, 0.8, 1.0 and 1.2 N·m, the 1 to 6 N·m driver sets 1.3, 1.5, 1.8, 2.0, 2.2 and 4 N·m, and the 1/4 in. drive click torque wrench (5 to 25 N·m, with its 13 mm socket and hex bit adapter) sets the 12 N·m M8 screws.
@@ -332,35 +337,45 @@ When they arrive, check before assembly:
   sits under P02 where nothing can hold it. P04's two M4 pack-fuse DIN-rail screws into its PEM S-M4-0 clinch nuts take
   the same 1.5 N·m cap, started by hand, with Loctite 222 and never 243 (same 2.37 N·m clinch-nut torque-out, directly
   above the left hip-yaw RS02). The two M8 lift screws 12 N·m, from below with the 1/4 in. drive click torque wrench and 13 mm socket, the eye
-  nut held. Every M8 of the stand 12 N·m (with the 1/4 in. drive click torque wrench and hex bit adapter): the column's end screws, the brackets' screws into their T-nuts, and the
-  flat heads with nylocs through S01 and S02. The sheet-metal through-bolts with nyloc nuts, M3 1 N·m and M4
-  2.2 N·m, no Loctite: the nylon is the lock. The M6 bolts through the base board: until the washers seat on the
-  plate, no further, since plywood crushes. The BNO085's four M2.5 screws cut their thread in T07's printed pilot
-  holes: snug by hand, no driver. T07's own two M3 screws into P04's clinch nuts clamp a print: snug with the key's
-  short arm, with Loctite 222. Screws into brass heat-set inserts in printed parts (X02's two M5x12 bar-clamp screws at
+  nut held. Every M8 of the stand 12 N·m (and every M8 of the wheeled base the same 12 N·m, with the 1/4 in. drive click torque wrench and hex bit adapter): the column's end screws, the brackets' screws into their T-nuts, and the
+  M8 bolts with nylocs through S01, S02, W01 and W02. The sheet-metal through-bolts with nyloc nuts, M3 1 N·m and M4
+  2.2 N·m, no Loctite: the nylon is the lock. The M6 bolts through the base board: snug until the washers seat on the
+  plate, no further, since plywood crushes (no Loctite). Printed-part, electronics, and servo fasteners take **snug**
+  by hand with the L-key's short arm and no torque driver (as `fasteners.csv`'s `torque` and `threadlocker` columns
+  record): the BNO085's four M2.5 screws in T07's printed pilots, the SO-101 printed gripper body's four M3x6 screws
+  into A07, the bench feet X03's four M5x40 nyloc clamp bolts, X13's four M4x8 side screws into the bench supply and
+  two M3x14 DD11 inlet flat heads with nylocs, the stereo camera's four M2x8 pan heads, the neck pan and tilt servos'
+  M2 self-tapping screws, and all M3 nylon PCB through-bolts (all **no Loctite**); T07's own two M3 screws into P04's
+  clinch nuts and the H01/H02 servo-horn M3 screws clamp printed parts into metal threads (**snug** with **Loctite 222**,
+  never 243). Screws into brass heat-set inserts in printed parts (X02's two M5x12 bar-clamp screws at
   most 1.5 N·m, and H04's two M3x8 phone end-clip screws into H02 at most 0.4 N·m): snug with the L-key's short arm,
   **no Loctite** (cured Loctite 243 breakaway torque exceeds a brass heat-set insert's torque-out in printed PA6-CF/PA12
   and spins the insert out of its boss). C3's gauge-bar screws (RS02, RS00, and EL05): finger-tight only, no torque driver and
   no Loctite (on the EL05, the rolled bar's ±0.15 mm tolerance leaves as little as 0.60 mm of worst-case full thread,
   where 0.35 N·m would reach 0.74x conservative strip load at K = 0.14).
-- Loctite 243 on every screw into metal except the cases above (222 into a clinch nut, none on a nyloc, none
-  into a print, and none into a brass heat-set insert in a printed part such as X02 or H02), then a line of paint pen across the head and the part, so a screw that backs off shows.
+- Loctite 243 on every screw into metal except the cases above (222 into a clinch nut or servo horn clamping a printed part, none on a nyloc, none
+  into a print or clamping a printed/plastic flange without Loctite 222, and none into a brass heat-set insert in a printed part such as X02 or H02), then a line of paint pen across the head and the part, so a screw that backs off shows.
 - Dowels: ISO 2338 m6, set into the actuator's output holes first with a drop of Loctite 603 retaining compound,
   then the part slides over them by hand. The vendor drawings give those holes as 4 mm +0.1/0 (RS03, RS02) or
   +0.05/0 (RS06), and the RS00's 3 mm with no tolerance, so an m6 pin (4.004 to 4.012 mm for 4 mm) is a slip fit
   there, not a press fit, and only the compound holds
   it: on L01 the hip yaw output faces down and a loose pin could work out into the hip. Let the compound cure (an
   hour) before the part goes on. C3 tries a pin in each new actuator's holes (review 2026-12-01, TKM-3).
-  The four located joints (A02 on the shoulder roll RS02, A11 on the elbow RS00, W06 on the wheeled-base RS00, and
-  L13 on the ankle roll RS00) take two dowels each, not three: the part has one round hole (modeled 0.2 mm small in STEP
-  and reamed to F7 on assembly), one finished slip-fit locating slot (4.035 ±0.020 mm on A02, 3.030 ±0.020 mm on A11,
-  W06 and L13, ordered on JLCCNC's ±0.02 mm precision CNC tier with the 2D callout PDF since a slot cannot be reamed),
+  The two located arm joints (`A02` on the shoulder roll RS02 and `A11` on the elbow RS00, where screw friction already
+  exceeds the joint torque limit) take two dowels each, not three: the part has one round hole (modeled 0.2 mm small in
+  STEP and reamed to F7 on assembly), one finished slip-fit locating slot (`4.035 ±0.020 mm` on `A02`, `3.030 ±0.020 mm`
+  on `A11`, ordered on JLCCNC's ±0.02 mm precision CNC tier with the 2D callout PDF since a slot cannot be reamed),
   and its third hole opened 0.2 mm taking no dowel. `fasteners.csv` counts them.
-  On the five three-pin leg joints (L01, L02, L05, L06 and L12), all round dowel holes are likewise modeled 0.2 mm small
-  at 3.8 mm in STEP (ordered on JLCCNC's ±0.02 mm precision CNC tier with `cad/out/drawings/<ID>.pdf` calling out true
-  position within ±0.02 mm on each pin circle) and reamed to 4 F7 on assembly with the tool kit's 4 F7 chucking reamer;
-  dry-fit all three pins through the reamed part into the actuator's slightly oversized output holes (+0.05 to +0.10 mm)
-  while the Loctite 603 cures so the wet clearance absorbs the ±0.02 mm CNC pitch tolerance. A part that still has to
+  All seven three-pin torque-dowelled joints (`L01`, `L02`, `L05`, `L06`, `L12` in 4 F7; `L13`+`L14` ankle roll and
+  `W06`+`W03`/`W04`/`W07` wheels in 3 F7, where peak joint torque reaches 14 to 60 N·m) have all three round dowel
+  holes modeled 0.2 mm small (`3.8 mm` / `2.8 mm`) directly in STEP (ordered on JLCCNC's ±0.02 mm precision CNC tier
+  with `cad/out/drawings/<ID>.pdf` calling out true position within ±0.02 mm on each pin circle) and reamed to 4 F7 /
+  3 F7 on assembly with the tool kit's chucking reamers; for `L14` (after bending) and `W03`/`W04`/`W07`, clamp each
+  laser/sheet part to its already-reamed CNC output adapter (`L13` or `W06`) and match-ream its three 2.8 mm pilots to
+  3 F7 using the CNC adapter as the reaming guide so all three dowels pass cleanly through both parts (`3 m6 x 16` on
+  `L13`+`L14`, `3 m6 x 26` on `W06`+`W03`/`W04`/`W07`). Dry-fit all three pins through the reamed stack into the
+  actuator's slightly oversized output holes (+0.05 to +0.10 mm) while the Loctite 603 cures so the wet clearance
+  absorbs the ±0.02 mm CNC pitch tolerance. A part that still has to
   be pressed onto its dowels has an under-reamed hole or a burr: re-pass the F7 reamer (or dress a locating slot's flat
   walls with a needle file) and measure rather than force it against the output bearing.
   Lengths come from the geometry. Never substitute a longer one: it bottoms out and the part will not seat.
@@ -438,7 +453,7 @@ Wire it with the parts of the mains kit, cord unplugged:
 2. Pass the tether's two leads through the PG9 gland in the printed cover X13: red to +V (pins 7 to 9), black to -V
    (pins 4 to 6). Tighten the gland on the leads so a tug on the tether does not reach the terminals.
 3. Slide X13 over the terminal end, fix it with the four M4 screws `cad/out/fasteners.csv` lists into the supply's side
-   holes, and screw the inlet into its end wall with two M3 flat heads and nylocs.
+   holes (snug, no Loctite), and screw the inlet into its end wall with two M3 flat heads and nylocs (snug, no Loctite).
 4. Check by meter, cord unplugged: the cord's earth pin to the supply's case under 0.1 ohm, its line and neutral pins
    open to the case with the rocker on, and continuity line pin to pin 1 through the fuse. Then the tether polarity
    check (C1). Only then plug the cord in.
@@ -550,7 +565,7 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
    until step 2 is bolted up.
 2. Bolt A07 to the wrist roll EL05 output first (six small-head M4x8 screws, dk 5.5 mm, sorted to 8.0 mm or longer, at 0.35 N·m): once the SO-101
    body is fitted it covers all six M4 counterbores. Then bolt the empty SO-101 follower gripper body to A07's four M3
-   tapped holes from inside the servo bay (four M3x6 screws; the M3 holes sit 15 degrees off the six M4 holes on
+   tapped holes from inside the servo bay (four M3x6 screws, snug with no Loctite on the printed flange; the M3 holes sit 15 degrees off the six M4 holes on
    purpose), and finally assemble the STS3215, moving jaw, wrist camera mount and camera onto the gripper body as the
    SO-ARM100 instructions describe.
 3. Hang the wrist roll EL05 under the forearm shelf (A05) on its 4 rear M3 screws.
@@ -621,11 +636,12 @@ buses, so a legged or wheeled module left on `stand` is not driven at all: its j
 
 1. Bolt each RS00 to its mount W05 through the web, six M3 flat heads, output facing out. The output boss passes
    the web's bore.
-2. Set two 3 mm locating dowels with retaining compound into each RS00 output (in the two holes that meet W06's round
-   hole and slot; the third hole is opened and takes no pin), slide the hub W06 over them, stack the wheel discs on its
-   outer face (inner flange W03, core W04, outer flange W07), and clamp the entire stack (W07, W04, W03 and W06) to the
-   RS00 output with the six M3x25 socket heads on DIN 125 washers `cad/out/fasteners.csv` lists. Roll the O-ring tyre
-   into the groove.
+2. Match-ream the three 2.8 mm dowel pilots in each wheel disc (inner flange W03, core W04, outer flange W07) to 3 F7
+   using the already-reamed CNC hub W06 as the guide. Set three 3 m6 x 26 dowels with retaining compound (Loctite 603)
+   into each RS00 output, slide W06 and all three wheel discs (W03, W04, W07) over the three dowels so the pins carry
+   the full 14 N·m peak wheel torque, and clamp the stack to the RS00 output with the six M3x25 socket heads on DIN 125
+   washers `cad/out/fasteners.csv` lists (sorted with calipers to 25.0 mm or longer, 0.4 N·m with Loctite 243). Roll
+   the O-ring tyre into the groove.
 3. Bolt both mounts to the chassis plate W01 with the M5x14 socket heads on DIN 125 washers at 2.0 N·m (section 4). Bolt W01 and W02 to the 539 mm column ends with their two
    M8 socket heads, and square both plates with the four corner brackets (Misumi HBLFSSW8-SET, locating tabs filed off
    the plate legs): unlike the stand's countersunk flat heads, W01 and W02 use plain 9.0 mm clearance holes taking the
@@ -655,18 +671,19 @@ the side load.
 
 1. **Foot.** Bond the neoprene sole (L15) to the foot (L14) with contact cement. Press the F626 flanged
    bearing into the rear tab from behind.
-2. **Ankle block.** Bolt the RS00 (ankle roll, LL6) to the front plate L10 with 6 M3 flat heads. Bolt the
-   RS06 (ankle pitch, LL5) to the drive side L08 with 8 M3 flat heads. Join L08, L09, L10 and L11 with
-   the 8 flat heads `cad/out/fasteners.csv` lists for the ankle block sides, M3x10, into the edge-tapped holes of
+2. **Ankle block.** Bolt the RS00 (ankle roll, LL6) to the front plate L10 with 6 M3 flat heads (0.6 N·m). Bolt the
+   RS06 (ankle pitch, LL5) to the drive side L08 with 8 M3 flat heads (1.0 N·m). Join L08, L09, L10 and L11 with
+   the 8 flat heads `cad/out/fasteners.csv` lists for the ankle block sides, M3x10 at 1.0 N·m (Loctite 243), into the edge-tapped holes of
    L10 and L11: those hold 7.5 mm of full thread, and an M3x12 jams in the tap's incomplete thread before it clamps.
-3. **Ankle roll.** Set 2 dowels, with retaining compound, into the RS00 output, in the two holes that meet L13's round
-   hole and its slot (the third hole stays empty), fit the L13 adapter, then the foot's front tab, with
-   6 M3 socket heads. At the rear, an M6 x 16 axle with two 6 x 12 x 1.0 mm shims (one each side of the F626 bearing) passes into L11.
+3. **Ankle roll.** Match-ream the three 2.8 mm dowel pilots in the foot's bent front tab (L14) to 3 F7 using the
+   already-reamed CNC adapter L13 as the guide. Set 3 dowels (3 m6 x 16), with retaining compound (Loctite 603), into
+   the RS00 output, slide L13 and the foot's front tab over all three dowels so the pins carry the full 14 N·m peak
+   ankle-roll torque, and clamp with 6 M3 socket heads (0.4 N·m). At the rear, an M6 x 16 axle (4 N·m) with two 6 x 12 x 1.0 mm shims (one each side of the F626 bearing) passes into L11.
 4. **Shin.** Fit L12 to the RS06 output with dowels, then the shin drive plate L06. Build the idler plate
-   L07 with two 626 bearings and join the plates on three 70 mm standoffs. The ankle pitch idler axle goes
+   L07 with two 626 bearings and join the plates on three 70 mm standoffs (M4x12 flat heads at 2.2 N·m, Loctite 243). The ankle pitch idler axle goes
    into L09.
-5. **Thigh.** Bolt both RS03 housings (hip pitch LL3, knee LL4) to L03 with 16 M4 flat heads. Join L03 and
-   L04 on four 60 mm standoffs. The knee output drives L05 and the shin's top (clamped with the six M4x12 socket heads
+5. **Thigh.** Bolt both RS03 housings (hip pitch LL3, knee LL4) to L03 with 16 M4 flat heads (2.2 N·m). Join L03 and
+   L04 on four 60 mm standoffs (M4x12 flat heads at 2.2 N·m, Loctite 243). The knee output drives L05 and the shin's top (clamped with the six M4x12 socket heads
    on DIN 125 washers `cad/out/fasteners.csv` lists), the knee idler axle threads into L04.
 6. **Hip.** Bolt the RS03 hip roll (LL2) into the L01 ring. Fit L02 (hip yoke) to the hip roll output with
    dowels and 6 M4 socket heads through its wall. Hang the thigh in the yoke: the hip pitch output drives
@@ -900,7 +917,7 @@ Spend on the next order only after the gate before it passes.
   only with every joint at 0.5 or less. Above that `walk` refuses and says how many seconds to stand: stand that
   long and call it again. Never answer a refusal with `stop`: on legs a damped robot falls into the hoist. The
   supervisor damps the robot by itself at 0.8, and the 0.5 is what keeps a whole lap away from that. In
-  simulation the policy asks for no rest. At 21.77 kg the right ankle pitch runs at 3.5 N·m RMS against the RS06's
+  simulation the policy asks for no rest. At 21.79 kg the right ankle pitch runs at 3.5 N·m RMS against the RS06's
   8 N·m standstill rating, and `python -m tools.walk_eval --long` runs the clock rules this guide used to give
   through the real supervisor: a continuous walk of 600 s ends without a trip, and so do 60 s of walking with 30 s
   of standing and the laps with 30 s rests, none above 0.00 of any joint's allowance. The same command then walks

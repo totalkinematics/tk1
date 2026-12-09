@@ -209,12 +209,16 @@ def build() -> Assembly:
             2,
             "S01 and S02 to the column's tapped ends",
             sided=False,
+            torque_nm=M8_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.through_bolt("M8", PLATE + BRACKET_WALL, head="flat"),
             2 * len(bracket_points()),
             "S01 and S02 to the corner brackets' plate legs, countersunk flush",
             sided=False,
+            torque_nm=M8_TORQUE,
+            threadlocker="none",
         ),
         Fastener(
             "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",
@@ -222,6 +226,8 @@ def build() -> Assembly:
             "the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first",
             sided=False,
             on="S02",
+            torque_nm=M8_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.through_bolt("M6", BOARD + PLATE, head="flat"),
@@ -229,6 +235,8 @@ def build() -> Assembly:
             "S02 down to the base board: flat heads up from under the board, countersunk by hand",
             sided=False,
             on="S02",
+            torque_nm="snug",
+            threadlocker="none",
         ),
         *waist.fasteners("S01", PLATE),
     ]

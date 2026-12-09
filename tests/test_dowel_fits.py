@@ -37,7 +37,9 @@ def _dowelled_order_2_parts() -> dict[str, float]:
 
 def test_the_arm_dowel_parts_are_found() -> None:
     assert set(_dowelled_order_2_parts()) == {"A02", "A11"}
-    assert set(_dowelled_parts()) == {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
+    assert set(_dowelled_parts()) == {
+        "A02", "A11", "W06", "W03", "W04", "W07", "L01", "L02", "L05", "L06", "L12", "L13", "L14"
+    }
 
 
 def _brep_pin_circle_count(part, diameter: float) -> int:
@@ -95,7 +97,9 @@ def test_every_dowel_part_across_all_orders_carries_its_fit() -> None:
         assert counts[diameter] == brep_circles, (
             f"{part_id}: B-Rep has {brep_circles} pin circle(s) of {diameter:g} mm, but dowel_fit declares {counts[diameter]}"
         )
-        note = b.dowel_fit_note(diameter, located=part.dowel_located, circles=counts[diameter])
+        note = b.dowel_fit_note(
+            diameter, located=part.dowel_located, circles=counts[diameter], match_ream=(part.process != "cnc")
+        )
         if part.dowel_located:
             assert "slot" in note and "takes no dowel" in note
         elif counts[diameter] == 1:
@@ -134,7 +138,7 @@ def _clear(solid, matrix, actuator, xy, diameter: float) -> bool:
     return solid.intersect(probe).Volume() < 1e-6
 
 
-@pytest.mark.parametrize("part_id", ["A02", "A11", "L13", "W06"])
+@pytest.mark.parametrize("part_id", ["A02", "A11"])
 def test_two_dowels_locate_and_the_third_hole_is_free(part_id: str) -> None:
     """R3-ST-9 / CARBON-2: three round F7 holes would need their positions within about 0.01 mm of the actuator's
     pattern. One round hole and one slot toward it locate the part; the third hole is opened and takes no dowel."""
@@ -157,8 +161,9 @@ def test_two_dowels_locate_and_the_third_hole_is_free(part_id: str) -> None:
 
 
 def test_every_stopping_inside_output_adapter_uses_located_dowels() -> None:
-    """CARBON-2: every output_adapter whose dowels stop inside the adapter (carrying zero dowel torque to the driven
-    part: A11, W06, L13) must use locate=True (dowel_located=True, 2 dowels per side, round hole + slot + free hole)."""
+    """CARBON-2 & OPUS-R12-1: output adapters whose dowels stop inside the adapter (carrying zero dowel torque to the
+    driven part: A11) use locate=True (dowel_located=True, 2 dowels per side); torque-carrying through-dowelled
+    adapters and outer driven parts (L13+L14, W06+W03/W04/W07) use 3-pin dowel_located=False."""
     everything = assembly.everything()
     parts = {p.id: p for p in everything.parts}
     stopping = [
@@ -171,8 +176,9 @@ def test_every_stopping_inside_output_adapter_uses_located_dowels() -> None:
             assert parts[pid].dowel_located is True, f"CARBON-2: {pid} stops dowels inside adapter and must set dowel_located=True"
             per_side = f.count if f.sided else f.count // 2
             assert per_side == 2, f"CARBON-2: {pid} expected 2 dowels per side (located), got {per_side}"
-    assert {"A11", "L13"} <= found_ids
-    assert parts["W06"].dowel_located is True
+    assert found_ids == {"A11"}
+    for pid in ("L13", "L14", "W06", "W03", "W04", "W07"):
+        assert parts[pid].dowel_located is False, f"OPUS-R12-1: {pid} must use 3-pin torque dowels (dowel_located=False)"
 
 
 def test_each_arm_output_takes_two_dowels() -> None:

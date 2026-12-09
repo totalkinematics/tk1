@@ -148,7 +148,8 @@ WASHER_TOL = {"M2": 0.05, "M3": 0.05, "M4": 0.10, "M5": 0.10, "M6": 0.20, "M8": 
 STACK_TOLERANCE = 0.05
 """mm either way on a machined stack under a screw head into a shallow blind thread (A03, A07): called in their notes."""
 ISO_2768_M_TOL = 0.10
-"""±mm ISO 2768-m linear thickness tolerance for a STEP-only CNC part (3..6 mm features, JLCCNC default tier; CARBON-R7-3)."""
+"""±mm ISO 2768-1 Table 1 class `m` linear tolerance for CNC features up to 6.0 mm (use `iso_2768_m_tol(dim_mm)` for
+any feature thickness so >6..30 mm features get ±0.20 mm; CARBON-R7-3, CARBON-R12-1, NEON-R12-1)."""
 DEFAULT_MIN_FULL_PITCHES = 2.5
 """Minimum worst-case full-thread engagement (pitches past ISO 4753's POINT_PITCHES chamfer) at -js15 (unless
 `sort_length=True`), +stack_tol, and +WASHER_TOL (when washered) for standard full-depth blind-hole fits (CARBON-R7-1)."""
@@ -176,10 +177,14 @@ M4_HOUSING_TORQUE = 2.2
 3.14 kN strip-bound preload stays <= 0.55x worst-case 6061-T6 strip load (5.74 kN); dry-cone 1.96 kN preload holds
 115.5 N·m friction (> 1.9x RS03 60 N·m peak; OPUS-R8-1, OPUS-R10-2, NEON-R11-1, OPUS-R11-1)."""
 RS00_HOUSING_TORQUE = 0.6
-"""N·m for ISO 10642 M3 flat-head screws into robot RS00 5 mm deep housings (L10, A03, W05): under conical K_csk =
-0.175..0.28, 1.14 kN strip-bound preload stays at 0.48x worst-case strip load (2.38 kN <= 0.70x; even at flat-collar
-0.14 it stays at 0.60x); dry-cone 714 N preload delivers 16.1 N·m friction across six screws on the 50 mm bolt circle
-(> RS00 14.0 N·m peak; bench ring X08 uses BENCH_RS00_HOUSING_TORQUE = 0.35 N·m; OPUS-R8-1, NEON-R11-1, OPUS-R11-1)."""
+"""N·m for ISO 10642 M3 flat-head screws into robot RS00 5 mm deep housings (L10, A03, W05, 6.70 mm CNC walls at
+ISO 2768-m ±0.20 mm): under conical K_csk = 0.175..0.28, 1.14 kN strip-bound preload stays at 0.60x worst-case strip
+load (1.90 kN <= 0.70x) with 0.53 mm bottoming clearance; dry-cone 714 N preload delivers 16.1 N·m friction across six
+screws on the 50 mm bolt circle (> RS00 14.0 N·m peak; bench ring X08 uses BENCH_RS00_HOUSING_TORQUE = 0.35 N·m;
+OPUS-R8-1, NEON-R11-1, OPUS-R11-1, CARBON-R12-1, NEON-R12-1)."""
+M6_AXLE_TORQUE = 4.0
+"""N·m for ISO 4762 M6x16 socket-head idler axles threaded into 6061-T6 leg plates (L04, L09, L11): at K_STRIP_SOCKET
+= 0.14, 4.76 kN preload stays at 0.35x (<= 0.70x) of conservative worst-case strip load in 4.064 mm plate (OPUS-R12-2)."""
 WASHER_OD = {"M2": 5.0, "M3": 7.0, "M4": 9.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
 """DIN 125 plain washers, outside diameter d2."""
 WASHER_SEAT_CLEARANCE = 0.6
@@ -205,6 +210,29 @@ def _check_finite(name: str, value: float, *, positive: bool = False, non_negati
     if non_negative and value < 0.0:
         raise ValueError(f"{name} must be non-negative, got {value!r}")
     return float(value)
+
+
+def iso_2768_m_tol(dim_mm: float) -> float:
+    """ISO 2768-1 Table 1 class `m` (medium) linear tolerance (±mm) for CNC feature dimension `dim_mm` (mm).
+
+    Bands: 0.5..6.0 -> ±0.10, >6.0..30.0 -> ±0.20, >30.0..120.0 -> ±0.30, >120.0..400.0 -> ±0.50,
+    >400.0..1000.0 -> ±0.80, >1000.0..2000.0 -> ±1.20, >2000.0..4000.0 -> ±2.00 (CARBON-R12-1, NEON-R12-1).
+    """
+    dim_mm = _check_finite("dim_mm", dim_mm, positive=True)
+    if dim_mm < 0.5:
+        raise ValueError(f"ISO 2768-1 Table 1 class m applies from 0.5 mm upward, got {dim_mm:g} mm")
+    for top, tol in (
+        (6.0, 0.10),
+        (30.0, 0.20),
+        (120.0, 0.30),
+        (400.0, 0.50),
+        (1000.0, 0.80),
+        (2000.0, 1.20),
+        (4000.0, 2.00),
+    ):
+        if dim_mm <= top + 1e-9:
+            return tol
+    raise ValueError(f"ISO 2768-1 Table 1 class m applies up to 4000 mm, got {dim_mm:g} mm")
 
 
 def _check_thread(thread: str) -> str:
@@ -561,8 +589,16 @@ def through_bolt(
         "socket": "ISO 4762",
         "pan": "ISO 7045",
     }
+    head_threads = {
+        "button": {"M3", "M4", "M5", "M6", "M8"},
+        "flat": set(ISO_10642_HEAD),
+        "socket": set(SCREWS),
+        "pan": {"M2", "M2.5", "M3", "M4", "M5"},
+    }
     if head not in kinds:
         raise ValueError(f"unknown head style {head!r} (expected one of {sorted(kinds)})")
+    if thread not in head_threads[head]:
+        raise ValueError(f"{head_standards[head]} {head} head does not support thread {thread!r}")
     nut_heights = {"nyloc": NYLOC_HEIGHT, "plain": NUT_HEIGHT}
     if nut not in nut_heights:
         raise ValueError(f"unknown nut style {nut!r} (expected one of {sorted(nut_heights)})")
@@ -599,6 +635,8 @@ def self_tapping(thread: str, grip: float, min_depth: float, max_depth: float) -
     """The longest standard self-tapping pan head that clamps `grip`, engages at least `min_depth` in plastic, and
     stops clear of `max_depth` at nominal and worst-case js15."""
     _check_thread(thread)
+    if thread not in {"M2", "M2.5", "M3", "M4", "M5"}:
+        raise ValueError(f"ISO 7045 self-tapping pan head does not support thread {thread!r}")
     grip = _check_finite("grip", grip, non_negative=True)
     min_depth = _check_finite("min_depth", min_depth, positive=True)
     max_depth = _check_finite("max_depth", max_depth, positive=True)
@@ -683,6 +721,8 @@ def nylon_through_bolt(thread: str, grip: float) -> FastenerSpec:
     """Shortest standard PA66 nylon pan-head screw and nylon hex nut that clamps `grip` and stands at least
     NUT_RUN_OUT pitches past the nut even at shortest js15 screw length (zero blind-thread bottoming risk, NEON-1)."""
     _check_thread(thread)
+    if thread not in {"M2", "M2.5", "M3", "M4", "M5"}:
+        raise ValueError(f"ISO 7045 nylon pan head does not support thread {thread!r}")
     grip = _check_finite("grip", grip, non_negative=True)
     if thread not in NUT_HEIGHT:
         raise ValueError(f"no nylon hex nut defined for thread {thread!r}")
@@ -996,13 +1036,24 @@ def counterbore_depth(
 ) -> float:
     """The shallowest counterbore, head at least 0.4 mm under the face and deeper in COUNTERBORE_STEP steps, through
     which a standard socket head with no washer is legal. `material` is the face-to-flange thickness it is cut in."""
-    depth = SCREWS[thread].head_height + 0.4
-    while material - depth >= thread_diameter(thread) / 2.0:
+    _check_thread(thread)
+    material = _check_finite("material", material, positive=True)
+    thread_depth = _check_finite("thread_depth", thread_depth, positive=True)
+    min_engagement_diameters = _check_finite(
+        "min_engagement_diameters", min_engagement_diameters, non_negative=True
+    )
+    start = SCREWS[thread].head_height + 0.4
+    min_web = thread_diameter(thread) / 2.0
+    max_steps = math.ceil(max(0.0, material - start) / COUNTERBORE_STEP) + 1
+    for step in range(max_steps):
+        depth = start + step * COUNTERBORE_STEP
+        if material - depth < min_web - 1e-9:
+            break
         try:
             screw_fit(thread, material - depth, thread_depth, False, min_engagement_diameters)
             return depth
         except ValueError:
-            depth += COUNTERBORE_STEP
+            continue
     raise ValueError(f"{thread}: no counterbore in {material:.2f} mm leaves a legal screw without a washer")
 
 
@@ -1060,9 +1111,11 @@ def seated_grip(thread: str, plate_thickness: float, cone: str | None) -> float:
 
 
 def body_screw(
-    actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = ISO_2768_M_TOL
+    actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float | None = None
 ) -> FastenerSpec:
     bolts = actuator.geometry.body_bolts
+    if plate_tol is None:
+        plate_tol = iso_2768_m_tol(plate_thickness) if cone is None else ISO_2768_M_TOL
     return flat_head(
         bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone, plate_tol=plate_tol
     )
@@ -1077,7 +1130,10 @@ takes the 2.4 mm of thread engagement with it (Fable R4 structure, fix check of 
 
 def fixed_pin_hole_depth(actuator: Actuator) -> float:
     """Depth of the blind holes over an output's fixed drive pins, mm, from the part's actuator-side face."""
-    return -actuator.geometry.output_pins.depth + FIXED_PIN_CLEARANCE
+    pins = actuator.geometry.output_pins
+    if pins is None or pins.depth >= 0.0:
+        raise ValueError(f"{actuator.model} has no fixed drive pins (output_pins={pins!r})")
+    return -pins.depth + FIXED_PIN_CLEARANCE
 
 
 def output_cutters(
@@ -1181,11 +1237,13 @@ def rear_mount_cutters(
 
 
 def rear_screw(
-    actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = ISO_2768_M_TOL
+    actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float | None = None
 ) -> FastenerSpec:
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
+    if plate_tol is None:
+        plate_tol = iso_2768_m_tol(plate_thickness) if cone is None else ISO_2768_M_TOL
     return flat_head(
         bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone, plate_tol=plate_tol
     )
@@ -1464,14 +1522,15 @@ worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose. Round F7 
 the exported STEP and DXF and reamed on assembly, just like H7 holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1)."""
 CNC_LINEAR_TOL = 0.02
 """JLCCNC's ±0.02 mm precision CNC tolerance tier (40 um band), selected in checkout with an uploaded 2D callout PDF
-for locating slots and 3-pin dowel bolt circles; default STEP-only orders use ISO 2768-m (±0.10 mm; CARBON-R4-2)."""
+for locating slots and 3-pin dowel bolt circles; default STEP-only orders use ISO 2768-m (±0.10 mm to 6 mm,
+±0.20 mm >6..30 mm, ±0.30 mm >30..120 mm, ±0.50 mm >120..400 mm; CARBON-R4-2, CARBON-R12-1)."""
 LOCATING_SLOT_WIDTH: dict[float, tuple[float, float]] = {
     3.0: (3.030, CNC_LINEAR_TOL),
     4.0: (4.035, CNC_LINEAR_TOL),
 }
-"""Target (nominal_mm, ±tol_mm) width for non-reamable locating slots on A02, A11, L13, and W06: held via JLCCNC's
-±0.02 mm precision CNC tier with the generated 2D callout PDF, guaranteeing >= +0.002 mm slip clearance over a max
-ISO 2338 m6 dowel with zero press risk (OPUS-R3-4, CARBON-R4-2)."""
+"""Target (nominal_mm, ±tol_mm) width for non-reamable locating slots on A02 and A11: held via JLCCNC's ±0.02 mm
+precision CNC tier with the generated 2D callout PDF, guaranteeing >= +0.002 mm slip clearance over a max ISO 2338 m6
+dowel with zero press risk (OPUS-R3-4, CARBON-R4-2, OPUS-R12-1)."""
 
 
 def undersize_bores(solid: cq.Shape, diameters: Sequence[float], stock: float = REAM_STOCK) -> cq.Shape:
@@ -1523,15 +1582,41 @@ def undersize_bores(solid: cq.Shape, diameters: Sequence[float], stock: float = 
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}
 
 
-def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1) -> str:
-    """Order note for a CNC part's dowel holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2).
+def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1, *, match_ream: bool = False) -> str:
+    """Order note for a part's dowel holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2, OPUS-R12-1, OPUS-R12-3).
 
-    Every round F7 dowel hole is modeled REAM_STOCK (0.2 mm) small directly in the exported STEP and reamed on assembly
-    with the kit's 4 F7 / 3 F7 chucking reamers. Holding ±0.02 mm on non-reamable locating slots (`located=True`) and
-    3-pin dowel bolt-circle true positions (`located=False`) requires selecting JLCCNC's ±0.02 mm precision CNC tier
-    and uploading the generated 2D callout PDF alongside the STEP (default STEP-only orders use ISO 2768-m ±0.10 mm)."""
+    Every round F7 dowel hole is modeled REAM_STOCK (0.2 mm) small directly in the exported STEP/DXF and reamed on
+    assembly with the kit's 4 F7 / 3 F7 chucking reamers. Holding ±0.02 mm on CNC non-reamable locating slots
+    (`located=True`) and 3-pin dowel bolt-circle true positions (`located=False`) requires selecting JLCCNC's ±0.02 mm
+    precision CNC tier and uploading the generated 2D callout PDF alongside the STEP (default STEP-only orders use
+    length-banded ISO 2768-m: ±0.10 mm to 6 mm, ±0.20 mm >6..30 mm). Pass `match_ream=True` for laser/sheet parts
+    (L14, W03, W04, W07) whose 2.8 mm pilots are match-reamed on assembly using their CNC output adapter as the guide."""
+    diameter = _check_finite("diameter", diameter, positive=True)
+    if diameter not in HOLE_F7:
+        raise ValueError(f"unknown dowel diameter {diameter:g} mm (expected one of {sorted(HOLE_F7)})")
+    if isinstance(circles, bool) or not isinstance(circles, int) or circles < 1:
+        raise ValueError(f"circles must be a positive int, got {circles!r}")
+    if match_ream and located:
+        raise ValueError("match_ream=True is only supported for 3-pin round dowel patterns (located=False)")
+    if located and diameter not in LOCATING_SLOT_WIDTH:
+        raise ValueError(f"no locating slot width defined for dowel diameter {diameter:g} mm")
     low, high = HOLE_F7[diameter]
     pilot = diameter - REAM_STOCK
+    if match_ream:
+        if circles == 1:
+            return (
+                f"Cut all three dowel holes at {pilot:g} mm as modeled in STEP/DXF (not to size): match-ream them on "
+                f"assembly to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm) using the CNC output "
+                "adapter as the reaming guide (after bending on bent sheet) for three m6 dowels held in the actuator "
+                "output with retaining compound."
+            )
+        total = _COUNT_WORDS.get(3 * circles, str(3 * circles))
+        group = _COUNT_WORDS.get(circles, str(circles))
+        return (
+            f"Cut all {total} dowel holes (three on each of the {group} actuator pin circles) at {pilot:g} mm as "
+            f"modeled in STEP/DXF (not to size): match-ream them on assembly to {diameter:g} F7 "
+            f"({diameter + low:.3f} to {diameter + high:.3f} mm) using the CNC output adapter as the reaming guide."
+        )
     if located:
         slot_nom, slot_tol = LOCATING_SLOT_WIDTH[diameter]
         prefix = (
@@ -1583,12 +1668,13 @@ def dowel(
 
     - Single-part open joints (`spacer=0, capped=False`): engages >= 2.0 mm at -DOWEL_LENGTH_TOL and stays flush at
       +DOWEL_LENGTH_TOL (OPUS-R4-1).
-    - Two-part torque stacks (`spacer > 0`, e.g. L05+L02, L05+L06, L12+L06): enforces >= 3.0 mm total entry into the
-      driven plate past a thick spacer (`spacer + spacer_tol`) at -DOWEL_LENGTH_TOL so >= 2.2 mm cylindrical wall bears
-      beyond the ISO 2338 end chamfer, allowing up to `max_proud` mm protrusion into open space outboard (Deep-W2 CRIT-1).
-    - Capped locating adapters (`capped=True`, e.g. A11 under solid A05, L13 under L14, W06 under W03): reserves
-      `cap_tol + 0.20` mm below the nominal outer face at +DOWEL_LENGTH_TOL so an ISO 2768-m thin adapter can never
-      jack the driven plate off its seat (Deep-W2 CRIT-1).
+    - Two-part torque stacks (`spacer > 0`, e.g. L05+L02, L05+L06, L12+L06, L13+L14, W06+W03/W04/W07): enforces
+      >= 3.0 mm total entry into the driven part past a thick spacer (`spacer + spacer_tol`) at -DOWEL_LENGTH_TOL so
+      >= 2.2 mm cylindrical wall bears beyond the ISO 2338 end chamfer, allowing up to `max_proud` mm protrusion into
+      open space outboard (Deep-W2 CRIT-1, OPUS-R12-1).
+    - Capped locating adapters (`capped=True`, e.g. A11 under solid A05): reserves `cap_tol + 0.20` mm below the
+      nominal outer face at +DOWEL_LENGTH_TOL so an ISO 2768-m thin adapter can never jack the driven plate off its
+      seat (Deep-W2 CRIT-1).
     """
     pins = actuator.geometry.output_pins
     if pins is None or pins.depth <= 0:

@@ -39,21 +39,26 @@ STACK = 2 * FLANGE + CORE
 WHEEL_Y = D.wheel_track / 2 * MM
 HUB_FACE_Y = WHEEL_Y - STACK / 2
 """The hub's outer face, where the wheel stack bolts on."""
-WEB = 0.25 * 25.4
-HUB_PROUD = 3.0
-"""How far W06 stands proud of W05's web: sized so non-counterbored M3x25 + DIN 125 washer engages RS00 3.45 mm
-nominal and <= 4.58 mm worst-case under full ASTM B209 Table 3 + ISO 2768-m + DIN 125 + js15 stack tolerance
-(Audit 2026-12-07, tk1-spec-cad-5, NEON-R6-2)."""
+WEB = 6.70
+"""Thickness of W05's CNC RS00 housing web, mm: sized for ISO 2768-m >6..30 mm (±0.20 mm) so ISO 10642 M3x10 keeps
+>= 0.50 mm bottoming clearance and <= 0.60x strip ratio at RS00_HOUSING_TORQUE (CARBON-R12-1, NEON-R12-1)."""
+HUB_PROUD = 2.65
+"""How far W06 stands proud of W05's web: keeps HUB_TOP = WEB + HUB_PROUD = 9.35 mm fixed so caliper-sorted M3x25 +
+DIN 125 washer (>= 25.0 mm) engages RS00 3.45 mm nominal, <= 4.68 mm max (0.32 mm bottom clearance), and >= 1.64 mm
+(3.28 P, 0.55x <= 0.70x strip) under full ASTM B209 Table 3 + ISO 2768-m >6..30 mm (±0.20 mm) + DIN 125 + js15 stack
+tolerance (Audit 2026-12-07, tk1-spec-cad-5, NEON-R6-2, CARBON-R12-1, NEON-R12-1)."""
 FLANGE_TOL = 0.005 * 25.4
 """±mm ASTM B209 thickness tolerance on 0.125 in. 6061-T6 laser wheel flange (W03, W07)."""
 CORE_TOL = 0.012 * 25.4
 """±mm ASTM B209 Table 3 thickness tolerance on 0.250 in. 6061-T6 laser wheel core (W04)."""
-HUB_TOL = 0.10
-"""±mm ISO 2768-m CNC thickness tolerance on W06 wheel hub."""
-WHEEL_STACK_TOL = 2 * FLANGE_TOL + CORE_TOL + HUB_TOL
-"""Linear worst-case part thickness stack tolerance for W03 + W04 + W07 + W06 (NEON-R6-2; screw_fit adds WASHER_TOL)."""
 MOUNT_FACE_Y = HUB_FACE_Y - HUB_PROUD - WEB
 """The RS00's mounting face, against the inboard face of the mount's web."""
+HUB_TOP = HUB_FACE_Y - MOUNT_FACE_Y
+"""The hub's outer face along the actuator axis, measured from the mounting face."""
+HUB_TOL = b.iso_2768_m_tol(HUB_TOP - RS00.geometry.output_height)
+"""±mm ISO 2768-m >6..30 mm CNC thickness tolerance on W06 wheel hub (8.35 mm -> ±0.20 mm; CARBON-R12-1, NEON-R12-1)."""
+WHEEL_STACK_TOL = 2 * FLANGE_TOL + CORE_TOL + HUB_TOL
+"""Linear worst-case part thickness stack tolerance for W03 + W04 + W07 + W06 (NEON-R6-2, CARBON-R12-1; screw_fit adds WASHER_TOL)."""
 F_WHEEL = b.frame((0.0, MOUNT_FACE_Y, AXLE_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 CORE_D = 136.8
 """Groove floor for the AS568-431 tyre: 132.7 mm inside diameter, stretched 3%."""
@@ -61,8 +66,8 @@ FLANGE_D = CORE_D + 7.0
 TYRE_D = CORE_D + 2 * 6.99
 BORE = b.bracket_bore_diameter(RS00)
 MOUNT_FOOT = 8.0
-MOUNT_FOOT_TOL = 0.20
-"""±mm ISO 2768-m linear thickness tolerance for 6..30 mm CNC features on W05's 8.0 mm foot (CARBON-R11-1)."""
+MOUNT_FOOT_TOL = b.iso_2768_m_tol(MOUNT_FOOT)
+"""±mm ISO 2768-m linear thickness tolerance for >6..30 mm CNC features on W05's 8.0 mm foot (CARBON-R11-1, CARBON-R12-1)."""
 W05_MOUNT_TORQUE = 2.0
 """N·m for the four ISO 4762 M5x14 socket heads on DIN 125 washers bolting W05 into W01's 6.35 mm 6061-T6 threads: at
 K_STRIP_SOCKET=0.14, 2.86 kN preload stays at 0.59x (<= 0.70x) of conservative 4.82 kN strip load (2.75 mm worst-case
@@ -150,10 +155,12 @@ def motor_mount() -> Part:
     )
 
 
-HUB_TOP = HUB_FACE_Y - MOUNT_FACE_Y
-"""The hub's outer face along the actuator axis, measured from the mounting face."""
 OUTER = HUB_TOP + STACK
 """The wheel's outer face along the actuator axis: where the output screws' heads sit on DIN 125 washers."""
+WHEEL_OUTPUT_SCREW = b.output_screw(
+    RS00, OUTER - RS00.geometry.output_height, stack_tol=WHEEL_STACK_TOL, sort_length=True
+)
+"""Caliper-sorted M3 socket head clamping W03/W04/W07 + W06 to each RS00 output under ISO 2768-m ±0.20 mm."""
 
 
 def hub() -> Part:
@@ -161,20 +168,24 @@ def hub() -> Part:
         "W06",
         "Wheel hub",
         "wheel",
-        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP, locate=True)),
+        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP)),
         "6061-T6",
         "cnc",
         notes=(
             "A spacer from the RS00 output, through W05's bore, to the wheel: the six output screws pass through it.",
-            "Two dowels per side (round hole and slot, third hole free) in the output's pin holes locate it.",
+            "Three 3 F7 dowels per side pass through W06 and all three wheel discs (W03, W04, W07, match-reamed "
+            "using W06 as the guide) to carry the RS00's full 14 N·m peak wheel torque.",
+            f"Sort the six {WHEEL_OUTPUT_SCREW.size} output screws with calipers to {WHEEL_OUTPUT_SCREW.length}.0 mm "
+            f"or longer and torque to {b.RS00_OUTPUT_TORQUE:g} N·m.",
         ),
         dowel_fit=(RS00.geometry.output_pins.diameter,),
+        dowel_located=False,
     )
 
 
 def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float) -> Part:
     disc = b.cylinder((0.0, y0, AXLE_Z), (0.0, y0 + thickness, AXLE_Z), diameter)
-    cutters = b.output_cutters(RS00, F_WHEEL, OUTER, pins=False)
+    cutters = b.output_cutters(RS00, F_WHEEL, OUTER)
     for angle in np.radians(np.arange(0.0, 360.0, 60.0)):
         centre = (34.0 * np.cos(angle), 0.0, AXLE_Z + 34.0 * np.sin(angle))
         cutters.append(
@@ -188,7 +199,12 @@ def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float)
         "6061-T6",
         "laser",
         prototype="laser-cut 6061",
-        notes=("The six RS00 output screws clamp all three discs and the hub to the output flange.",),
+        notes=(
+            "The six RS00 output screws clamp all three discs and W06 to the output flange; match-ream the three "
+            "2.8 mm dowel pilots to 3 F7 through W06 on assembly so the three dowels carry full 14 N·m peak wheel torque.",
+        ),
+        dowel_fit=(RS00.geometry.output_pins.diameter,),
+        dowel_located=False,
         sheet=flat_plate((0.0, y0 + thickness / 2 - WHEEL_Y, 0.0), (0.0, 1.0, 0.0), thickness),
     )
 
@@ -242,28 +258,59 @@ def build() -> Assembly:
         ),
     ]
     out.fasteners += [
-        Fastener(b.body_screw(RS00, WEB), 12, "RS00 bodies to W05", sided=False),
         Fastener(
-            b.output_screw(RS00, OUTER - RS00.geometry.output_height, stack_tol=WHEEL_STACK_TOL),
+            b.body_screw(RS00, WEB),
+            12,
+            "RS00 bodies to W05",
+            sided=False,
+            torque_nm=b.RS00_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.output_screw(RS00, OUTER - RS00.geometry.output_height, stack_tol=WHEEL_STACK_TOL, sort_length=True),
             12,
             "wheel discs and W06 to the RS00 outputs",
             sided=False,
+            torque_nm=b.RS00_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS00, HUB_TOP - RS00.geometry.output_height, capped=True),
-            4,
-            "W06 on the RS00 outputs: round hole and slot, the third hole free",
+            b.dowel(
+                RS00,
+                OUTER - RS00.geometry.output_height,
+                spacer=HUB_TOP - RS00.geometry.output_height,
+                spacer_tol=HUB_TOL,
+                max_proud=2.0,
+            ),
+            6,
+            "W06 and wheel discs (W03, W04, W07) to the RS00 outputs",
             sided=False,
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
-        Fastener(b.socket_head("M5", MOUNT_FOOT, PLATE, stack_tol=MOUNT_FOOT_TOL), 4, "W05 to W01", sided=False),
         Fastener(
-            b.socket_head("M8", PLATE, stand.COLUMN_THREAD), 2, "W01 and W02 to the column", sided=False
+            b.socket_head("M5", MOUNT_FOOT, PLATE, stack_tol=MOUNT_FOOT_TOL),
+            4,
+            "W05 to W01",
+            sided=False,
+            torque_nm=W05_MOUNT_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.socket_head("M8", PLATE, stand.COLUMN_THREAD),
+            2,
+            "W01 and W02 to the column",
+            sided=False,
+            torque_nm=stand.M8_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.through_bolt("M8", PLATE + stand.BRACKET_WALL, head="button", washer_under_nut=True),
             2 * len(stand.bracket_points()),
             "W01 and W02 to the corner brackets' plate legs",
             sided=False,
+            torque_nm=stand.M8_TORQUE,
+            threadlocker="none",
         ),
         Fastener(
             "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",
@@ -271,6 +318,8 @@ def build() -> Assembly:
             "the wheeled base corner brackets' column legs to the column",
             sided=False,
             on="W01",
+            torque_nm=stand.M8_TORQUE,
+            threadlocker="Loctite 243",
         ),
         *waist.fasteners("W02", PLATE),
     ]

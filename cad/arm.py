@@ -33,30 +33,38 @@ PITCH_WASHER = 2.0
 """Clearance spacer added to A10 on the shoulder pitch output (2.0 mm vs 1.6 mm): brings the undowelled A01 + A10
 stack to 10.925 mm so ISO 10642 M4x16 retains +0.44 mm (>= MIN_BOTTOM_GAP) bottom clearance in RS02's 7.0 mm thread
 even under two-part ISO 2768-m thickness plus countersink depth tolerances (±0.30 mm; CARBON-R7-3, NEON-R7-4)."""
-A01_A10_TOL = 3 * b.ISO_2768_M_TOL
-"""±mm worst-case linear tolerance on undowelled A01 + A10 shoulder pitch stack: two ISO 2768-m CNC thicknesses plus
-A01's ISO 2768-m machined countersink depth (CARBON-R7-3, NEON-R7-4)."""
 FOREARM_SHEET_TOL = 0.005 * 25.4
 """±mm ASTM B209 thickness tolerance on 0.125 in. 5052-H32 forearm sheet A05."""
-ELBOW_STACK_TOL = FOREARM_SHEET_TOL + b.ISO_2768_M_TOL
-"""±mm worst-case thickness tolerance for the two-part A05 (sheet) + A11 (CNC) elbow output stack (NEON-R7-4)."""
 
 PITCH_MOUNT_Y = torso.SHOULDER_MOUNT_Y - torso.SHOULDER_Y
 """Shoulder pitch mounting face, seen from the shoulder centre."""
 PITCH_ADAPTER_TOP = torso.SHOULDER_GRIP + PITCH_WASHER
+A01_A10_TOL = (
+    b.iso_2768_m_tol(PLATE)
+    + b.iso_2768_m_tol(PITCH_ADAPTER_TOP - RS02.geometry.output_height)
+    + b.ISO_2768_M_TOL
+)
+"""±mm worst-case linear tolerance on undowelled A01 + A10 shoulder pitch stack: length-banded ISO 2768-m CNC
+thicknesses for A01 (5.0 mm) and A10 (5.925 mm) plus A01's machined countersink depth (CARBON-R7-3, NEON-R7-4,
+CARBON-R12-1)."""
 SIDE_Y0 = PITCH_MOUNT_Y + PITCH_ADAPTER_TOP
 SIDE_Y1 = SIDE_Y0 + PLATE
 ROLL_MOUNT_X = 18.0
 ROLL_PLATE_X0 = ROLL_MOUNT_X + PLATE + WASHER
 SHELF_Z0 = ARM_YAW_Z + EL05.geometry.body_length
 """Underside of the shelf that the arm yaw actuator hangs from."""
-ELBOW_PLATE = 6.35
+ELBOW_PLATE = 6.70
+"""Thickness of A03's CNC RS00 housing wall, mm: sized for ISO 2768-m >6..30 mm (±0.20 mm) so ISO 10642 M3x10 keeps
+>= 0.50 mm bottoming clearance and <= 0.60x strip ratio at RS00_HOUSING_TORQUE (CARBON-R12-1, NEON-R12-1)."""
 ELBOW_MOUNT_Y = RS00.geometry.body_length / 2.0
 FOREARM_SHEET = 0.125 * 25.4
 FOREARM_CONE = "M3"
 """SendCutSend's M3 cone (6.0 mm) on A05's wrist screws: the heads stand up to 0.36 mm proud, under A01's 1.6 mm
 clearance (R3-ST-4)."""
 FOREARM_Y0 = ELBOW_MOUNT_Y + ELBOW_PLATE + WASHER
+ELBOW_STACK_TOL = FOREARM_SHEET_TOL + b.iso_2768_m_tol(FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height)
+"""±mm worst-case thickness tolerance for the two-part A05 (sheet) + A11 (7.30 mm CNC, ±0.20 mm) elbow output stack
+(NEON-R7-4, CARBON-R12-1, NEON-R12-1)."""
 WRIST_SHELF_Z0 = WRIST_Z + EL05.geometry.body_length
 GRIPPER_ADAPTER = 10.2
 ROTOR_STEP = 1.0
@@ -142,8 +150,16 @@ def shoulder_pitch_link() -> Assembly:
             a01_output_screw,
             6,
             "A01 to shoulder pitch output, no dowels",
+            torque_nm=b.A01_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
-        Fastener(b.body_screw(RS02, PLATE), 9, "A01 ring to shoulder roll housing"),
+        Fastener(
+            b.body_screw(RS02, PLATE),
+            9,
+            "A01 ring to shoulder roll housing",
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
     ]
     return out
 
@@ -193,18 +209,29 @@ def shoulder_roll_link() -> Assembly:
             "EL05 arm yaw", "shoulder_roll_link", EL05, F_YAW, group="arm_actuators", rear_mounted=True
         )
     )
+    a02_stack = head_z - RS02.geometry.output_height
     out.fasteners += [
         Fastener(
-            b.output_screw(RS02, head_z - RS02.geometry.output_height, stack_tol=b.ISO_2768_M_TOL),
+            b.output_screw(RS02, a02_stack, stack_tol=b.iso_2768_m_tol(a02_stack)),
             6,
             "A02 to shoulder roll output",
+            torque_nm=b.RS_M4_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS02, head_z - RS02.geometry.output_height),
+            b.dowel(RS02, a02_stack),
             2,
             "A02 to shoulder roll output: round hole and slot, the third hole free",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
-        Fastener(b.rear_screw(EL05, PLATE), 4, "A02 shelf to arm yaw actuator"),
+        Fastener(
+            b.rear_screw(EL05, PLATE),
+            4,
+            "A02 shelf to arm yaw actuator",
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
     ]
     return out
 
@@ -270,8 +297,20 @@ def upper_arm() -> Assembly:
     )
     out.components.append(actuator_component("RS00 elbow", "upper_arm", RS00, F_ELBOW, group="arm_actuators"))
     out.fasteners += [
-        Fastener(a03_output_screw, 6, "A03 to arm yaw output"),
-        Fastener(b.body_screw(RS00, ELBOW_PLATE), 6, "A03 to elbow housing"),
+        Fastener(
+            a03_output_screw,
+            6,
+            "A03 to arm yaw output",
+            torque_nm=b.EL05_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.body_screw(RS00, ELBOW_PLATE),
+            6,
+            "A03 to elbow housing",
+            torque_nm=b.RS00_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
     ]
     return out
 
@@ -349,21 +388,28 @@ def forearm() -> Assembly:
             "EL05 wrist roll", "forearm", EL05, F_WRIST, group="arm_actuators", rear_mounted=True
         )
     )
+    a11_thickness = FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height
     out.fasteners += [
         Fastener(
             b.output_screw(RS00, head_z - RS00.geometry.output_height, stack_tol=ELBOW_STACK_TOL),
             6,
             "A05 to elbow output",
+            torque_nm=b.RS00_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height, capped=True),
+            b.dowel(RS00, a11_thickness, capped=True, cap_tol=b.iso_2768_m_tol(a11_thickness)),
             2,
             "A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
         Fastener(
             b.rear_screw(EL05, FOREARM_SHEET, cone=FOREARM_CONE, plate_tol=FOREARM_SHEET_TOL),
             4,
             "A05 shelf to wrist roll actuator",
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
     ]
     return out
@@ -498,11 +544,15 @@ def hand() -> Assembly:
             a07_screw,
             6,
             "A07 to wrist roll output",
+            torque_nm=b.EL05_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.socket_head("M3", SO101_FLANGE, b.full_thread("M3", GRIPPER_THREAD)),
             4,
             "SO-101 gripper body to A07",
+            torque_nm="snug",
+            threadlocker="none",
         ),
     ]
     return out

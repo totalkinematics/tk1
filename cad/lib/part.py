@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
 import cadquery as cq
 import numpy as np
 
-from cad.lib.build import REAM_STOCK, undersize_bores
+from cad.lib.build import REAM_STOCK, FastenerSpec, undersize_bores
 from cad.lib.sheet import SheetSpec
 from spec.actuators import Actuator
 
@@ -25,8 +26,24 @@ DENSITY_KG_PER_MM3: dict[str, float] = {
 }
 
 Process = Literal["cnc", "laser", "sheet", "mjf", "print", "stock"]
+TorquePolicy = float | Literal["snug", "finger", "n/a"]
+ThreadlockerPolicy = Literal["Loctite 243", "Loctite 222", "Loctite 603", "none"]
+_VALID_TORQUE_MODES = ("snug", "finger", "n/a")
+_VALID_THREADLOCKERS = ("Loctite 243", "Loctite 222", "Loctite 603", "none")
 
-__all__ = ["REAM_STOCK", "DENSITY_KG_PER_MM3", "Process", "Part", "Component", "Fastener", "Assembly", "shifted", "mirrored"]
+__all__ = [
+    "REAM_STOCK",
+    "DENSITY_KG_PER_MM3",
+    "Process",
+    "TorquePolicy",
+    "ThreadlockerPolicy",
+    "Part",
+    "Component",
+    "Fastener",
+    "Assembly",
+    "shifted",
+    "mirrored",
+]
 
 
 @dataclass(frozen=True)
@@ -62,7 +79,8 @@ class Part:
     dowel_fit/reamed rows (e.g. A03/A07 ±0.05 mm EL05 stacks and L10/L11/X12 tapped threads; NEON-R5-3)."""
     tolerance_tier: str = ""
     """Optional JLCCNC checkout tolerance tier override for the 2D callout PDF banner (defaults to ±0.02 mm when
-    dowel_fit is set, ±0.05 mm when ±0.05 callouts are present, or ISO 2768-m (±0.10 mm) for thread-only drawings)."""
+    dowel_fit is set, ±0.05 mm when ±0.05 callouts are present, or ISO 2768-m length-banded general tolerance for
+    thread-only drawings)."""
 
     @property
     def fab_solid(self) -> cq.Shape:
@@ -125,6 +143,37 @@ class Fastener:
     """The part it rides on, for its mass (R3-ST-10). None takes the first part ID named in `use`."""
     loose: bool = False
     """True for a tool that is bought with the fasteners but does not stay on the robot, such as a zero pin."""
+    torque_nm: TorquePolicy = field(kw_only=True)
+    """Explicit tightening policy: numeric N·m target, 'snug' (short-arm hand snug), 'finger' (finger-tight only),
+    or 'n/a' (strictly for non-threaded items: dowels, shims, spacers, pressed clinch nuts, heat-set inserts; OPUS-R12-2)."""
+    threadlocker: ThreadlockerPolicy = field(kw_only=True)
+    """Explicit threadlocker / retaining compound policy ('Loctite 243', 'Loctite 222', 'Loctite 603', or 'none'; OPUS-R12-2)."""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.torque_nm, bool):
+            raise ValueError(f"Fastener.torque_nm cannot be bool, got {self.torque_nm!r} ({self.use!r})")
+        if isinstance(self.torque_nm, (int, float)):
+            if not math.isfinite(self.torque_nm) or self.torque_nm <= 0.0:
+                raise ValueError(f"Fastener.torque_nm must be positive finite, got {self.torque_nm!r} ({self.use!r})")
+        elif self.torque_nm not in _VALID_TORQUE_MODES:
+            raise ValueError(
+                f"Fastener.torque_nm must be positive float or one of {_VALID_TORQUE_MODES}, got {self.torque_nm!r} ({self.use!r})"
+            )
+        if self.threadlocker not in _VALID_THREADLOCKERS:
+            raise ValueError(
+                f"Fastener.threadlocker must be one of {_VALID_THREADLOCKERS}, got {self.threadlocker!r} ({self.use!r})"
+            )
+        if isinstance(self.spec, FastenerSpec):
+            if self.spec.kind == "screw" and self.torque_nm == "n/a":
+                raise ValueError(f"screw Fastener must declare a tightening policy, not 'n/a' ({self.use!r})")
+            if self.spec.kind in ("dowel", "spacer") and self.torque_nm != "n/a":
+                raise ValueError(f"{self.spec.kind} Fastener must use torque_nm='n/a', got {self.torque_nm!r} ({self.use!r})")
+
+    @property
+    def torque_label(self) -> str:
+        if isinstance(self.torque_nm, (int, float)):
+            return f"{float(self.torque_nm):g} N·m"
+        return self.torque_nm
 
 
 @dataclass

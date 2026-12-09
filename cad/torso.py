@@ -1081,35 +1081,67 @@ def build() -> Assembly:
     out.components += components()
     yaw_screw = b.body_screw(RS02, PELVIS_Z1 - PELVIS_Z0, plate_tol=waist.plate_tol(PELVIS_Z1 - PELVIS_Z0))
     out.fasteners += [
-        Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False, order=LEGS_ORDER),
+        Fastener(
+            yaw_screw,
+            18,
+            "P02 to both hip yaw housings",
+            sided=False,
+            order=LEGS_ORDER,
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
         Fastener(
             b.body_screw(RS02, SHOULDER_GRIP, cone=SHOULDER_CONE, plate_tol=waist.TAB_TOL + 0.007 * 25.4),
             9,
             "T01 and T03 to shoulder pitch housing",
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0, order=LEGS_ORDER, nut=waist.NUT_XOMETRY, washer=True),
         Fastener(
-            b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), len(TOP_HOLES), "T02 to T01 top flange"
+            b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False),
+            len(TOP_HOLES),
+            "T02 to T01 top flange",
+            torque_nm=b.NYLOC_TORQUE["M4"],
+            threadlocker="none",
         ),
-        Fastener(b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False), 6, "three trays to T01"),
-        Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
+        Fastener(
+            b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False),
+            6,
+            "three trays to T01",
+            torque_nm=b.NYLOC_TORQUE["M4"],
+            threadlocker="none",
+        ),
+        Fastener(
+            b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False),
+            5,
+            "T06 to T01 rear flange",
+            torque_nm=b.NYLOC_TORQUE["M3"],
+            threadlocker="none",
+        ),
         Fastener(
             b.aluminum_spacer("M2", PAN_SERVO_SPACER),
             4,
             "neck pan servo to T02",
             sided=False,
             on="T02",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
         Fastener(
             b.self_tapping("M2", TOP_SHEET + PAN_SERVO_SPACER, min_depth=2.5, max_depth=5.0),
             4,
             "neck pan servo to T02",
             sided=False,
+            torque_nm="snug",
+            threadlocker="none",
         ),
         Fastener(
             b.eye_nut_screw("M8", TOP_SHEET + SHEET),
             1,
             "harness lift point: up through the T01 top flange and T02 into the eye nut",
+            torque_nm=LIFT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.nylon_spacer("M3", STANDOFF),
@@ -1117,6 +1149,8 @@ def build() -> Assembly:
             "power board and CAN hub to T04",
             sided=False,
             on="T04",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_spacer("M3", STANDOFF),
@@ -1124,6 +1158,8 @@ def build() -> Assembly:
             "servo converter's carrier board to T06",
             sided=False,
             on="T06",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_spacer("M3", STANDOFF),
@@ -1131,6 +1167,8 @@ def build() -> Assembly:
             "stop delay relay's carrier board to the left T01",
             sided=False,
             on="T01",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_spacer("M3", STANDOFF),
@@ -1138,6 +1176,8 @@ def build() -> Assembly:
             "stop delay relay module to its carrier board",
             sided=False,
             on="T01",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_through_bolt("M3", TRAY_SHEET + STANDOFF + PERFBOARD[2]),
@@ -1145,6 +1185,8 @@ def build() -> Assembly:
             "power board and CAN hub to T04 (through nylon spacers)",
             sided=False,
             on="T04",
+            torque_nm="snug",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_through_bolt("M3", BACK_PANEL + STANDOFF + PERFBOARD[2]),
@@ -1152,6 +1194,8 @@ def build() -> Assembly:
             "servo converter's carrier board to T06 (through nylon spacers)",
             sided=False,
             on="T06",
+            torque_nm="snug",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_through_bolt("M3", SHEET + STANDOFF + PERFBOARD[2]),
@@ -1160,6 +1204,8 @@ def build() -> Assembly:
             "nuts outside T01)",
             sided=False,
             on="T01",
+            torque_nm="snug",
+            threadlocker="none",
         ),
         Fastener(
             b.nylon_through_bolt("M3", PERFBOARD[2] + STANDOFF + PERFBOARD[2]),
@@ -1167,6 +1213,8 @@ def build() -> Assembly:
             "stop delay relay module to its carrier board (through nylon spacers)",
             sided=False,
             on="T01",
+            torque_nm="snug",
+            threadlocker="none",
         ),
         Fastener(
             b.socket_head("M2.5", IMU_BOARD[2], IMU_PILOT),
@@ -1174,6 +1222,8 @@ def build() -> Assembly:
             "BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker",
             sided=False,
             on="T07",
+            torque_nm="snug",
+            threadlocker="none",
         ),
         Fastener(
             _clinch_screw(
@@ -1189,8 +1239,18 @@ def build() -> Assembly:
             "T07 down to P04's clinch nuts, from above",
             sided=False,
             on="T07",
+            torque_nm="snug",
+            threadlocker="Loctite 222",
         ),
-        Fastener(IMU_NUT, 2, "P04, for T07's screws", sided=False, on="P04"),
+        Fastener(
+            IMU_NUT,
+            2,
+            "P04, for T07's screws",
+            sided=False,
+            on="P04",
+            torque_nm="n/a",
+            threadlocker="none",
+        ),
         Fastener(
             FUSE_RAIL_SCREW,
             len(FUSE_RAIL_SCREWS),
@@ -1198,13 +1258,25 @@ def build() -> Assembly:
             f"{waist.TAB_TORQUE:g} N·m, {waist.TAB_THREADLOCKER}, not 243",
             sided=False,
             on="P04",
+            torque_nm=waist.TAB_TORQUE,
+            threadlocker=waist.TAB_THREADLOCKER,
         ),
-        Fastener(waist.NUT, len(FUSE_RAIL_SCREWS), "P04, for the pack fuse rail's screws", sided=False, on="P04"),
+        Fastener(
+            waist.NUT,
+            len(FUSE_RAIL_SCREWS),
+            "P04, for the pack fuse rail's screws",
+            sided=False,
+            on="P04",
+            torque_nm="n/a",
+            threadlocker="none",
+        ),
         Fastener(
             b.through_bolt("M3", SHEET + RESISTOR_FLANGE),
             4,
             "dump resistor to the right T01, thermal paste between",
             sided=False,
+            torque_nm=b.NYLOC_TORQUE["M3"],
+            threadlocker="none",
         ),
     ]
     return out

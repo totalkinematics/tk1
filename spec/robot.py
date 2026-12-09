@@ -446,10 +446,10 @@ class MassCap:
 MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("leg_actuators", 8.03),
     MassCap("arm_actuators", 3.12),
-    MassCap("structure", 5.87),
+    MassCap("structure", 5.89),
     MassCap("battery", 1.50),
-    MassCap("electronics", 1.66),
-    MassCap("head", 0.23),
+    MassCap("electronics", 1.65),
+    MassCap("head", 0.22),
     MassCap("phone", 0.21),
     MassCap("grippers", 0.28),
     MassCap("hardware", 0.18),
@@ -470,8 +470,11 @@ powered parts that had no mass before, the stop delay relay, the hub's converter
 feed's fuse holder and the speakerphone (0.26 kg, all estimates, the speakerphone's 150 g a purchase limit). On
 2026-12-08 (NEON-R6-2), 0.01 kg moved from grippers (0.29 -> 0.28 kg, still 10 g over its 0.270 kg CAD figure) to
 fasteners (0.79 -> 0.80 kg) when the 24 L02/L06 RS03 output screws gained DIN 125 M4 washers under multi-part
-ISO 2768-m stack tolerance, leaving the 21.88 kg total unchanged. docs/plan.md's mass budget table states these caps;
-tests/test_mass.py holds every group under its cap and the table to this tuple."""
+ISO 2768-m stack tolerance, leaving the 21.88 kg total unchanged. On 2026-12-08 (CARBON-R12-1, NEON-R12-1), 0.02 kg
+moved from head (0.23 -> 0.22 kg, still 8 g over its 0.212 kg CAD figure) and electronics (1.66 -> 1.65 kg, still
+6.5 g over its 1.644 kg CAD figure) to structure (5.87 -> 5.89 kg) when the CNC RS00 housing walls on A03, A11, and L10
+thickened from 6.35 to 6.70 mm for ISO 2768-m >6..30 mm (±0.20 mm), leaving the 21.88 kg total unchanged. docs/plan.md's
+mass budget table states these caps; tests/test_mass.py holds every group under its cap and the table to this tuple."""
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 STRUCTURE_RESERVE_KG: dict[str, float] = {"P02": 0.13, "L01": 0.16}
 """kg added to each copy of a part for a fix that is decided but not yet in its CAD (R4-ST-4): 0.45 kg in all, for

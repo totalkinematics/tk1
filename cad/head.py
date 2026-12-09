@@ -232,12 +232,21 @@ def neck() -> Assembly:
     )
     out.components.append(servo("STS3215 neck tilt", "neck", TILT_SERVO, "head"))
     out.fasteners += [
-        Fastener(H01_PAN_SCREW, 4, "H01 to pan servo horn", sided=False),
+        Fastener(
+            H01_PAN_SCREW,
+            4,
+            "H01 to pan servo horn",
+            sided=False,
+            torque_nm="snug",
+            threadlocker="Loctite 222",
+        ),
         Fastener(
             b.self_tapping("M2", CHEEK, min_depth=2.5, max_depth=5.0),
             4,
             "H01 cheeks to tilt servo",
             sided=False,
+            torque_nm="snug",
+            threadlocker="none",
         ),
     ]
     return out
@@ -443,10 +452,38 @@ def head() -> Assembly:
     out.components.append(phone.phone())
     out.fasteners += [
         *phone.FASTENERS,
-        Fastener(YOKE_TOP_SCREW, 4, "H02 top yoke to tilt servo top horn", sided=False),
-        Fastener(YOKE_BOTTOM_SCREW, 4, "H02 bottom yoke to tilt servo bottom horn", sided=False),
-        Fastener(D435I_SCREW, 2, "RealSense D435i to H02", sided=False),
-        Fastener(STEREO_SCREW, 4, "stereo camera to H02", sided=False),
+        Fastener(
+            YOKE_TOP_SCREW,
+            4,
+            "H02 top yoke to tilt servo top horn",
+            sided=False,
+            torque_nm="snug",
+            threadlocker="Loctite 222",
+        ),
+        Fastener(
+            YOKE_BOTTOM_SCREW,
+            4,
+            "H02 bottom yoke to tilt servo bottom horn",
+            sided=False,
+            torque_nm="snug",
+            threadlocker="Loctite 222",
+        ),
+        Fastener(
+            D435I_SCREW,
+            2,
+            "RealSense D435i to H02",
+            sided=False,
+            torque_nm=b.D435I_TORQUE,
+            threadlocker="none",
+        ),
+        Fastener(
+            STEREO_SCREW,
+            4,
+            "stereo camera to H02",
+            sided=False,
+            torque_nm="snug",
+            threadlocker="none",
+        ),
     ]
     return out
 

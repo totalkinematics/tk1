@@ -697,18 +697,24 @@ def build() -> Assembly:
             "X01 into an adapter ring (X07, X08 or X09), one at a time",
             sided=False,
             order=1,
+            torque_nm=BENCH_M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.body_screw(RS06, RING, cone=RING_CONE, plate_tol=PLATE_TOL),
             len(RS06.geometry.body_bolts.points()),
             "RS06 body to X07",
             sided=False,
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.body_screw(RS00, RING, cone=ADAPTERS["RS00"].cone, plate_tol=PLATE_TOL),
             len(RS00.geometry.body_bolts.points()),
             "RS00 body to X08",
             sided=False,
+            torque_nm=BENCH_RS00_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm) plus ISO 7089 M4 washer (0.8 ± 0.10 mm);
@@ -727,37 +733,47 @@ def build() -> Assembly:
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
             sided=False,
+            torque_nm=BENCH_RS06_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.output_screw(
                 RS00,
                 CONVERTER_T - counterbore,
                 counterbore=True,
-                stack_tol=b.ISO_2768_M_TOL,
+                stack_tol=b.iso_2768_m_tol(CONVERTER_T) + b.iso_2768_m_tol(counterbore),
                 torque_nm=b.RS00_OUTPUT_TORQUE,
                 max_strip_ratio=0.50,
             ),
             len(RS00.geometry.output_bolts.points()),
             "X12 to the RS00 output",
             sided=False,
+            torque_nm=b.RS00_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.socket_head("M4", under_bar, X12_SCREW_ROOM, stack_tol=PRINT_TOL),
             len(RS02.geometry.output_bolts.points()),
             "X02 to X12",
             sided=False,
+            torque_nm=X12_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.body_screw(RS03, PLATE, cone=PLATE_CONE, plate_tol=PLATE_TOL),
             len(RS03.geometry.body_bolts.points()),
             "RS03 body to X01",
             sided=False,
+            torque_nm=BENCH_M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.body_screw(RS02, RING, cone=RING_CONE, plate_tol=PLATE_TOL),
             len(RS02.geometry.body_bolts.points()),
             "RS02 body to X09",
             sided=False,
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.output_screw(
@@ -766,6 +782,8 @@ def build() -> Assembly:
             len(RS03.geometry.output_bolts.points()),
             "X02 to the RS03 output",
             sided=False,
+            torque_nm=BENCH_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.output_screw(
@@ -778,6 +796,8 @@ def build() -> Assembly:
             len(RS02.geometry.output_bolts.points()),
             "X02 through X11 to the RS02 output",
             sided=False,
+            torque_nm=BENCH_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             # X14 (0.250 in.) + X15 (0.375 in.) carry ASTM B209 LEVER_STACK_TOL; sorting M4x20 to >= 20.0 mm keeps
@@ -794,6 +814,8 @@ def build() -> Assembly:
             len(RS03.geometry.output_bolts.points()),
             "X14 through X15 to the RS03 output",
             sided=False,
+            torque_nm=BENCH_LEVER_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             # X14 + X15 + printed X11 carry PRINT_TOL + LEVER_STACK_TOL; sorting M4x25 to >= 25.0 mm keeps 2.84 P
@@ -810,12 +832,16 @@ def build() -> Assembly:
             len(RS02.geometry.output_bolts.points()),
             "X14 through X15 and X11 to the RS02 output",
             sided=False,
+            torque_nm=BENCH_LEVER_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.through_bolt("M5", FOOT_BOSS_Y, washer_under_nut=True, washer_under_head=True, head="socket", nut="nyloc"),
             4,
             "bench feet to X01",
             sided=False,
+            torque_nm="snug",
+            threadlocker="none",
         ),
         # C3's gauge bar: an offcut of the lever bar across two opposite output holes, for the angle gauge (R4-BP-12)
         Fastener(
@@ -825,6 +851,8 @@ def build() -> Assembly:
             2,
             "gauge bar to the RS02 output",
             sided=False,
+            torque_nm="finger",
+            threadlocker="none",
         ),
         Fastener(
             b.output_screw(
@@ -833,6 +861,8 @@ def build() -> Assembly:
             2,
             "gauge bar to the RS00 output",
             sided=False,
+            torque_nm="finger",
+            threadlocker="none",
         ),
         Fastener(
             b.output_screw(
@@ -846,6 +876,8 @@ def build() -> Assembly:
             2,
             "gauge bar to the EL05 output, the bar resting on its three drive pins",
             sided=False,
+            torque_nm="finger",
+            threadlocker="none",
         ),
         Fastener(
             f"DIN 988 shim washer 4 x 8 x {EL05_GAUGE_SHIM:g}",
@@ -853,20 +885,40 @@ def build() -> Assembly:
             "gauge bar to the EL05 output, one under each M4 head",
             sided=False,
             order=1,
+            torque_nm="n/a",
+            threadlocker="none",
         ),
-        Fastener(b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD), 4, "X13 to the bench supply's side M4 holes", sided=False),
-        Fastener(b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"), 2, "DD11 inlet to X13", sided=False),
+        Fastener(
+            b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD),
+            4,
+            "X13 to the bench supply's side M4 holes",
+            sided=False,
+            torque_nm="snug",
+            threadlocker="none",
+        ),
+        Fastener(
+            b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"),
+            2,
+            "DD11 inlet to X13",
+            sided=False,
+            torque_nm="snug",
+            threadlocker="none",
+        ),
         Fastener(
             b.socket_head("M5", BAR_THICKNESS, BAR_INSERT, min_engagement_diameters=0.5),
             2,
             "flat bar to X02",
             sided=False,
+            torque_nm=X02_CLAMP_TORQUE,
+            threadlocker="none",
         ),
         Fastener(
             f"M5 brass heat-set insert, {INSERT_LENGTH:g} long, for a {INSERT_HOLE:g} mm hole (CNC Kitchen M5 short)",
             2,
             "X02",
             sided=False,
+            torque_nm="n/a",
+            threadlocker="none",
         ),
     ]
     return out

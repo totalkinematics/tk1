@@ -194,9 +194,9 @@ def _ream_notes(part: Part) -> list[str]:
 
 
 def _dowel_notes(part: Part) -> list[str]:
-    """Order notes for each dowel diameter, grouping multiple actuator pin circles on one part (NEON-4)."""
+    """Order notes for each dowel diameter, grouping multiple actuator pin circles on one part (NEON-4, OPUS-R12-1)."""
     return [
-        dowel_fit_note(diameter, located=part.dowel_located, circles=count)
+        dowel_fit_note(diameter, located=part.dowel_located, circles=count, match_ream=(part.process != "cnc"))
         for diameter, count in Counter(part.dowel_fit).items()
     ]
 
@@ -275,6 +275,17 @@ def write_part_files(drawings: bool = True) -> int:
     return written
 
 
+def _format_policy(entries: list[tuple[str, str]]) -> str:
+    """Collapse a fastener row's per-use torque or threadlocker policies into one value when uniform, or grouped by
+    value with each use named when one screw size serves multiple joints at different settings (OPUS-R12-2)."""
+    grouped: dict[str, list[str]] = {}
+    for value, use in entries:
+        grouped.setdefault(value, []).append(use)
+    if len(grouped) == 1:
+        return next(iter(grouped))
+    return "; ".join(f"{value} ({'; '.join(uses)})" for value, uses in grouped.items())
+
+
 def write_hardware_lists() -> None:
     """Fasteners and bought components. `qty_on_robot` totals every module and fixture, what is bought; `qty_legged`
     counts the legged robot alone, what assets/inertials.json and tools/mass_table.csv weigh. A component is listed once
@@ -290,12 +301,17 @@ def write_hardware_lists() -> None:
     legged_components: Counter[tuple[str, str]] = Counter()
     for component in legged.components:
         legged_components[(component.name, component.group)] += 2 if component.sided else 1
-    fasteners: dict[str, tuple[dict[int, int], list[str]]] = {}
+    fasteners: dict[str, tuple[dict[int, int], list[str], list[tuple[str, str]], list[tuple[str, str]]]] = {}
     for fastener in robot.fasteners:
         count = fastener.count * (2 if fastener.sided else 1)
-        per_order, uses = fasteners.get(fastener.spec, ({}, []))
+        per_order, uses, torques, lockers = fasteners.get(fastener.spec, ({}, [], [], []))
         per_order[fastener.order] = per_order.get(fastener.order, 0) + count
-        fasteners[fastener.spec] = (per_order, [*uses, fastener.use])
+        fasteners[fastener.spec] = (
+            per_order,
+            [*uses, fastener.use],
+            [*torques, (fastener.torque_label, fastener.use)],
+            [*lockers, (fastener.threadlocker, fastener.use)],
+        )
     with (OUT / "fasteners.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
@@ -307,17 +323,21 @@ def write_hardware_lists() -> None:
                 "order_3",
                 "order_4",
                 "mass_g_each",
+                "torque",
+                "threadlocker",
                 "used_for",
                 "qty_legged",
             ]
         )
-        for spec, (per_order, uses) in sorted(fasteners.items()):
+        for spec, (per_order, uses, torques, lockers) in sorted(fasteners.items()):
             writer.writerow(
                 [
                     spec,
                     sum(per_order.values()),
                     *(per_order.get(n, 0) for n in (1, 2, 3, 4)),
                     f"{unit_mass(spec) * 1000:.2f}",
+                    _format_policy(torques),
+                    _format_policy(lockers),
                     "; ".join(uses),
                     legged_fasteners.get(spec, 0),
                 ]

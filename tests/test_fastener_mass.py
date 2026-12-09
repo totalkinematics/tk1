@@ -392,4 +392,51 @@ def test_r12_structured_invariants_shim_bounds_and_live_fixed_allowlist() -> Non
             unit_mass(pruned)
 
 
+def test_r13_mass_parser_and_structured_parity() -> None:
+    """CARBON-R12-3: plain-string _parse_spec_mass() and structured _structured_mass() enforce identical invariants:
+    DIN 582 eye nuts only on ISO 4017 hex heads, dowels reject stray thread and non-steel material, screws reject
+    aluminum material, nylon screws only permit ISO 7045 with no nut or nylon nut, and FLAT_HEAD/BUTTON_HEAD omit
+    non-standard M2/M2.5 entries."""
+    from cad.lib import build as b
+    from cad.lib.fastener_mass import BUTTON_HEAD, FLAT_HEAD
+
+    for bad_thread in ("M2", "M2.5"):
+        assert bad_thread not in FLAT_HEAD, f"CARBON-R12-3: non-standard {bad_thread} left in FLAT_HEAD"
+        assert bad_thread not in BUTTON_HEAD, f"CARBON-R12-3: non-standard {bad_thread} left in BUTTON_HEAD"
+
+    for bad_str in (
+        "ISO 4762 M8x16 socket head, 12.9, with DIN 582 M8 eye nut",
+        "ISO 10642 M8x16 flat head, 10.9, with DIN 582 M8 eye nut",
+        "ISO 7380 M8x16 button head, 10.9, with DIN 582 M8 eye nut",
+        "M3x14 nylon pan head, with M3 nyloc nut",
+        "M3x14 nylon pan head, with M3 nut",
+        "ISO 10642 M2x8 flat head, 10.9",
+        "ISO 7380 M2.5x8 button head, 10.9",
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad_str)
+
+    for bad_struct in (
+        b.FastenerSpec("dowel+thread", length=10, kind="dowel", diameter=4.0, thread="M4"),
+        b.FastenerSpec("dowel+nylon", length=10, kind="dowel", diameter=4.0, material="nylon"),
+        b.FastenerSpec("dowel+al", length=10, kind="dowel", diameter=4.0, material="aluminum"),
+        b.FastenerSpec("al screw", length=10, kind="screw", standard="ISO 4762", thread="M4", material="aluminum"),
+        b.FastenerSpec("nylon socket", length=10, kind="screw", standard="ISO 4762", thread="M3", material="nylon"),
+        b.FastenerSpec(
+            "nylon+steel nut", length=10, kind="screw", standard="ISO 7045", thread="M3", material="nylon", nut="nyloc"
+        ),
+        b.FastenerSpec(
+            "nylon+plain nut", length=10, kind="screw", standard="ISO 7045", thread="M3", material="nylon", nut="plain"
+        ),
+        b.FastenerSpec("M2 flat", length=8, kind="screw", standard="ISO 10642", thread="M2"),
+        b.FastenerSpec("M2.5 button", length=8, kind="screw", standard="ISO 7380", thread="M2.5"),
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad_struct)
+
+    # Valid nylon pan head on washer (test_fastener_mass.py:198) and valid ISO 4017 + DIN 582 eye nut still pass.
+    assert unit_mass("M3x14 nylon pan head, on a DIN 125 washer") > 0.0
+    assert unit_mass("ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut") > 0.0
+
+
 

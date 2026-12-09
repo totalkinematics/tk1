@@ -1,61 +1,62 @@
-fastener,qty_on_robot,order_1,order_2,order_3,order_4,mass_g_each,used_for,qty_legged
-DIN 988 shim washer 4 x 8 x 0.5,2,2,0,0,0,0.15,"gauge bar to the EL05 output, one under each M4 head",0
-DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,0.67,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing",16
-"ISO 10642 M3x10 flat head, 10.9",126,0,52,12,62,0.55,L08 to ankle pitch housing; L10 to ankle roll housing; ankle block sides to front and rear plates; P02 to both hip yaw housings; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 body to X08; RS00 bodies to W05,108
-"ISO 10642 M3x12 flat head, 10.9",17,9,8,0,0,0.64,RS06 body to X07; RS02 body to X09,0
-"ISO 10642 M3x14 flat head, 10.9",18,0,18,0,0,0.73,T01 and T03 to shoulder pitch housing,18
-"ISO 10642 M3x14 flat head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",2,2,0,0,0,1.45,DD11 inlet to X13,0
-"ISO 10642 M4x10 flat head, 10.9",48,0,0,0,48,1.04,L01 ring to hip roll housing; L03 to hip pitch and knee housings,48
-"ISO 10642 M4x12 flat head, 10.9",44,16,0,0,28,1.19,"thigh plates to standoffs; shin plates to standoffs; X01 into an adapter ring (X07, X08 or X09), one at a time; RS03 body to X01",28
-"ISO 10642 M4x16 flat head, 10.9",12,0,12,0,0,1.50,"A01 to shoulder pitch output, no dowels",12
-"ISO 10642 M6x35 flat head, 10.9, with M6 nyloc nut, DIN 125 washer under the nut",4,4,0,0,0,10.84,"S02 down to the base board: flat heads up from under the board, countersunk by hand",0
-"ISO 10642 M8x30 flat head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,8,0,0,0,19.54,"S01 and S02 to the corner brackets' plate legs, countersunk flush",0
-ISO 2338 dowel pin 3 m6 x 10,8,0,0,4,4,0.55,"L13 adapter to ankle roll output, stopping inside L13: round hole and slot, the third hole free; W06 on the RS00 outputs: round hole and slot, the third hole free",4
-ISO 2338 dowel pin 3 m6 x 8,4,0,4,0,0,0.44,"A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",4
-"ISO 2338 dowel pin 4 h8 x 20, used as a removable zero pin",3,0,0,0,3,1.97,locks a leg joint at zero while its actuator zero is set,0
-"ISO 2338 dowel pin 4 h8 x 40, used as a removable zero pin",2,0,0,0,2,3.95,locks hip yaw at zero through the 23/32 in. C9 leg hanger plate,0
-ISO 2338 dowel pin 4 m6 x 12,10,0,4,0,6,1.18,"L12 and L06 to ankle pitch output; A02 to shoulder roll output: round hole and slot, the third hole free",10
-ISO 2338 dowel pin 4 m6 x 14,18,0,0,0,18,1.38,L02 wall to hip roll output; L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output,18
-ISO 2338 dowel pin 4 m6 x 16,6,0,0,0,6,1.58,L01 to hip yaw output,6
-"ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut",2,0,2,0,0,91.03,harness lift point: up through the T01 top flange and T02 into the eye nut,2
-"ISO 4762 M2.5x6 socket head, 12.9",4,0,4,0,0,0.46,"BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker",4
-"ISO 4762 M3x10 socket head, 12.9",6,2,4,0,0,0.94,H01 to pan servo horn; gauge bar to the RS00 output,4
-"ISO 4762 M3x14 socket head, 12.9",24,0,12,0,12,1.11,L14 front tab to ankle roll output; A05 to elbow output,24
-"ISO 4762 M3x14 socket head, 12.9, on a DIN 125 washer",2,0,2,0,0,1.23,"T07 down to P04's clinch nuts, from above",2
-"ISO 4762 M3x25 socket head, 12.9, on a DIN 125 washer",12,0,0,12,0,1.72,wheel discs and W06 to the RS00 outputs,0
-"ISO 4762 M3x6 socket head, 12.9",18,0,18,0,0,0.76,SO-101 gripper body to A07; H02 top yoke to tilt servo top horn; H02 bottom yoke to tilt servo bottom horn; RealSense D435i to H02,18
-"ISO 4762 M3x8 socket head, 12.9",8,0,8,0,0,0.85,H04 to H02; X12 to the RS00 output,2
-"ISO 4762 M4x12 socket head, 12.9",42,0,18,0,24,2.02,L01 to hip yaw output; L06 to ankle pitch output; A02 to shoulder roll output; X02 to X12,36
-"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",36,8,0,0,28,2.32,"L02 drive arm to hip pitch output; L06 to knee output; T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; X02 to the RS03 output; gauge bar to the RS02 output",28
-"ISO 4762 M4x12 socket head, 12.9, sorted to 12.0 mm or longer",2,2,0,0,0,2.02,"gauge bar to the EL05 output, the bar resting on its three drive pins",0
-"ISO 4762 M4x14 socket head, 12.9",8,0,4,4,0,2.17,"T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",0
-"ISO 4762 M4x16 socket head, 12.9",6,6,0,0,0,2.33,X02 through X11 to the RS02 output,0
-"ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer, sorted to 18.0 mm or longer",6,0,6,0,0,2.79,X02 through X10 to the RS06 output,0
-"ISO 4762 M4x20 socket head, 12.9, sorted to 20.0 mm or longer",6,6,0,0,0,2.64,X14 through X15 to the RS03 output,0
-"ISO 4762 M4x25 socket head, 12.9, sorted to 25.0 mm or longer",6,6,0,0,0,3.02,X14 through X15 and X11 to the RS02 output,0
-"ISO 4762 M4x8 socket head, 12.9",16,4,0,0,12,1.71,L02 wall to hip roll output; X13 to the bench supply's side M4 holes,12
-"ISO 4762 M4x8 socket head, 12.9, on two DIN 125 washers",2,0,2,0,0,2.32,"pack fuse rail down to P04's clinch nuts, through its two drilled 4.5 mm web holes: start by hand, 1.5 N·m, Loctite 222, not 243",2
-"ISO 4762 M4x8 socket head, 12.9, sorted to 8.0 mm or longer",12,0,12,0,0,1.71,A03 to arm yaw output,12
-"ISO 4762 M5x12 socket head, 12.9, on a DIN 125 washer",2,2,0,0,0,3.88,flat bar to X02,0
-"ISO 4762 M5x14 socket head, 12.9, on a DIN 125 washer",4,0,0,4,0,4.13,W05 to W01,0
-"ISO 4762 M5x40 socket head, 10.9, with M5 nyloc nut, two DIN 125 washers",4,4,0,0,0,9.20,bench feet to X01,0
-"ISO 4762 M6x16 socket head, 12.9",8,0,0,0,8,6.01,hip pitch idler axle into L04; knee and ankle pitch idler axles; ankle roll idler axle into L11,8
-"ISO 4762 M8x20 socket head, 12.9",4,2,0,2,0,13.73,S01 and S02 to the column's tapped ends; W01 and W02 to the column,0
-"ISO 7045 M2x8 pan head, with M2 nut, two DIN 125 washers",4,0,4,0,0,0.48,stereo camera to H02,4
-"ISO 7380 M3x10 button head, 10.9, with M3 nyloc nut",10,0,10,0,0,1.24,T06 to T01 rear flange,10
-"ISO 7380 M3x14 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,1.53,"dump resistor to the right T01, thermal paste between",4
-"ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",16,0,16,0,0,2.57,T02 to T01 top flange; three trays to T01,16
-"ISO 7380 M8x30 button head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,0,0,8,0,20.63,W01 and W02 to the corner brackets' plate legs,0
-"M2 unthreaded aluminum spacer, 4 mm",4,0,4,0,0,0.09,neck pan servo to T02,4
-M2x10 self-tapping pan head,4,0,4,0,0,0.31,neck pan servo to T02,4
-M2x6 self-tapping pan head,4,0,4,0,0,0.23,H01 cheeks to tilt servo,4
-"M3 unthreaded nylon spacer, 6 mm",20,0,20,0,0,0.14,power board and CAN hub to T04; servo converter's carrier board to T06; stop delay relay's carrier board to the left T01; stop delay relay module to its carrier board,20
-M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end clip",2
-"M3x14 nylon pan head, with M3 nylon nut",16,0,16,0,0,0.20,power board and CAN hub to T04 (through nylon spacers); servo converter's carrier board to T06 (through nylon spacers); stop delay relay module to its carrier board (through nylon spacers),16
-"M3x16 nylon pan head, with M3 nylon nut",4,0,4,0,0,0.21,"stop delay relay's carrier board to the left T01 (through nylon spacers; pan heads on carrier inner face, nuts outside T01)",4
-"M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)",2,2,0,0,0,1.20,X02,0
-"Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",16,8,0,8,0,22.00,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first; the wheeled base corner brackets' column legs to the column,0
-"PEM S-M3-1 self-clinching nut, installed by SendCutSend",2,0,2,0,0,0.60,"P04, for T07's screws",2
-"PEM S-M4-0 self-clinching nut, installed by SendCutSend",10,4,2,4,0,1.10,"P04, for the pack fuse rail's screws; S01, for the torso's tab screws; W02, for the torso's tab screws",2
-"PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise",4,0,0,0,4,1.10,"P02, for the torso's tab screws",4
-"Small-head M4x8 socket head, alloy steel (dk 5.5 mm), sorted to 8.0 mm or longer",12,0,12,0,0,1.24,A07 to wrist roll output,12
+fastener,qty_on_robot,order_1,order_2,order_3,order_4,mass_g_each,torque,threadlocker,used_for,qty_legged
+DIN 988 shim washer 4 x 8 x 0.5,2,2,0,0,0,0.15,n/a,none,"gauge bar to the EL05 output, one under each M4 head",0
+DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,0.67,n/a,none,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing",16
+"ISO 10642 M3x10 flat head, 10.9",126,0,52,12,62,0.55,1 N·m (L08 to ankle pitch housing; ankle block sides to front and rear plates; P02 to both hip yaw housings; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; A05 shelf to wrist roll actuator); 0.6 N·m (L10 to ankle roll housing; A03 to elbow housing; RS00 bodies to W05); 0.35 N·m (RS00 body to X08),Loctite 243,L08 to ankle pitch housing; L10 to ankle roll housing; ankle block sides to front and rear plates; P02 to both hip yaw housings; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 body to X08; RS00 bodies to W05,108
+"ISO 10642 M3x12 flat head, 10.9",17,9,8,0,0,0.64,1 N·m,Loctite 243,RS06 body to X07; RS02 body to X09,0
+"ISO 10642 M3x14 flat head, 10.9",18,0,18,0,0,0.73,1 N·m,Loctite 243,T01 and T03 to shoulder pitch housing,18
+"ISO 10642 M3x14 flat head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",2,2,0,0,0,1.45,snug,none,DD11 inlet to X13,0
+"ISO 10642 M4x10 flat head, 10.9",48,0,0,0,48,1.04,2.2 N·m,Loctite 243,L01 ring to hip roll housing; L03 to hip pitch and knee housings,48
+"ISO 10642 M4x12 flat head, 10.9",44,16,0,0,28,1.19,"2.2 N·m (thigh plates to standoffs; shin plates to standoffs); 1.2 N·m (X01 into an adapter ring (X07, X08 or X09), one at a time; RS03 body to X01)",Loctite 243,"thigh plates to standoffs; shin plates to standoffs; X01 into an adapter ring (X07, X08 or X09), one at a time; RS03 body to X01",28
+"ISO 10642 M4x16 flat head, 10.9",12,0,12,0,0,1.50,1.8 N·m,Loctite 243,"A01 to shoulder pitch output, no dowels",12
+"ISO 10642 M6x35 flat head, 10.9, with M6 nyloc nut, DIN 125 washer under the nut",4,4,0,0,0,10.84,snug,none,"S02 down to the base board: flat heads up from under the board, countersunk by hand",0
+"ISO 10642 M8x30 flat head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,8,0,0,0,19.54,12 N·m,none,"S01 and S02 to the corner brackets' plate legs, countersunk flush",0
+ISO 2338 dowel pin 3 m6 x 10,4,0,4,0,0,0.55,n/a,Loctite 603,"A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",4
+ISO 2338 dowel pin 3 m6 x 16,6,0,0,0,6,0.89,n/a,Loctite 603,L13 and L14 front tab to ankle roll output,6
+ISO 2338 dowel pin 3 m6 x 26,6,0,0,6,0,1.44,n/a,Loctite 603,"W06 and wheel discs (W03, W04, W07) to the RS00 outputs",0
+"ISO 2338 dowel pin 4 h8 x 20, used as a removable zero pin",3,0,0,0,3,1.97,n/a,none,locks a leg joint at zero while its actuator zero is set,0
+"ISO 2338 dowel pin 4 h8 x 40, used as a removable zero pin",2,0,0,0,2,3.95,n/a,none,locks hip yaw at zero through the 23/32 in. C9 leg hanger plate,0
+ISO 2338 dowel pin 4 m6 x 12,10,0,4,0,6,1.18,n/a,Loctite 603,"L12 and L06 to ankle pitch output; A02 to shoulder roll output: round hole and slot, the third hole free",10
+ISO 2338 dowel pin 4 m6 x 14,18,0,0,0,18,1.38,n/a,Loctite 603,L02 wall to hip roll output; L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output,18
+ISO 2338 dowel pin 4 m6 x 16,6,0,0,0,6,1.58,n/a,Loctite 603,L01 to hip yaw output,6
+"ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut",2,0,2,0,0,91.03,12 N·m,Loctite 243,harness lift point: up through the T01 top flange and T02 into the eye nut,2
+"ISO 4762 M2.5x6 socket head, 12.9",4,0,4,0,0,0.46,snug,none,"BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker",4
+"ISO 4762 M3x10 socket head, 12.9",6,2,4,0,0,0.94,snug (H01 to pan servo horn); finger (gauge bar to the RS00 output),Loctite 222 (H01 to pan servo horn); none (gauge bar to the RS00 output),H01 to pan servo horn; gauge bar to the RS00 output,4
+"ISO 4762 M3x14 socket head, 12.9",24,0,12,0,12,1.11,0.4 N·m,Loctite 243,L14 front tab to ankle roll output; A05 to elbow output,24
+"ISO 4762 M3x14 socket head, 12.9, on a DIN 125 washer",2,0,2,0,0,1.23,snug,Loctite 222,"T07 down to P04's clinch nuts, from above",2
+"ISO 4762 M3x25 socket head, 12.9, on a DIN 125 washer, sorted to 25.0 mm or longer",12,0,0,12,0,1.72,0.4 N·m,Loctite 243,wheel discs and W06 to the RS00 outputs,0
+"ISO 4762 M3x6 socket head, 12.9",18,0,18,0,0,0.76,snug (SO-101 gripper body to A07; H02 top yoke to tilt servo top horn; H02 bottom yoke to tilt servo bottom horn); 0.4 N·m (RealSense D435i to H02),none (SO-101 gripper body to A07; RealSense D435i to H02); Loctite 222 (H02 top yoke to tilt servo top horn; H02 bottom yoke to tilt servo bottom horn),SO-101 gripper body to A07; H02 top yoke to tilt servo top horn; H02 bottom yoke to tilt servo bottom horn; RealSense D435i to H02,18
+"ISO 4762 M3x8 socket head, 12.9",8,0,8,0,0,0.85,0.4 N·m,none (H04 to H02); Loctite 243 (X12 to the RS00 output),H04 to H02; X12 to the RS00 output,2
+"ISO 4762 M4x12 socket head, 12.9",42,0,18,0,24,2.02,1.3 N·m (L01 to hip yaw output; L06 to ankle pitch output; A02 to shoulder roll output); 1.2 N·m (X02 to X12),Loctite 243,L01 to hip yaw output; L06 to ankle pitch output; A02 to shoulder roll output; X02 to X12,36
+"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",36,8,0,0,28,2.32,"1.3 N·m (L02 drive arm to hip pitch output; L06 to knee output); 1.5 N·m (T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243); 0.8 N·m (X02 to the RS03 output); finger (gauge bar to the RS02 output)","Loctite 243 (L02 drive arm to hip pitch output; L06 to knee output; X02 to the RS03 output); Loctite 222 (T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243); none (gauge bar to the RS02 output)","L02 drive arm to hip pitch output; L06 to knee output; T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; X02 to the RS03 output; gauge bar to the RS02 output",28
+"ISO 4762 M4x12 socket head, 12.9, sorted to 12.0 mm or longer",2,2,0,0,0,2.02,finger,none,"gauge bar to the EL05 output, the bar resting on its three drive pins",0
+"ISO 4762 M4x14 socket head, 12.9",8,0,4,4,0,2.17,1.5 N·m,Loctite 222,"T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",0
+"ISO 4762 M4x16 socket head, 12.9",6,6,0,0,0,2.33,0.8 N·m,Loctite 243,X02 through X11 to the RS02 output,0
+"ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer, sorted to 18.0 mm or longer",6,0,6,0,0,2.79,0.65 N·m,Loctite 243,X02 through X10 to the RS06 output,0
+"ISO 4762 M4x20 socket head, 12.9, sorted to 20.0 mm or longer",6,6,0,0,0,2.64,0.75 N·m,Loctite 243,X14 through X15 to the RS03 output,0
+"ISO 4762 M4x25 socket head, 12.9, sorted to 25.0 mm or longer",6,6,0,0,0,3.02,0.75 N·m,Loctite 243,X14 through X15 and X11 to the RS02 output,0
+"ISO 4762 M4x8 socket head, 12.9",16,4,0,0,12,1.71,1.3 N·m (L02 wall to hip roll output); snug (X13 to the bench supply's side M4 holes),Loctite 243 (L02 wall to hip roll output); none (X13 to the bench supply's side M4 holes),L02 wall to hip roll output; X13 to the bench supply's side M4 holes,12
+"ISO 4762 M4x8 socket head, 12.9, on two DIN 125 washers",2,0,2,0,0,2.32,1.5 N·m,Loctite 222,"pack fuse rail down to P04's clinch nuts, through its two drilled 4.5 mm web holes: start by hand, 1.5 N·m, Loctite 222, not 243",2
+"ISO 4762 M4x8 socket head, 12.9, sorted to 8.0 mm or longer",12,0,12,0,0,1.71,0.35 N·m,Loctite 243,A03 to arm yaw output,12
+"ISO 4762 M5x12 socket head, 12.9, on a DIN 125 washer",2,2,0,0,0,3.88,1.5 N·m,none,flat bar to X02,0
+"ISO 4762 M5x14 socket head, 12.9, on a DIN 125 washer",4,0,0,4,0,4.13,2 N·m,Loctite 243,W05 to W01,0
+"ISO 4762 M5x40 socket head, 10.9, with M5 nyloc nut, two DIN 125 washers",4,4,0,0,0,9.20,snug,none,bench feet to X01,0
+"ISO 4762 M6x16 socket head, 12.9",8,0,0,0,8,6.01,4 N·m,Loctite 243,hip pitch idler axle into L04; knee and ankle pitch idler axles; ankle roll idler axle into L11,8
+"ISO 4762 M8x20 socket head, 12.9",4,2,0,2,0,13.73,12 N·m,Loctite 243,S01 and S02 to the column's tapped ends; W01 and W02 to the column,0
+"ISO 7045 M2x8 pan head, with M2 nut, two DIN 125 washers",4,0,4,0,0,0.48,snug,none,stereo camera to H02,4
+"ISO 7380 M3x10 button head, 10.9, with M3 nyloc nut",10,0,10,0,0,1.24,1 N·m,none,T06 to T01 rear flange,10
+"ISO 7380 M3x14 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,1.53,1 N·m,none,"dump resistor to the right T01, thermal paste between",4
+"ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",16,0,16,0,0,2.57,2.2 N·m,none,T02 to T01 top flange; three trays to T01,16
+"ISO 7380 M8x30 button head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,0,0,8,0,20.63,12 N·m,none,W01 and W02 to the corner brackets' plate legs,0
+"M2 unthreaded aluminum spacer, 4 mm",4,0,4,0,0,0.09,n/a,none,neck pan servo to T02,4
+M2x10 self-tapping pan head,4,0,4,0,0,0.31,snug,none,neck pan servo to T02,4
+M2x6 self-tapping pan head,4,0,4,0,0,0.23,snug,none,H01 cheeks to tilt servo,4
+"M3 unthreaded nylon spacer, 6 mm",20,0,20,0,0,0.14,n/a,none,power board and CAN hub to T04; servo converter's carrier board to T06; stop delay relay's carrier board to the left T01; stop delay relay module to its carrier board,20
+M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,n/a,none,"H02 phone frame, for the end clip",2
+"M3x14 nylon pan head, with M3 nylon nut",16,0,16,0,0,0.20,snug,none,power board and CAN hub to T04 (through nylon spacers); servo converter's carrier board to T06 (through nylon spacers); stop delay relay module to its carrier board (through nylon spacers),16
+"M3x16 nylon pan head, with M3 nylon nut",4,0,4,0,0,0.21,snug,none,"stop delay relay's carrier board to the left T01 (through nylon spacers; pan heads on carrier inner face, nuts outside T01)",4
+"M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)",2,2,0,0,0,1.20,n/a,none,X02,0
+"Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",16,8,0,8,0,22.00,12 N·m,Loctite 243,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first; the wheeled base corner brackets' column legs to the column,0
+"PEM S-M3-1 self-clinching nut, installed by SendCutSend",2,0,2,0,0,0.60,n/a,none,"P04, for T07's screws",2
+"PEM S-M4-0 self-clinching nut, installed by SendCutSend",10,4,2,4,0,1.10,n/a,none,"P04, for the pack fuse rail's screws; S01, for the torso's tab screws; W02, for the torso's tab screws",2
+"PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise",4,0,0,0,4,1.10,n/a,none,"P02, for the torso's tab screws",4
+"Small-head M4x8 socket head, alloy steel (dk 5.5 mm), sorted to 8.0 mm or longer",12,0,12,0,0,1.24,0.35 N·m,Loctite 243,A07 to wrist roll output,12

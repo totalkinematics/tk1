@@ -67,8 +67,8 @@ TAB_UNDER = 0.005 * 25.4
 """mm a 0.125 in 5052 tab may run thin (the Neon review's figure, 2026-12-02)."""
 PLATE_UNDER = 0.006 * 25.4
 """mm a 0.160 in 6061 plate such as P02 may run thin (the same review's figure)."""
-CNC_PAIR_TOL = 2 * 0.10
-"""±mm linear worst-case thickness tolerance of two ISO 2768-m machined parts stacked under an output screw (L02/L06 + L05/L12; NEON-R6-2)."""
+CNC_PAIR_TOL = b.iso_2768_m_tol(PLATE) + b.iso_2768_m_tol(ARM_IN - Y_MOUNT - RS03.geometry.output_height)
+"""±mm linear worst-case thickness tolerance of two ISO 2768-m machined parts stacked under an output screw (L02/L06 + L05/L12; NEON-R6-2, CARBON-R12-1)."""
 MACHINED_Z = 0.13
 """mm either way on L01's machined height from the hip yaw output face to its flange top."""
 WAIST_TIP_SPREAD = (
@@ -96,7 +96,9 @@ if PELVIS_PLATE_GAP < 1.0:
 
 ANKLE_RING_R = 47.0
 ROLL_MOUNT_X_ANKLE = 98.0
-FRONT_PLATE = 6.35
+FRONT_PLATE = 6.70
+"""Thickness of L10's CNC RS00 housing wall, mm: sized for ISO 2768-m >6..30 mm (±0.20 mm) so ISO 10642 M3x10 keeps
+>= 0.50 mm bottoming clearance and <= 0.60x strip ratio at RS00_HOUSING_TORQUE (CARBON-R12-1, NEON-R12-1)."""
 REAR_PLATE_X = -ANKLE_RING_R
 REAR_PLATE = 6.35
 BLOCK_HALF_H = 30.0
@@ -243,14 +245,32 @@ def hip_yaw_link() -> Assembly:
     out.components.append(actuator_component("RS03 hip roll", "hip_yaw_link", RS03, F_HIP_ROLL))
     yaw_stack = boss_top - FLANGE_Z - yaw_bore
     out.fasteners += [
-        Fastener(b.body_screw(RS03, PLATE), 8, "L01 ring to hip roll housing"),
         Fastener(
-            b.output_screw(RS02, yaw_stack, counterbore=True, depth=YAW_THREAD, stack_tol=b.ISO_2768_M_TOL),
-            6,
-            "L01 to hip yaw output",
+            b.body_screw(RS03, PLATE),
+            8,
+            "L01 ring to hip roll housing",
+            torque_nm=b.M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height), 3, "L01 to hip yaw output"
+            b.output_screw(
+                RS02,
+                yaw_stack,
+                counterbore=True,
+                depth=YAW_THREAD,
+                stack_tol=b.iso_2768_m_tol(YAW_BORE_MATERIAL) + b.iso_2768_m_tol(yaw_bore),
+            ),
+            6,
+            "L01 to hip yaw output",
+            torque_nm=b.RS_M4_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height),
+            3,
+            "L01 to hip yaw output",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
     ]
     return out
@@ -317,6 +337,13 @@ def hip_roll_link() -> Assembly:
             reamed=(19.0, 4.0),
             dowel_fit=(RS03.geometry.output_pins.diameter, RS03.geometry.output_pins.diameter),
             dowel_located=False,
+            critical_callouts=(
+                (
+                    "Hip-roll c'bore floor web (6x M4)",
+                    f"Counterbore seat to RS03 output datum face: {ROLL_BORE_MATERIAL - ROLL_BORE:.2f} ±{b.ISO_2768_M_TOL:.2f} mm",
+                    f"6x Ø{b.SCREWS['M4'].clearance:.2f} / Ø{b.SCREWS['M4'].head:.2f} c'bore on PCD {RS03.geometry.output_bolts.pcd:.2f} mm",
+                ),
+            ),
         ),
         Part(
             "L05",
@@ -339,16 +366,34 @@ def hip_roll_link() -> Assembly:
     pitch_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
     out.fasteners += [
         Fastener(
-            b.output_screw(RS03, roll_stack, counterbore=True, stack_tol=b.ISO_2768_M_TOL),
+            # L02.pdf dimensions the counterbore seat directly from the RS03 output datum face (3.66 ±0.10 mm, eliminating
+            # independent outer-wall + counterbore-depth stackup); passing iso_2768_m_tol(ROLL_BORE_MATERIAL) = 0.20 mm
+            # still holds 2x tolerance margin (CARBON-R12-1, NEON-R12-1).
+            b.output_screw(
+                RS03,
+                roll_stack,
+                counterbore=True,
+                stack_tol=b.iso_2768_m_tol(ROLL_BORE_MATERIAL),
+            ),
             6,
             "L02 wall to hip roll output",
+            torque_nm=b.RS_M4_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.dowel(RS03, WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
             3,
             "L02 wall to hip roll output",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
-        Fastener(b.output_screw(RS03, pitch_stack, stack_tol=CNC_PAIR_TOL), 6, "L02 drive arm to hip pitch output"),
+        Fastener(
+            b.output_screw(RS03, pitch_stack, stack_tol=CNC_PAIR_TOL),
+            6,
+            "L02 drive arm to hip pitch output",
+            torque_nm=b.RS_M4_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
+        ),
         Fastener(
             b.dowel(
                 RS03,
@@ -358,12 +403,23 @@ def hip_roll_link() -> Assembly:
             ),
             3,
             "L05 and L02 drive arm to hip pitch output",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
         Fastener(
-            b.axle_screw("M6", IDLER_GRIP, PLATE, RS03_BEHIND_L04), 1, "hip pitch idler axle into L04"
+            b.axle_screw("M6", IDLER_GRIP, PLATE, RS03_BEHIND_L04),
+            1,
+            "hip pitch idler axle into L04",
+            torque_nm=b.M6_AXLE_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
-            "DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing", on="L04"
+            "DIN 988 shim washer 6 x 12 x 1.0",
+            2,
+            "hip pitch idler axle, one each side of the bearing",
+            on="L04",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
     ]
     return out
@@ -456,8 +512,21 @@ def thigh() -> Assembly:
         ],
     ]
     out.fasteners += [
-        Fastener(b.body_screw(RS03, PLATE, plate_tol=waist.plate_tol(PLATE)), 16, "L03 to hip pitch and knee housings"),
-        Fastener(STANDOFF_SCREW, 8, "thigh plates to standoffs", on="L03"),
+        Fastener(
+            b.body_screw(RS03, PLATE, plate_tol=waist.plate_tol(PLATE)),
+            16,
+            "L03 to hip pitch and knee housings",
+            torque_nm=b.M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            STANDOFF_SCREW,
+            8,
+            "thigh plates to standoffs",
+            on="L03",
+            torque_nm=b.M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
     ]
     return out
 
@@ -569,13 +638,21 @@ def shin() -> Assembly:
     knee_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
     ankle_stack = ARM_OUT - Y_MOUNT - RS06.geometry.output_height
     out.fasteners += [
-        Fastener(b.output_screw(RS03, knee_stack, stack_tol=CNC_PAIR_TOL), 6, "L06 to knee output"),
+        Fastener(
+            b.output_screw(RS03, knee_stack, stack_tol=CNC_PAIR_TOL),
+            6,
+            "L06 to knee output",
+            torque_nm=b.RS_M4_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
+        ),
         # RS06 STEP depth is 4.7 mm vs 6.0 mm drawing; at 4.7 mm no standard M4 engages >= 1.0D with 0.6 mm margin,
         # so C3 measures the order-2 RS06 before order 4 cuts L06/L12 (explicit drawing-depth opt-in, tk1-spec-cad-15).
         Fastener(
             b.output_screw(RS06, ankle_stack, allow_drawing_depth=True, stack_tol=CNC_PAIR_TOL),
             6,
             "L06 to ankle pitch output",
+            torque_nm=b.RS_M4_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             b.dowel(
@@ -586,6 +663,8 @@ def shin() -> Assembly:
             ),
             3,
             "L05 and L06 to knee output",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
         Fastener(
             b.dowel(
@@ -596,19 +675,32 @@ def shin() -> Assembly:
             ),
             3,
             "L12 and L06 to ankle pitch output",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
-        Fastener(STANDOFF_SCREW, 6, "shin plates to standoffs", on="L06"),
+        Fastener(
+            STANDOFF_SCREW,
+            6,
+            "shin plates to standoffs",
+            on="L06",
+            torque_nm=b.M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
         Fastener(
             b.axle_screw("M6", IDLER_GRIP, PLATE, min(RS03_BEHIND_L04, RS06_BEHIND_L09)),
             2,
             "knee and ankle pitch idler axles",
             on="L07",
+            torque_nm=b.M6_AXLE_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0",
             4,
             "knee and ankle pitch idler axles, one each side of the bearing",
             on="L07",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
     ]
     return out
@@ -634,8 +726,8 @@ def _block_side(y_low: float) -> tuple:
 
 D8_HOLDBACK_NOTE = (
     "Not ready to cut for the ankle block until owner decision D8 is settled: the four end M3 countersinks "
-    "(6.9 mm rim, 3.175 mm from the plate ends on L10/L11 mid-planes) break out of the ends by 0.275 mm "
-    "(docs/build.md, placing order 4)."
+    "(6.9 mm rim, 3.175 mm from the rear plate end on L11 and 3.35 mm from the front end on L10) break out of the "
+    "ends by 0.275 mm rear and 0.10 mm front (docs/build.md, placing order 4)."
 )
 """In-repo owner-decision D8 holdback carried onto L08 and L09 parts.csv notes (OPUS-R4-6)."""
 
@@ -777,16 +869,38 @@ def ankle() -> Assembly:
         actuator_component("RS00 ankle roll", "ankle", RS00, F_ANKLE_ROLL),
     ]
     out.fasteners += [
-        Fastener(b.body_screw(RS06, PLATE, plate_tol=waist.plate_tol(PLATE)), 8, "L08 to ankle pitch housing"),
-        Fastener(b.body_screw(RS00, FRONT_PLATE), 6, "L10 to ankle roll housing"),
-        Fastener(BLOCK_SIDE_SCREW, 8, "ankle block sides to front and rear plates", on="L08"),
+        Fastener(
+            b.body_screw(RS06, PLATE, plate_tol=waist.plate_tol(PLATE)),
+            8,
+            "L08 to ankle pitch housing",
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.body_screw(RS00, FRONT_PLATE),
+            6,
+            "L10 to ankle roll housing",
+            torque_nm=b.RS00_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            BLOCK_SIDE_SCREW,
+            8,
+            "ankle block sides to front and rear plates",
+            on="L08",
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
     ]
     return out
 
 
 FOOT_GAP = 2.4
-"""Foot tabs to ankle block: the flanged roll bearing stands 1.3 mm proud of the rear tab, plus a 1.0 mm shim."""
-FRONT_TAB_X = ROLL_MOUNT_X_ANKLE + FRONT_PLATE + FOOT_GAP
+"""Rear foot tab to ankle block: the flanged roll bearing stands 1.3 mm proud of the rear tab, plus a 1.0 mm shim."""
+FRONT_FOOT_GAP = 2.05
+"""Front foot tab air gap ahead of L10 (6.70 mm wall): keeps FRONT_TAB_X and L13 thickness (7.75 mm) fixed so M3x14
+keeps full engagement on the L13+L14 stack while leaving >2 mm air gap ahead of L08/L09/L10 (CARBON-R12-1)."""
+FRONT_TAB_X = ROLL_MOUNT_X_ANKLE + FRONT_PLATE + FRONT_FOOT_GAP
 REAR_TAB_X = REAR_PLATE_X - REAR_PLATE - FOOT_GAP
 SOLE_TOP_Z = -(ANKLE_H - SOLE_RUBBER - SOLE_SHEET)
 
@@ -851,7 +965,7 @@ def foot() -> Assembly:
                 10.0,
                 radius=6.0,
             ),
-            *b.output_cutters(RS00, F_ANKLE_ROLL, head, pins=False),
+            *b.output_cutters(RS00, F_ANKLE_ROLL, head),
             *_foot_reliefs(),
             b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
             b.cylinder(
@@ -865,7 +979,7 @@ def foot() -> Assembly:
         (REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, -ANKLE_H),
         (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET),
     )
-    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE, locate=True)
+    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE)
 
     out = Assembly()
     out.parts += [
@@ -881,8 +995,12 @@ def foot() -> Assembly:
                 "0.125 in sheet, two 90 degree bends up, SendCutSend's standard 0.125 in radius.",
                 "The bearing bore is 19 H7: ream it after bending, which distorts it.",
                 "One 4 H7 hole in the rear tab is the ankle roll zero-pin hole; ream it after bending.",
+                "Three 2.8 mm dowel pilots in the front tab match-ream to 3 F7 through L13 after bending so all three "
+                "dowels carry the ankle roll actuator's full 14 N·m peak torque.",
             ),
             reamed=(19.0, 4.0),
+            dowel_fit=(RS00.geometry.output_pins.diameter,),
+            dowel_located=False,
             sheet=FOOT_SHEET,
         ),
         Part(
@@ -905,30 +1023,48 @@ def foot() -> Assembly:
             "cnc",
             notes=(
                 "Ankle roll output to the front tab of L14.",
-                "Two dowels per side (round hole and slot, third hole free) locate it; screws carry the torque.",
+                "Three 3 F7 dowels pass through L13 into L14's front tab (match-reamed using L13 as the guide) to "
+                "carry the ankle roll actuator's full 14 N·m peak torque.",
             ),
             dowel_fit=(RS00.geometry.output_pins.diameter,),
-            dowel_located=True,
+            dowel_located=False,
         ),
     ]
     out.components.append(
         flanged_bearing("F626 ankle roll idler", "foot", (REAR_TAB_X - SOLE_SHEET, 0.0, 0.0), (1.0, 0.0, 0.0))
     )
+    l13_thickness = FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
+    l13_tol = b.iso_2768_m_tol(l13_thickness)
     stack = FRONT_TAB_X + SOLE_SHEET - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
     out.fasteners += [
-        Fastener(b.output_screw(RS00, stack, stack_tol=TAB_UNDER + 0.10), 6, "L14 front tab to ankle roll output"),
         Fastener(
-            b.dowel(RS00, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height, capped=True),
-            2,
-            "L13 adapter to ankle roll output, stopping inside L13: round hole and slot, the third hole free",
+            b.output_screw(RS00, stack, stack_tol=TAB_UNDER + l13_tol),
+            6,
+            "L14 front tab to ankle roll output",
+            torque_nm=b.RS00_OUTPUT_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.dowel(RS00, stack, spacer=l13_thickness, spacer_tol=l13_tol, max_proud=2.0),
+            3,
+            "L13 and L14 front tab to ankle roll output",
+            torque_nm="n/a",
+            threadlocker="Loctite 603",
         ),
         Fastener(
             b.axle_screw("M6", IDLER_GRIP, REAR_PLATE, RS06_BEHIND_L11, run_out=1.0),
             1,
             "ankle roll idler axle into L11",
+            torque_nm=b.M6_AXLE_TORQUE,
+            threadlocker="Loctite 243",
         ),
         Fastener(
-            "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing", on="L11"
+            "DIN 988 shim washer 6 x 12 x 1.0",
+            2,
+            "ankle roll idler axle, one each side of the bearing",
+            on="L11",
+            torque_nm="n/a",
+            threadlocker="none",
         ),
     ]
     return out
@@ -976,6 +1112,8 @@ def build() -> Assembly:
             "locks a leg joint at zero while its actuator zero is set",
             sided=False,
             loose=True,
+            torque_nm="n/a",
+            threadlocker="none",
         )
     )
     out.fasteners.append(
@@ -985,6 +1123,8 @@ def build() -> Assembly:
             "locks hip yaw at zero through the 23/32 in. C9 leg hanger plate",
             sided=False,
             loose=True,
+            torque_nm="n/a",
+            threadlocker="none",
         )
     )
     for section in (hip_yaw_link, hip_roll_link, thigh, shin, ankle, foot):

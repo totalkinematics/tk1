@@ -56,7 +56,8 @@ CASTER_BALL = 0.0127
 """The casters' 1 inch balls, radius in metres. Frictionless: they roll on ball bearings."""
 CASTER_LIFT = 0.001
 """The casters sit this far above the wheels' contact line, so the wheels carry the robot and a caster only takes
-weight when it leans. cad/wheels.py says to shim them so."""
+weight when it leans. cad/wheels.py sets CASTER_HEIGHT = 30.0 mm over the 29.0 mm ball caster, leaving 1.0 mm nominal
+floor clearance unshimmed."""
 PAD = 0.003
 """Half thickness of a jaw pad, metres."""
 

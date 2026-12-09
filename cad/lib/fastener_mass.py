@@ -41,19 +41,17 @@ SOCKET_HEAD = {
 }
 """ISO 4762: head diameter dk and hex socket size s. The head is one thread diameter tall."""
 BUTTON_HEAD = {
-    "M2": (3.5, 1.3),
-    "M2.5": (4.7, 1.4),
     "M3": (5.7, 1.65),
     "M4": (7.6, 2.2),
     "M5": (9.5, 2.75),
     "M6": (10.5, 3.3),
     "M8": (14.0, 4.4),
 }
-"""ISO 7380-1: head diameter dk and height k."""
+"""ISO 7380-1 (starts at M3): head diameter dk and height k."""
 PAN_HEAD = {"M2": (4.0, 1.6), "M2.5": (5.0, 2.0), "M3": (6.0, 2.4), "M4": (8.0, 3.1), "M5": (10.0, 3.8)}
 """ISO 7045: head diameter dk and height k."""
-FLAT_HEAD = {"M2": 4.0, "M2.5": 5.0, "M3": 6.0, "M4": 8.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
-"""ISO 10642: nominal head diameter. The head is a 90 degree cone inside the screw's length."""
+FLAT_HEAD = {"M3": 6.0, "M4": 8.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
+"""ISO 10642 (starts at M3): nominal head diameter. The head is a 90 degree cone inside the screw's length."""
 HEX = {"M2": (4.0, 1.4), "M2.5": (5.0, 1.7), "M3": (5.5, 2.0), "M4": (7.0, 2.8), "M5": (8.0, 3.5), "M6": (10.0, 4.0), "M8": (13.0, 5.3)}
 """ISO 4017 and ISO 4032: width across flats s and head height k."""
 EYE_NUT = {"M8": 0.078}
@@ -226,10 +224,21 @@ def _structured_mass(spec: FastenerSpec) -> float:
             raise ValueError(f"FastenerSpec {spec!r} missing standard or thread")
         if spec.diameter is not None:
             raise ValueError(f"FastenerSpec screw {spec!r} must not specify dowel diameter {spec.diameter!r}")
+        if spec.material == "aluminum":
+            raise ValueError(f"FastenerSpec screw {spec!r} does not support material='aluminum'")
+        if spec.material == "nylon":
+            if spec.standard != "ISO 7045":
+                raise ValueError(f"nylon screws require ISO 7045 pan head, got {spec.standard!r} in {spec!r}")
+            if spec.nut not in (None, "nylon"):
+                raise ValueError(f"nylon screws cannot carry nut={spec.nut!r} in {spec!r}")
         if spec.nut == "eye" and spec.standard != "ISO 4017":
             raise ValueError(f"DIN 582 eye nut requires ISO 4017 hex head, got {spec.standard!r} in {spec!r}")
         total += _screw(spec.standard, spec.thread, length, density=density, head_dia=spec.head_dia)
     elif spec.kind == "dowel":
+        if spec.material != "steel":
+            raise ValueError(f"ISO 2338 dowels must be steel, got material={spec.material!r} in {spec!r}")
+        if spec.thread:
+            raise ValueError(f"FastenerSpec dowel {spec!r} must not specify thread={spec.thread!r}")
         if spec.nut is not None or spec.washers != 0 or spec.head_dia is not None:
             raise ValueError(
                 f"FastenerSpec dowel {spec!r} cannot carry nut={spec.nut!r}, washers={spec.washers!r}, "
@@ -308,6 +317,8 @@ def _parse_spec_mass(spec: str) -> float:
     total = 0.0
     primary_thread: str | None = None
     primary_length: int | None = None
+    primary_std: str | None = None
+    primary_material: str = "steel"
     is_screw = False
     match: re.Match[str] | None = None
 
@@ -318,25 +329,32 @@ def _parse_spec_mass(spec: str) -> float:
         if length <= 0:
             raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
         total += _screw(std, thread, float(length))
-        primary_thread, primary_length, is_screw, match = thread, length, True, m
+        primary_thread, primary_length, primary_std, is_screw, match = thread, length, std, True, m
     elif m := _SMALL_HEAD_RE.match(spec):
         thread, length, dk = m.group("thread"), int(m.group("length")), float(m.group("dk"))
         if length <= 0 or dk <= 0.0:
             raise ValueError(f"invalid small-head dimensions in fastener spec {spec!r}")
         total += _screw("ISO 4762", thread, float(length), head_dia=dk)
-        primary_thread, primary_length, is_screw, match = thread, length, True, m
+        primary_thread, primary_length, primary_std, is_screw, match = thread, length, "ISO 4762", True, m
     elif m := _SELF_TAP_RE.match(spec):
         thread, length = m.group("thread"), int(m.group("length"))
         if length <= 0:
             raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
         total += _screw("ISO 7045", thread, float(length))
-        primary_thread, primary_length, is_screw, match = thread, length, True, m
+        primary_thread, primary_length, primary_std, is_screw, match = thread, length, "ISO 7045", True, m
     elif m := _NYLON_PAN_RE.match(spec):
         thread, length = m.group("thread"), int(m.group("length"))
         if length <= 0:
             raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
         total += _screw("ISO 7045", thread, float(length), density=NYLON)
-        primary_thread, primary_length, is_screw, match = thread, length, True, m
+        primary_thread, primary_length, primary_std, primary_material, is_screw, match = (
+            thread,
+            length,
+            "ISO 7045",
+            "nylon",
+            True,
+            m,
+        )
     elif m := _SPACER_RE.match(spec):
         thread, mat, length_f = m.group("thread"), m.group("mat"), float(m.group("length"))
         if thread not in PITCH or length_f <= 0.0:
@@ -382,6 +400,8 @@ def _parse_spec_mass(spec: str) -> float:
             thread, kind = cm.group("thread"), cm.group("kind")
             if thread != primary_thread:
                 raise ValueError(f"nut thread {thread!r} does not match screw thread {primary_thread!r} in {spec!r}")
+            if primary_material == "nylon" and kind != "nylon":
+                raise ValueError(f"nylon screws cannot carry steel nut clause {clause!r} in fastener spec {spec!r}")
             if kind == "nyloc":
                 if thread not in NYLOC_HEIGHT:
                     raise ValueError(f"unknown nyloc nut thread {thread!r} in {spec!r}")
@@ -401,6 +421,10 @@ def _parse_spec_mass(spec: str) -> float:
         elif cm := _EYE_CLAUSE_RE.fullmatch(clause):
             if seen_nut:
                 raise ValueError(f"duplicate nut clause {clause!r} in fastener spec {spec!r}")
+            if primary_std != "ISO 4017":
+                raise ValueError(
+                    f"DIN 582 eye nut requires ISO 4017 hex head, got {primary_std!r} in fastener spec {spec!r}"
+                )
             thread = cm.group("thread")
             if thread != primary_thread or thread not in EYE_NUT:
                 raise ValueError(f"invalid DIN 582 eye nut thread {thread!r} in fastener spec {spec!r}")

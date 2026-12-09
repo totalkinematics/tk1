@@ -225,22 +225,20 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
     return rows
 
 
+_ISO_2768_M_BANDS = "ISO 2768-m (±0.10 to 6 mm, ±0.20 >6..30 mm, ±0.30 >30..120 mm, ±0.50 >120..400 mm)"
+
+
 def _tolerance_banner(part) -> str:
-    """Accurate JLCCNC checkout tolerance tier banner for `part`'s 2D callout PDF (NEON-R5-3)."""
+    """Accurate JLCCNC checkout tolerance tier banner for `part`'s 2D callout PDF (NEON-R5-3, CARBON-R12-1, NEON-R12-1)."""
     if part.dowel_fit:
         return (
-            "Tolerance Tier: Select JLCCNC ±0.02 mm precision CNC tier for called-out features below; "
-            "General Tolerance: ISO 2768-m (±0.10 mm) elsewhere. Units: mm."
+            f"Tier: JLCCNC ±0.02 mm precision CNC for called-out features; General: {_ISO_2768_M_BANDS}. Units: mm."
         )
     if part.tolerance_tier:
         return (
-            f"Tolerance Tier: Select JLCCNC {part.tolerance_tier} CNC tolerance tier for called-out features below; "
-            "General Tolerance: ISO 2768-m (±0.10 mm) elsewhere. Units: mm."
+            f"Tier: JLCCNC {part.tolerance_tier} CNC for called-out features; General: {_ISO_2768_M_BANDS}. Units: mm."
         )
-    return (
-        "Tolerance Tier: ISO 2768-m (±0.10 mm) general tolerance with CNC-tapped threads & shop feature callouts below. "
-        "Units: mm."
-    )
+    return f"General Tolerance: {_ISO_2768_M_BANDS}, with CNC-tapped threads & callouts below. Units: mm."
 
 
 def tolerance_sheet_pdf(
@@ -299,7 +297,7 @@ def tolerance_sheet_pdf(
     page.insert_text(
         (margin + 10, margin + 47),
         _tolerance_banner(part),
-        fontsize=8.5,
+        fontsize=8.0,
         fontname="hebo",
         color=(0.55, 0.08, 0.08),
     )
