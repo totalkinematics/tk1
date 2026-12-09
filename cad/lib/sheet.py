@@ -21,7 +21,7 @@ import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.gp import gp_Trsf
 
-from cad.lib.build import SCREWS, VENDOR_CONES
+from cad.lib.build import SCREWS, VENDOR_CONES, exact_box
 
 Vec3 = tuple[float, float, float]
 
@@ -280,7 +280,7 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
                 continue
             laid = _moved(part, rotation, translation)
             pieces.append(_moved(laid, to_flat, -to_flat @ base_point))
-            box = pieces[-1].BoundingBox()
+            box = exact_box(pieces[-1])
             line_flat = to_flat @ (on_line - base_point)
             along_flat, outward_flat = to_flat @ along, to_flat @ outward
             corners = np.array(

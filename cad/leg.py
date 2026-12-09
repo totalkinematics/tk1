@@ -199,8 +199,12 @@ GUSSET_Y = (-L01_WEB_HALF, L01_WEB_HALF - PLATE)
 plate, 0.94 mm in from the web (Neon review 2026-12-02, M14)."""
 
 
-def hip_yaw_link() -> Assembly:
-    """L01: hangs from the hip yaw output and carries the hip roll actuator behind the hip."""
+def hip_yaw_link(locate_hip_yaw: bool = False) -> Assembly:
+    """L01: hangs from the hip yaw output and carries the hip roll actuator behind the hip.
+
+    Pass `locate_hip_yaw=True` when C3 gauges RS02 hip-yaw output pin holes at 4.00-4.02 mm (switching L01 to
+    2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4, CARBON-R15-2, OPUS-R15-3).
+    """
     ring_low, ring_high = ROLL_MOUNT_X, ROLL_MOUNT_X + PLATE
     ring = b.hull_yz([(0.0, 0.0, THIGH_END_R)], ring_low, ring_high)
     web = b.box((ring_low, -L01_WEB_HALF, 0.0), (ring_high, L01_WEB_HALF, FLANGE_Z + FLANGE))
@@ -227,7 +231,9 @@ def hip_yaw_link() -> Assembly:
                 (ring_high + 8.0, -20.0, FLANGE_Z - 1.0), (-26.0, 20.0, FLANGE_Z + FLANGE + 1.0), "z", 6.0
             ),
             *b.body_mount_cutters(RS03, F_HIP_ROLL, PLATE),
-            *b.output_cutters(RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True, bore_depth=yaw_bore),
+            *b.output_cutters(
+                RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True, bore_depth=yaw_bore, locate=locate_hip_yaw
+            ),
             b.cylinder(
                 (*YAW_ZERO_XY, FLANGE_Z + FLANGE - YAW_BLIND_DEPTH), (*YAW_ZERO_XY, FLANGE_Z + FLANGE + 0.01), ZERO_PIN
             ),
@@ -249,7 +255,8 @@ def hip_yaw_link() -> Assembly:
             ),
             reamed=(4.0,),
             dowel_fit=(RS02.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=locate_hip_yaw,
+            dowel_torque=True,
         )
     )
     out.components.append(actuator_component("RS03 hip roll", "hip_yaw_link", RS03, F_HIP_ROLL))
@@ -280,8 +287,9 @@ def hip_yaw_link() -> Assembly:
                 RS02,
                 YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height,
                 through_tol=b.iso_2768_m_tol(YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height),
+                hardened=locate_hip_yaw,
             ),
-            3,
+            2 if locate_hip_yaw else 3,
             "L01 to hip yaw output",
             torque_nm="n/a",
             threadlocker="Loctite 603",
@@ -290,8 +298,18 @@ def hip_yaw_link() -> Assembly:
     return out
 
 
-def hip_roll_link() -> Assembly:
-    """L02: the hip yoke. Bolts to the hip roll output and straddles the top of the thigh."""
+def hip_roll_link(
+    locate_hip_roll: bool = False,
+    locate_hip_pitch: bool = False,
+    *,
+    l05_id: str = "L05",
+) -> Assembly:
+    """L02: the hip yoke. Bolts to the hip roll output and straddles the top of the thigh.
+
+    Pass `locate_hip_roll=True` and/or `locate_hip_pitch=True` when C3 gauges the corresponding RS03 output pin holes
+    at 4.00-4.02 mm (switching that circle to 2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4,
+    CARBON-R15-2, OPUS-R15-3).
+    """
     arm_r = 30.0
     arms = []
     for y_low in (ARM_IN, -ARM_OUT):
@@ -328,13 +346,20 @@ def hip_roll_link() -> Assembly:
     body = b.cut(
         body,
         [
-            *b.output_cutters(RS03, F_HIP_PITCH, drive_head),
+            *b.output_cutters(RS03, F_HIP_PITCH, drive_head, locate=locate_hip_pitch),
             b.cylinder((0.0, -ARM_OUT - 1.0, 0.0), (0.0, -ARM_IN + 1.0, 0.0), BEARING_OD),
             b.cylinder((0.0, -ARM_OUT - 1.0, -ZERO_PIN_R), (0.0, -ARM_IN + 1.0, -ZERO_PIN_R), ZERO_PIN),
-            *b.output_cutters(RS03, F_HIP_ROLL, WALL_IN_X - ROLL_MOUNT_X, counterbore=True, bore_depth=roll_bore),
+            *b.output_cutters(
+                RS03, F_HIP_ROLL, WALL_IN_X - ROLL_MOUNT_X, counterbore=True, bore_depth=roll_bore, locate=locate_hip_roll
+            ),
         ],
     )
-    adapter = b.output_adapter(RS03, F_HIP_PITCH, ARM_IN - Y_MOUNT)
+    adapter = b.output_adapter(RS03, F_HIP_PITCH, ARM_IN - Y_MOUNT, locate=locate_hip_pitch)
+    l02_located: bool | tuple[bool, bool] = (
+        locate_hip_pitch if locate_hip_pitch == locate_hip_roll else (locate_hip_pitch, locate_hip_roll)
+    )
+    n_f7 = (1 if locate_hip_pitch else 3) + (1 if locate_hip_roll else 3)
+    f7_words = {2: "two", 4: "four", 6: "six"}[n_f7]
     out = Assembly()
     out.parts += [
         Part(
@@ -346,11 +371,12 @@ def hip_roll_link() -> Assembly:
             "cnc",
             notes=(
                 "Bearing bore 19 H7, slip fit, bearing floats axially.",
-                "One 4 H7 through-hole in the idler arm is the hip pitch zero-pin hole (separate from the six 4 F7 output dowel holes).",
+                f"One 4 H7 through-hole in the idler arm is the hip pitch zero-pin hole (separate from the {f7_words} 4 F7 output dowel holes).",
             ),
             reamed=(19.0, 4.0),
             dowel_fit=(RS03.geometry.output_pins.diameter, RS03.geometry.output_pins.diameter),
-            dowel_located=False,
+            dowel_located=l02_located,
+            dowel_torque=True,
             critical_callouts=(
                 (
                     "Hip-roll c'bore floor web (6x M4)",
@@ -360,7 +386,7 @@ def hip_roll_link() -> Assembly:
             ),
         ),
         Part(
-            "L05",
+            l05_id,
             "Output adapter, RS03",
             "hip_roll_link",
             adapter,
@@ -368,7 +394,8 @@ def hip_roll_link() -> Assembly:
             "cnc",
             notes=("Hip pitch output to L02 drive arm.",),
             dowel_fit=(RS03.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=locate_hip_pitch,
+            dowel_torque=True,
         ),
     ]
     out.components.append(
@@ -399,8 +426,9 @@ def hip_roll_link() -> Assembly:
                 RS03,
                 WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height,
                 through_tol=b.iso_2768_m_tol(WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
+                hardened=locate_hip_roll,
             ),
-            3,
+            2 if locate_hip_roll else 3,
             "L02 wall to hip roll output",
             torque_nm="n/a",
             threadlocker="Loctite 603",
@@ -420,9 +448,10 @@ def hip_roll_link() -> Assembly:
                 spacer=ARM_IN - Y_MOUNT - RS03.geometry.output_height,
                 through_tol=CNC_PAIR_TOL,
                 max_proud=1.2,
+                hardened=locate_hip_pitch,
             ),
-            3,
-            "L05 and L02 drive arm to hip pitch output",
+            2 if locate_hip_pitch else 3,
+            f"{l05_id} and L02 drive arm to hip pitch output",
             torque_nm="n/a",
             threadlocker="Loctite 603",
         ),
@@ -485,12 +514,13 @@ def thigh() -> Assembly:
             ],
         ],
     )
+    # Inter-window bridges at z = -68..-77 and z = -143..-152 are 9.00 mm = 2.21 * t (>= 0.50 * t; CARBON-R15-1).
     idler = _lighten_xz(
         idler,
         [
-            [(0.0, -34.0, 10.0), (0.0, -58.0, 15.0)],
-            [(0.0, -88.0, 15.0), (0.0, -132.0, 15.0)],
-            [(0.0, -162.0, 15.0), (0.0, -186.0, 10.0)],
+            [(0.0, -34.0, 10.0), (0.0, -55.0, 13.0)],
+            [(0.0, -90.0, 13.0), (0.0, -130.0, 13.0)],
+            [(0.0, -165.0, 13.0), (0.0, -186.0, 10.0)],
         ],
         -Y_MOUNT - PLATE,
         -Y_MOUNT,
@@ -551,8 +581,18 @@ def thigh() -> Assembly:
     return out
 
 
-def shin() -> Assembly:
-    """L06 and L07: the two shin plates, a yoke at the knee and a yoke at the ankle."""
+def shin(
+    locate_knee: bool = False,
+    locate_ankle_pitch: bool = False,
+    *,
+    l05_id: str = "L05",
+) -> Assembly:
+    """L06 and L07: the two shin plates, a yoke at the knee and a yoke at the ankle.
+
+    Pass `locate_knee=True` and/or `locate_ankle_pitch=True` when C3 gauges the knee RS03 or ankle-pitch RS06 output
+    pin holes at 4.00-4.02 mm (switching that circle to 2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4,
+    CARBON-R15-2, OPUS-R15-3).
+    """
     knee_frame = F_KNEE.copy()
     knee_frame[2, 3] += THIGH
     ankle_frame = F_ANKLE_PITCH.copy()
@@ -569,8 +609,8 @@ def shin() -> Assembly:
     drive = b.cut(
         drive,
         [
-            *b.output_cutters(RS03, knee_frame, head),
-            *b.output_cutters(RS06, ankle_frame, head),
+            *b.output_cutters(RS03, knee_frame, head, locate=locate_knee),
+            *b.output_cutters(RS06, ankle_frame, head, locate=locate_ankle_pitch),
             *[
                 b.countersunk_hole((x, ARM_OUT, z), (0.0, -1.0, 0.0), "M4", reach=PLATE + 1.0)
                 for x, z in SHIN_STANDOFFS
@@ -599,6 +639,9 @@ def shin() -> Assembly:
     )
     idler = _lighten_xz(idler, windows, -ARM_OUT, -ARM_IN)
 
+    l06_located: bool | tuple[bool, bool] = (
+        locate_knee if locate_knee == locate_ankle_pitch else (locate_knee, locate_ankle_pitch)
+    )
     out = Assembly()
     out.parts += [
         Part(
@@ -609,7 +652,8 @@ def shin() -> Assembly:
             "6061-T6",
             "cnc",
             dowel_fit=(RS03.geometry.output_pins.diameter, RS06.geometry.output_pins.diameter),
-            dowel_located=False,
+            dowel_located=l06_located,
+            dowel_torque=True,
         ),
         Part(
             "L07",
@@ -625,26 +669,28 @@ def shin() -> Assembly:
             reamed=(19.0, 4.0),
         ),
         Part(
-            "L05",
+            l05_id,
             "Output adapter, RS03",
             "shin",
-            b.output_adapter(RS03, knee_frame, ARM_IN - Y_MOUNT),
+            b.output_adapter(RS03, knee_frame, ARM_IN - Y_MOUNT, locate=locate_knee),
             "6061-T6",
             "cnc",
             notes=("Knee output to L06.",),
             dowel_fit=(RS03.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=locate_knee,
+            dowel_torque=True,
         ),
         Part(
             "L12",
             "Output adapter, RS06",
             "shin",
-            b.output_adapter(RS06, ankle_frame, ARM_IN - Y_MOUNT),
+            b.output_adapter(RS06, ankle_frame, ARM_IN - Y_MOUNT, locate=locate_ankle_pitch),
             "6061-T6",
             "cnc",
             notes=("Ankle pitch output to L06.",),
             dowel_fit=(RS06.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=locate_ankle_pitch,
+            dowel_torque=True,
         ),
     ]
     out.components += [
@@ -682,9 +728,10 @@ def shin() -> Assembly:
                 spacer=ARM_IN - Y_MOUNT - RS03.geometry.output_height,
                 through_tol=CNC_PAIR_TOL,
                 max_proud=1.2,
+                hardened=locate_knee,
             ),
-            3,
-            "L05 and L06 to knee output",
+            2 if locate_knee else 3,
+            f"{l05_id} and L06 to knee output",
             torque_nm="n/a",
             threadlocker="Loctite 603",
         ),
@@ -696,8 +743,9 @@ def shin() -> Assembly:
                 spacer=ARM_IN - Y_MOUNT - RS06.geometry.output_height,
                 through_tol=CNC_PAIR_TOL,
                 max_proud=1.2,
+                hardened=locate_ankle_pitch,
             ),
-            3,
+            2 if locate_ankle_pitch else 3,
             "L12 and L06 to ankle pitch output",
             torque_nm="n/a",
             threadlocker="Loctite 603",
@@ -1014,15 +1062,18 @@ def foot(locate_rs00: bool = False) -> Assembly:
             "All dowel holes in the front tab are omitted from the laser/sheet cut: after bending and before pressing "
             "the F626 bearing or bonding sole L15, register un-reamed L13 concentrically on the outboard +X face of "
             "the front tab with two opposite 3.4 mm shanks and C-clamps, transfer-drill/match-ream hole #1 (2.8 mm -> "
-            "3 F7) through L13's round pilot, spot hole #2 through L13's 3.030 ±0.02 mm CNC slot with a 3.0 mm "
-            "transfer punch (never spin a drill or reamer inside the slot), then remove L13 and drill 2.8 mm, ream "
-            "3 F7, and needle-file 0.3 mm toward hole #1 in L14 alone so two 3 m6 dowels carry 14 N·m peak torque."
+            "3 F7) through L13's round pilot, bank the 3.0 mm transfer punch firmly against the far end of L13's "
+            "3.030 ±0.02 mm CNC slot (away from hole #1) before striking to spot hole #2 (never spin a drill or reamer "
+            "inside the slot), then remove L13 and drill 2.8 mm, ream 3 F7, and needle-file 0.3 mm toward hole #1 in "
+            "L14 alone so the filed slot matches the centred [-0.15, +0.15] mm CNC slot and two 3 m6 dowels carry "
+            "14 N·m peak torque."
         )
         l13_dowel_note = (
             "Two 3 F7/slot dowels pass through L13 into L14's front tab (hole #1 transfer-drilled 2.8 mm and "
             "match-reamed 3 F7 with L13 concentrically registered on two opposite 3.4 mm shanks and C-clamped outboard "
-            "on bare L14; hole #2 spotted with a 3.0 mm transfer punch and drilled/reamed/filed on L14 off L13) to "
-            "carry the ankle roll actuator's full 14 N·m peak torque."
+            "on bare L14; hole #2 spotted by banking a 3.0 mm transfer punch firmly against the far end of L13's CNC "
+            "slot away from hole #1, then drilled/reamed/filed 0.3 mm toward hole #1 on L14 off L13 to match the "
+            "centred [-0.15, +0.15] mm slot) to carry the ankle roll actuator's full 14 N·m peak torque."
         )
     else:
         l14_dowel_note = (
@@ -1167,8 +1218,21 @@ LEG_ZERO_PIN = b.zero_pin(ZERO_PIN, LEG_ZERO_SPANS)
 """Removable ISO 2338 h8 zero pin for direct leg-joint zeroing with >= 4 mm worst-case grip (OPUS-R4-1, NEON-R5-2)."""
 
 
-def build() -> Assembly:
-    """Every left-leg item, each in its own link frame."""
+def build(
+    *,
+    locate_hip_yaw: bool = False,
+    locate_hip_roll: bool = False,
+    locate_hip_pitch: bool = False,
+    locate_knee: bool = False,
+    locate_ankle_pitch: bool = False,
+    locate_rs00: bool = False,
+) -> Assembly:
+    """Every left-leg item, each in its own link frame.
+
+    Per-joint `locate_*` flags switch that joint's CNC parts to C3's 2-pin round+slot fallback (hardened ISO 8734 m6
+    pins on 4 mm joints; 3 m6 pins on RS00). When `locate_hip_pitch != locate_knee`, the knee RS03 adapter takes
+    distinct part ID `L16` so `export._unique_parts()` keeps both geometries distinct (NEON-R15-4, CARBON-R15-2).
+    """
     out = Assembly()
     out.fasteners.append(
         Fastener(
@@ -1192,6 +1256,14 @@ def build() -> Assembly:
             threadlocker="none",
         )
     )
-    for section in (hip_yaw_link, hip_roll_link, thigh, shin, ankle, foot):
-        out.extend(section())
+    knee_adapter_id = "L05" if locate_hip_pitch == locate_knee else "L16"
+    for section in (
+        hip_yaw_link(locate_hip_yaw=locate_hip_yaw),
+        hip_roll_link(locate_hip_roll=locate_hip_roll, locate_hip_pitch=locate_hip_pitch, l05_id="L05"),
+        thigh(),
+        shin(locate_knee=locate_knee, locate_ankle_pitch=locate_ankle_pitch, l05_id=knee_adapter_id),
+        ankle(),
+        foot(locate_rs00=locate_rs00),
+    ):
+        out.extend(section)
     return out

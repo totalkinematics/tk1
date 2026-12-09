@@ -151,10 +151,14 @@ def test_a_refused_arm_command_ends_the_check_by_name(capsys) -> None:
 
 @pytest.mark.cad
 def test_the_jaw_end_reach_aims_with_is_the_so101_fixed_jaws() -> None:
+    import cadquery as cq
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+
     from cad import arm
 
     body = next(c for c in arm.hand().components if "gripper body" in c.key)
-    vertices, _ = body.solid.tessellate(0.2, 0.2)
+    private_copy = cq.Shape.cast(BRepBuilderAPI_Copy(body.solid.wrapped, True, False).Shape())
+    vertices, _ = private_copy.tessellate(0.2, 0.2)
     points = np.array([(p.x, p.y, p.z) for p in vertices]) / 1000.0
     end = points[points[:, 2] < points[:, 2].min() + 0.001]  # the hand points along -Z: the lowest face is the jaw's end
     tip = kinematics.FIXED_JAW_TIP

@@ -382,7 +382,7 @@ def hip_yaw_centres() -> list[tuple[float, float]]:
     out = []
     for item, shape in assembly.world_shapes(check.default_pose()):
         if item.link == "base" and item.group == "leg_actuators":
-            bb = shape.BoundingBox()
+            bb = b.exact_box(shape)
             out.append((round((bb.xmin + bb.xmax) / 2, 1), round((bb.ymin + bb.ymax) / 2, 1)))
     return sorted(out)
 
@@ -633,7 +633,7 @@ def _placed_with_boxes() -> tuple[tuple[assembly.Placed, np.ndarray], ...]:
     for item in assembly.placed_items():
         if item.skip_clash:
             continue
-        bb = item.clash_solid.BoundingBox()
+        bb = b.exact_box(item.clash_solid)
         corners = np.array(
             [[x, y, z] for x in (bb.xmin, bb.xmax) for y in (bb.ymin, bb.ymax) for z in (bb.zmin, bb.zmax)],
             dtype=float,
@@ -904,19 +904,19 @@ def clearances(
     slings = sling_solids(h)
     rope_floor = rope_solids(h, 0.0)
     rope_raised = rope_solids(h, TRAVEL)
-    frame_targets = [(p.shape, _box_tuple(p.shape.BoundingBox())) for p in frame_pieces]
-    spreader_targets = [(p.shape, _box_tuple(p.shape.BoundingBox())) for p in hoist_pieces]
-    chain_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["chains"]]
-    ql_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["quick_links"]]
-    ql_swept_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]]
-    eye_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]]
+    frame_targets = [(p.shape, _box_tuple(b.exact_box(p.shape))) for p in frame_pieces]
+    spreader_targets = [(p.shape, _box_tuple(b.exact_box(p.shape))) for p in hoist_pieces]
+    chain_targets = [(s, _box_tuple(b.exact_box(s))) for s in slings["chains"]]
+    ql_targets = [(s, _box_tuple(b.exact_box(s))) for s in slings["quick_links"]]
+    ql_swept_targets = [(s, _box_tuple(b.exact_box(s))) for s in slings["quick_links_swept"]]
+    eye_targets = [(s, _box_tuple(b.exact_box(s))) for s in slings["eye_nuts"]]
     rope_targets_by_lift = {
-        0.0: [(s, _box_tuple(s.BoundingBox())) for s in rope_floor],
-        TRAVEL: [(s, _box_tuple(s.BoundingBox())) for s in rope_raised],
+        0.0: [(s, _box_tuple(b.exact_box(s))) for s in rope_floor],
+        TRAVEL: [(s, _box_tuple(b.exact_box(s))) for s in rope_raised],
     }
     rope = cq.Compound.makeCompound(rope_floor)
     nut_shape = hanger_nuts()
-    nut_targets = [(nut_shape, _box_tuple(nut_shape.BoundingBox()))]
+    nut_targets = [(nut_shape, _box_tuple(b.exact_box(nut_shape)))]
     placed_boxes = _placed_with_boxes()
     out = []
     for name, pose in POSES.items():
@@ -1100,7 +1100,7 @@ def build() -> Report:
     for item, bb in sorted(standing_boxes, key=lambda pair: -pair[1][5]):
         if bb[5] <= robot_top:
             break
-        zmax = item.clash_solid.moved(b.location(standing_mats[item.link])).BoundingBox().zmax
+        zmax = b.exact_box(item.clash_solid.moved(b.location(standing_mats[item.link]))).zmax
         robot_top = max(robot_top, float(zmax))
     h = heights(robot_top)
     frame_pieces = frame(h)

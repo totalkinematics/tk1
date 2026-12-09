@@ -5,7 +5,7 @@ it. X02 bolts to the output and clamps a
 500 mm flat bar, so weights hung on the bar load the actuator with a known torque. X03 are the feet.
 X06 is the gauge that sets hip roll to zero on the finished leg. The RS02, RS06 and RS00 do not fit X01, so each
 screws to an adapter ring (X09, X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X11, X10) or
-converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 1 mm outside X01's 71 mm bore: cut in
+converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 0.5 mm outside X01's 72 mm bore: cut in
 X01, its holes would be open notches, which no countersinking service takes. X13 is the printed cover over the bench
 supply's screw terminals; it carries the supply's fused, switched mains inlet, and its top wall is open over the supply's
 voltage trimmer and LED. X14 is the proof-load lever: a plate bolted to the RS03's output, or the RS02's, for a moment
@@ -32,21 +32,37 @@ AXIS_Z = 150.0
 BAR = (1.0 * 25.4, 0.25 * 25.4)
 """Lever bar section: 1 x 1/4 in 6061 flat, what a US store sells (R3-BP-8). The slot is cut 0.3 mm wider."""
 BAR_WIDTH, BAR_THICKNESS = BAR
-ADAPTER = 12.2
-"""X02's thickness above the output flange. Its screws clamp the 6.2 mm floor left under the bar's slot (exact
-31 x 0.2 mm FDM layers, giving >= MIN_BOTTOM_GAP = 0.2 mm clearance even under 2 * PRINT_TOL on X02+X10->RS06)."""
+OUTPUT_FLOOR = 6.2
+"""X02's output-mounting floor above the output flange (exact 31 x 0.2 mm FDM layers, giving >= MIN_BOTTOM_GAP = 0.2 mm
+clearance even under 2 * PRINT_TOL on X02+X10->RS06). All 12 output screw heads and DIN 125 washers seat on this plane."""
+HEAD_CLEARANCE = 5.6
+"""Raised bar-seat pedestal height above OUTPUT_FLOOR (exact 28 x 0.2 mm FDM layers): clears the tallest installed
+output screw head + DIN 125 washer (4.0 + 0.8 + 0.10 tol = 4.90 mm) by 0.80 mm nominal (0.50 mm worst-case even under
+-PRINT_TOL) so the 1 x 1/4 in. bar seats flat on X02's clamp pedestals without colliding with any output bolt (NEON-R15-1)."""
 SLOT_DEPTH = 6.0
-"""Depth of X02's bar slot. The 6.35 mm bar stands 0.35 mm proud, so the clamp screws pull it onto the slot floor,
-leaving 6.2 mm of floor under it for the output screws and M5 heat-set inserts."""
-BAR_INSERT = ADAPTER - SLOT_DEPTH
-"""The floor under the slot, mm: what the heat-set inserts sit in and the most the bar's clamp screws may reach."""
+"""Depth of X02's bar slot above the raised bar-seat pedestals. The 6.35 mm bar stands 0.35 mm proud, so the two M5x12
+clamp screws pull it down solidly onto both pedestals at x = +-24 mm."""
+BAR_SEAT = OUTPUT_FLOOR + HEAD_CLEARANCE
+"""Height of X02's raised bar-seating pedestals above the output flange, mm (11.8 mm)."""
+ADAPTER = BAR_SEAT + SLOT_DEPTH
+"""X02's total height above the output flange, mm (17.8 mm = 6.2 output floor + 5.6 head clearance + 6.0 slot walls)."""
+BAR_INSERT = 6.2
+"""Effective clamp-screw thread room below X02's raised bar seat, mm: keeps M5x12 on a 1.0 mm DIN 125 washer engaging
+4.65 mm inside the 5.8 mm brass heat-set insert seated in the 7.0 mm blind pocket (4.8 mm solid PA6-CF underneath)."""
 INSERT_LENGTH = 5.8
-"""CNC Kitchen's short M5 heat-set insert, M5 x 5.8 mm (Prusa's listing of it, read 2026-11-21). The 7 mm insert listed
-before stood 1 mm out of the 6 mm floor (R4-ST-6)."""
+"""CNC Kitchen's short M5 heat-set insert, M5 x 5.8 mm (Prusa's listing of it, read 2026-11-21). Seated flush with
+X02's raised bar seat (BAR_SEAT = 11.8 mm) inside a 7.0 mm blind pocket (INSERT_POCKET), leaving 1.2 mm flash relief
+and 4.8 mm solid PA6-CF below (R4-ST-6, NEON-R15-1)."""
+INSERT_POCKET = 7.0
+"""Blind depth of X02's M5 insert pockets below BAR_SEAT, mm: 1.2 mm flash/tip clearance past INSERT_LENGTH (5.8 mm)
+while retaining 4.8 mm solid PA6-CF above X02's underside (NEON-R15-1)."""
 INSERT_HOLE = 6.4
 """The hole that insert is pressed into, mm: the figure CNC Kitchen gives for M5, and Xometry's standard-insert table
 for M5 x 0.8 (search of 2026-11-21; the maker's own drawing was not opened, so check it on the bag before printing).
 An M5 tap drill, 4.2 mm, does not let the insert start."""
+X02_BOLT_WELL_DIA = 10.6
+"""Clearance diameter of the open vertical bolt-access wells above OUTPUT_FLOOR on X02, mm: clears DIN 125 M4 washers
+(9.0 mm OD) by 0.80 mm/side and M4 socket heads (7.0 mm) by 1.80 mm/side straight through X02's top face (NEON-R15-1)."""
 FIXTURE = "fixture"
 LEVER = (60.0, 300.0)
 """The proof-load lever X14's width and length. Loaded across the actuator's axis it bends on its 6.35 mm side:
@@ -126,7 +142,7 @@ FOOT_BOSS_Z = FOOT_SLOT_Z + 38.0
 ROLL_GAUGE_SEAT_Z = 8.0
 """Height of X06's seating step above its front hook's bottom edge, mm: sits on L02's wall top at z=30."""
 LEVER_SPACER_OD = 64.0
-"""X02's diameter: it goes down X01's 71 mm bore the same way."""
+"""X02's diameter: it goes down X01's 72 mm bore the same way."""
 
 _CLOCK0 = math.radians(RS02.geometry.output_bolts.first_angle)
 """Exact RS02 clocking offset (16.1 deg) placing RS02 output holes at 0/60/120/180/240/300 deg in XZ — exact 30 deg
@@ -286,7 +302,7 @@ ADAPTERS = {
 }
 """The RS00's ring takes the M3 cone: in the M4 cone the smallest head let an M3x10 pass the bottom of its 5 mm thread
 by 0.17 mm, and no other length engages (R4-ST-5). Its heads may stand 0.36 mm proud: its 50 mm screw circle lies
-inside X01's 71 mm bore, so they touch nothing."""
+inside X01's 72 mm bore, so they touch nothing."""
 """The EL05 has no adapter: its output sits flush with its mounting face, so it needs a rear mount instead."""
 
 
@@ -319,24 +335,42 @@ def mount_plate() -> Part:
 
 
 def lever_adapter() -> Part:
-    """A disc on the output with a slot that the flat bar lies in, clamped by two screws."""
-    thickness = ADAPTER
-    top = RS03.geometry.output_height + thickness
-    disc = b.cylinder(
-        b.at(F_MOUNT, (0.0, 0.0, RS03.geometry.output_height)), b.at(F_MOUNT, (0.0, 0.0, top)), 64.0
-    )
-    y_top = float(b.at(F_MOUNT, (0.0, 0.0, top))[1])
+    """Stepped lever adapter on the output: all 12 M4 output screw holes (RS03 + RS02/RS06/X12 patterns) seat on a
+    6.2 mm output floor inside an open central bolt bay (zero blind caps, >= 0.80 mm radial clearance around every
+    9.0 mm DIN 125 washer straight out the top), while the 1 x 1/4 in. flat bar seats 5.6 mm higher on twin clamp
+    pedestals at x = +-24 mm (0.80 mm nominal / 0.50 mm worst-case above the tallest M4 head + washer) guided by four
+    6.0 mm-tall slot walls and clamped by two M5x12 screws into M5 x 5.8 mm brass heat-set inserts (NEON-R15-1)."""
+    y_under = float(b.at(F_MOUNT, (0.0, 0.0, RS03.geometry.output_height))[1])
+    y_output_seat = y_under + OUTPUT_FLOOR
+    y_bar_seat = y_under + BAR_SEAT
+    y_top = y_under + ADAPTER
+    disc = b.cylinder((0.0, y_under, AXIS_Z), (0.0, y_top, AXIS_Z), LEVER_SPACER_OD)
+    # Bar slot above the raised clamp pedestals (leaves 0.15 mm/side clearance on the 25.4 mm bar).
     slot = b.box(
-        (-40.0, y_top - SLOT_DEPTH, AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
+        (-40.0, y_bar_seat, AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
     )
+    # Open central bolt bay above OUTPUT_FLOOR straight through the top face:
+    # - Rounded central window clears RS03 (0, +-15.2) and RS02 (+-6.0, +-10.39) washers while keeping four 17.8 mm-long
+    #   full-height bar-slot guide walls at |x| >= 11.5 mm and an 11.3 mm continuous outer ring around the perimeter.
+    # - Central Ø34.8 mm cylinder + 12x Ø10.6 mm coaxial bolt wells clear every M4 socket head and DIN 125 washer
+    #   by >= 0.80 mm radially while keeping >= 3.4 mm solid PA6-CF wall all around each Ø6.4 mm M5 insert at x = +-24.
+    rs03_pts = _xz(F_MOUNT, RS03.geometry.output_bolts)
+    bolt_bay = [
+        b.rounded_box((-11.5, y_output_seat, AXIS_Z - 20.7), (11.5, y_top + 1.0, AXIS_Z + 20.7), "y", 5.0),
+        b.cylinder((0.0, y_output_seat, AXIS_Z), (0.0, y_top + 1.0, AXIS_Z), 34.8),
+        *(
+            b.cylinder((px, y_output_seat, pz), (px, y_top + 1.0, pz), X02_BOLT_WELL_DIA)
+            for px, pz in (*rs03_pts, *RS02_ON_X02)
+        ),
+    ]
     cutters = [
         slot,
-        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
-        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
+        *bolt_bay,
+        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + OUTPUT_FLOOR, pins=False),
+        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + OUTPUT_FLOOR, pins=False),
     ]
-    floor = y_top - SLOT_DEPTH
-    for x in (-24.0, 24.0):  # through the floor: the 5.8 mm insert sits 0.4 mm shy of the underside
-        cutters.append(b.cylinder((x, floor + 0.01, AXIS_Z), (x, floor - BAR_INSERT - 0.01, AXIS_Z), INSERT_HOLE))
+    for x in (-24.0, 24.0):  # 7.0 mm blind pocket below y_bar_seat: 1.2 mm flash relief past 5.8 mm insert, 4.8 mm solid floor
+        cutters.append(b.cylinder((x, y_bar_seat + 0.01, AXIS_Z), (x, y_bar_seat - INSERT_POCKET, AXIS_Z), INSERT_HOLE))
     return Part(
         "X02",
         "Lever arm adapter",
@@ -347,9 +381,12 @@ def lever_adapter() -> Part:
         prototype="PA6-CF print",
         sided=False,
         notes=(
-            "Print flat, slot up, 100% infill.",
-            f"Fit two M5 x {INSERT_LENGTH:g} mm heat-set inserts in the {INSERT_HOLE:g} mm holes in the slot floor, flush "
-            "with it and not proud of the underside. The flat bar is drilled 5.5 mm at 48 mm centres.",
+            "Print flat, slot up, 100% infill (zero overhangs: stepped central bolt bay opens straight up).",
+            f"Bolt X02 to the actuator output first through the {OUTPUT_FLOOR:g} mm output floor (all 12 M4 holes open "
+            "through the top bay with full DIN 125 washer clearance), then seat the flat bar on the raised pedestals "
+            f"{HEAD_CLEARANCE:g} mm above the output floor (clearing every installed M4 head and washer).",
+            f"Fit two M5 x {INSERT_LENGTH:g} mm heat-set inserts in the {INSERT_HOLE:g} mm blind pockets ({INSERT_POCKET:g} mm "
+            "deep) in the raised bar-seat pedestals, flush with the bar seat. The flat bar is drilled 5.5 mm at 48 mm centres.",
         ),
     )
 
@@ -737,8 +774,10 @@ def build() -> Assembly:
         proof_spacer(),
         proof_spacer_rs02(),
     ]
-    under_bar = ADAPTER - SLOT_DEPTH
+    under_bar = OUTPUT_FLOOR
     counterbore = b.SCREWS["M3"].head_height + 0.4
+    from cad import leg as _leg
+    from cad import waist as _waist
     out.fasteners += [
         Fastener(
             # Adapter rings X07/X08/X09 are tapped through on the 98 mm BCD (4 mm outside RS06/RS02 housings, into open air).
@@ -969,6 +1008,27 @@ def build() -> Assembly:
             sided=False,
             torque_nm="n/a",
             threadlocker="none",
+        ),
+        # Order-2 thermal gate C4b buys one L03_L and one L08_L (bom/items.yaml: thermal-plates) before order 4;
+        # provision their exact 4.064 mm plate housing screws in order 2 so C4b never substitutes order 1's M4x12
+        # (which bottoms -0.088 mm past RS03's 8.0 mm blind thread floor on thin L03_L; NEON-R15-3).
+        Fastener(
+            b.body_screw(RS03, _leg.PLATE, plate_tol=_waist.plate_tol(_leg.PLATE)),
+            len(RS03.geometry.body_bolts.points()),
+            "C4b thermal test RS03 body to L03_L",
+            sided=False,
+            order=2,
+            torque_nm=b.M4_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
+        ),
+        Fastener(
+            b.body_screw(RS06, _leg.PLATE, plate_tol=_waist.plate_tol(_leg.PLATE)),
+            len(RS06.geometry.body_bolts.points()),
+            "C4b thermal test RS06 body to L08_L",
+            sided=False,
+            order=2,
+            torque_nm=b.M3_HOUSING_TORQUE,
+            threadlocker="Loctite 243",
         ),
     ]
     return out

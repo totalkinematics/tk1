@@ -22,7 +22,7 @@ def _dowelled_parts() -> dict[str, float]:
     """Part ID to dowel diameter, for every part across all orders that a dowel fastener names."""
     found: dict[str, float] = {}
     for fastener in assembly.everything().fasteners:
-        pin = re.match(r"ISO 2338 dowel pin (\d+(?:\.\d+)?) m6", fastener.spec)
+        pin = re.match(r"(?:ISO 2338|ISO 8734 hardened) dowel pin (\d+(?:\.\d+)?) m6", fastener.spec)
         if not pin:
             continue
         for part_id in re.findall(r"\b[A-Z]\d\d\b", fastener.use):
@@ -244,7 +244,25 @@ def test_dowel_hole_tolerances_and_c3_rs00_gate_reconciled() -> None:
         # Undersized 4 h8 (max deviation 0.000 mm) eliminates worst-case interference at lo=0.0.
         assert lo - 0.0 >= 0.0
 
-    # Verify 2-pin round+slot fallback shear & bearing margins at peak torque (RS00, RS06, RS03, RS02).
+    # Verify 3-pin nominal shear & 2-pin round+slot fallback shear/bearing margins using SOURCED standard allowables
+    # (OPUS-R15-3: ISO 2338 unhardened <= 120 MPa at SF=2.0; ISO 8734 hardened <= 300 MPa at SF=2.0).
+    from cad import leg
+
+    assert b.DOWEL_SHEAR_ALLOW_MPA == {"ISO 2338": 120.0, "ISO 8734": 300.0}
+    leg_loc_all = leg.build(
+        locate_hip_yaw=True,
+        locate_hip_roll=True,
+        locate_hip_pitch=True,
+        locate_knee=True,
+        locate_ankle_pitch=True,
+        locate_rs00=True,
+    )
+    loc_dowel_std = {
+        "RS00": next(f.spec.standard for f in leg_loc_all.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and "ankle roll" in f.use),
+        "RS06": next(f.spec.standard for f in leg_loc_all.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and "ankle pitch" in f.use),
+        "RS03": next(f.spec.standard for f in leg_loc_all.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and "knee" in f.use),
+        "RS02": next(f.spec.standard for f in leg_loc_all.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and "hip yaw" in f.use),
+    }
     for act, mat_t, yield_mpa in (
         (RS00, 0.125 * 25.4, 193.0),
         (RS06, 0.160 * 25.4, 276.0),
@@ -254,15 +272,26 @@ def test_dowel_hole_tolerances_and_c3_rs00_gate_reconciled() -> None:
         pins = act.geometry.output_pins
         assert pins is not None
         r_m = pins.pcd / 2000.0
+        area = math.pi / 4.0 * pins.diameter**2
+        # 3-pin nominal mode (ISO 2338 unhardened): every joint clears 120 MPa allowable.
+        shear_3pin = (act.peak_torque / (3.0 * r_m)) / area
+        assert shear_3pin < b.DOWEL_SHEAR_ALLOW_MPA["ISO 2338"], (act.model, shear_3pin)
+        # 2-pin round+slot fallback mode: lookup allowable from actual FastenerSpec.standard!
         force_2pin = act.peak_torque / (math.sqrt(3.0) * r_m)
-        shear_mpa = force_2pin / (math.pi / 4.0 * pins.diameter**2)
-        bearing_mpa = force_2pin / (pins.diameter * mat_t)
-        assert shear_mpa < 200.0 and bearing_mpa < 0.55 * yield_mpa, (act.model, shear_mpa, bearing_mpa)
+        shear_2pin = force_2pin / area
+        bearing_2pin = force_2pin / (pins.diameter * mat_t)
+        std = loc_dowel_std[act.model]
+        allow_mpa = b.DOWEL_SHEAR_ALLOW_MPA[std]
+        assert shear_2pin < allow_mpa and bearing_2pin < 0.55 * yield_mpa, (act.model, std, shear_2pin, allow_mpa, bearing_2pin)
+        if act.model in ("RS03", "RS06"):
+            # Unhardened ISO 2338 fails on 2-pin RS03 (181 MPa) and RS06 (138 MPa), requiring hardened ISO 8734.
+            assert shear_2pin > b.DOWEL_SHEAR_ALLOW_MPA["ISO 2338"] and std == "ISO 8734", (act.model, std, shear_2pin)
 
-    # Verify BOM buys 4.00-4.05 mm pin gauges, two 3.4 mm alignment shanks, and a 3.0 mm transfer punch.
+    # Verify BOM buys 4.00-4.05 mm pin gauges, two 3.4 mm alignment shanks, deep-throat C-clamps, and 3.0 mm transfer punch.
     items = {i["key"]: i for i in yaml.safe_load((export.REPO / "bom" / "items.yaml").read_text())["items"]}
     assert "4.00 to 4.05 mm" in items["tools"]["name"] and "3.00 to 3.05 mm" in items["tools"]["name"]
     assert "two 3.4 mm bits" in items["hand-tools"]["name"] and "3.0 mm transfer punch" in items["hand-tools"]["name"]
+    assert "deep-throat" in items["hand-tools"]["name"] and "bridge bar" in items["hand-tools"]["name"]
 
     build_md = (export.REPO / "docs" / "build.md").read_text()
     flat_build = " ".join(build_md.split())
@@ -277,8 +306,34 @@ def test_dowel_hole_tolerances_and_c3_rs00_gate_reconciled() -> None:
     assert "temporarily bolt **un-reamed** `2.8 mm` `L13` onto the **outboard" not in flat_build, (
         "NEON-R14-1: bare M3 clamping on L13+L14 remains in docs/build.md"
     )
+    # CARBON-R15-3: impossible W06 C-clamping through Ø26 mm wheel lightening windows removed.
+    assert "through the `Ø26 mm`" not in flat_build and "through the Ø26 mm" not in flat_build, (
+        "CARBON-R15-3: impossible W06 C-clamping through Ø26 mm windows remains in docs/build.md"
+    )
+    assert "deep-throat (`>= 80 mm` throat) C-clamps" in flat_build
+    # OPUS-R15-3: non-existent "ISO 2338 4 g6" removed; hardened ISO 8734 required for 4 mm 2-pin fallback.
+    assert "ISO 2338 `4 h8` (`3.982..4.000 mm`) or `4 g6`" not in flat_build
+    assert "ISO 2338 `4 h8` / `4 g6`" not in flat_build
+    assert "ISO 2338 4 g6" not in flat_build
+    assert "hardened ISO 8734 `4 m6`" in flat_build
+    # OPUS-R15-4: parse C3 keep-three-pins thresholds for 4 mm & 3 mm and prove >= d + DOWEL_M6[d][1] + 0.030 mm.
+    m4 = re.search(r"4 mm` output pin holes.*?gauge `>= (\d+\.\d+) mm`", flat_build)
+    m3 = re.search(r"at least `0\.03 mm` \(hole `>= (\d+\.\d+) mm`", flat_build)
+    assert m4 and m3, "OPUS-R15-4: missing 4 mm / 3 mm keep-three-pins thresholds in docs/build.md"
+    assert float(m4.group(1)) >= 4.0 + b.DOWEL_M6[4.0][1] + 0.030 - 1e-9, (
+        f"OPUS-R15-4: 4 mm threshold {m4.group(1)} mm gives < 0.030 mm clearance over max 4 m6 ({4.0 + b.DOWEL_M6[4.0][1]:.3f})"
+    )
+    assert float(m3.group(1)) >= 3.0 + b.DOWEL_M6[3.0][1] + 0.030 - 1e-9, (
+        f"OPUS-R15-4: 3 mm threshold {m3.group(1)} mm gives < 0.030 mm clearance over max 3 m6 ({3.0 + b.DOWEL_M6[3.0][1]:.3f})"
+    )
+    # OPUS-R15-5: torque list accounts for 2-pin locate_rs00 mode.
+    assert "three through-dowels (two in `locate_rs00` mode)" in flat_build
+    # OPUS-R15-2 & CARBON-R15-3: banked far-end transfer-punch & centred [-0.15, +0.15] mm slot wording everywhere.
     assert "two opposite `3.4 mm` drill-bit shanks" in flat_build and "C-clamps" in flat_build
     assert "3.0 mm` transfer punch" in flat_build and "never spin a drill bit or reamer inside" in flat_build.lower()
+    assert flat_build.count("far end of") >= 4 and flat_build.count("[-0.15, +0.15] mm") >= 4, (
+        "OPUS-R15-2: banked far-end transfer-punch & centred [-0.15, +0.15] mm slot instruction must appear in §4, wheels, foot, and C3"
+    )
     assert "outboard `+X` face" in build_md and "rear tab" in build_md, "NEON-R13-1: L14 outboard drill-press access missing"
     assert "pitch mismatch" in flat_build.lower(), "OPUS-R13-4: recovery prose must cover pitch mismatch"
 
@@ -334,7 +389,8 @@ def test_r15_rs00_locate_fallback_end_to_end() -> None:
             assert "Locating slot (1x)" in labels and "Round dowel pilot (1x)" in labels and "Free pin hole (1x)" in labels, (pid, rows)
         else:
             # Laser/sheet parts plug round #1, locating slot #2, AND free hole #3 solid in fab_solid and unfolded DXF.
-            assert any("transfer punch" in n and "never spin a drill" in n for n in notes), (pid, notes)
+            assert any("transfer punch" in n and "far end" in n and "never spin a drill" in n for n in notes), (pid, notes)
+            assert any("[-0.15, +0.15] mm" in n for n in part.notes), (pid, part.notes)
             assert part.sheet is not None
             flat = unfold(plain_holes(fab), part.sheet)
             # Check no 2.8/3.0/3.03/3.2 mm dowel circle or slot arc leaked into the flat pattern.
@@ -352,4 +408,98 @@ def test_r15_rs00_locate_fallback_end_to_end() -> None:
     foot_ids = {p.id for p in foot_fb.parts}
     swapped_parts = [p for p in robot_asm.parts if p.id not in foot_ids] + list(foot_fb.parts)
     swapped = assembly.Assembly(parts=swapped_parts, components=robot_asm.components, fasteners=robot_asm.fasteners)
+    assert check.bolt_problems(assembly.place(swapped)) == []
+
+
+def test_r16_4mm_leg_locate_fallback_and_multi_slot_pdf_callouts() -> None:
+    """NEON-R15-4 & CARBON-R15-2: per-joint 4 mm leg `locate_*` fallbacks (single-joint RS06-only mixed L06,
+    mixed hip-pitch/knee distinct L05/L16 dedup, and all-joint 2-slot L02 & L06) work end-to-end across fab_solid,
+    export._unique_parts, export._dowel_notes (hardened ISO 8734, zero false 'screws carry the torque'),
+    render._extract_callout_rows (individual slot centers — NEVER averaged mid-air midpoints — and preserved 4 H7
+    zero-pin pilots + L01 4 mm blind depth), dowel counts, and cad.check.bolt_problems()."""
+    from cad import check, leg
+    from cad.lib.render import _extract_callout_rows
+
+    # 1. Single-joint RS06-only fallback (40% of RS06's +0.05/0 band): L06 has 1 3-pin circle + 1 located circle.
+    rs06_only = leg.build(locate_ankle_pitch=True)
+    export._unique_parts(rs06_only.parts)
+    l06_mix = next(p for p in rs06_only.parts if p.id == "L06")
+    l12_loc = next(p for p in rs06_only.parts if p.id == "L12")
+    assert l06_mix.dowel_located == (False, True) and l06_mix.dowel_torque is True
+    assert l12_loc.dowel_located is True and l12_loc.dowel_torque is True
+    mix_notes = export._dowel_notes(l06_mix)
+    assert len(mix_notes) == 2 and all("screws carry the torque" not in n for n in mix_notes), mix_notes
+    assert any("3" in n and "all three dowel holes" in n for n in mix_notes)
+    assert any("slot" in n and "ISO 8734" in n and "carry the joint's peak torque" in n for n in mix_notes)
+    mix_rows = _extract_callout_rows(l06_mix, l06_mix.fab_solid)
+    mix_by_feat = {r[0]: r for r in mix_rows}
+    assert "Locating slot (1x)" in mix_by_feat
+    assert "Round dowel pilot (1x)" in mix_by_feat
+    assert "Free pin hole (1x)" in mix_by_feat
+    assert "3-pin dowel pilots (3x)" in mix_by_feat
+    # Ankle slot sits near z = -220..-226 (never averaged with knee z = 0).
+    assert "-226" in mix_by_feat["Locating slot (1x)"][2] or "-220" in mix_by_feat["Locating slot (1x)"][2]
+
+    # 2. Mixed hip_pitch vs knee (locate_hip_pitch=True, locate_knee=False): distinct L05/L16 avoids _unique_parts clash.
+    mixed_l05 = leg.build(locate_hip_pitch=True, locate_knee=False)
+    unique_ids = {p.id for p, _ in export._unique_parts(mixed_l05.parts)}
+    assert {"L05", "L16"} <= unique_ids
+
+    # 3. All 4 mm leg joints switched to 2-pin locate=True: 2-slot L02 & L06 emit TWO distinct slot centers,
+    #    and L01 (4 mm blind) & L02 retain their standalone 4 H7 zero-pin pilot callout & blind depth.
+    all_loc = leg.build(
+        locate_hip_yaw=True,
+        locate_hip_roll=True,
+        locate_hip_pitch=True,
+        locate_knee=True,
+        locate_ankle_pitch=True,
+    )
+    export._unique_parts(all_loc.parts)
+    by_id = {p.id: p for p in all_loc.parts}
+
+    # L01: 1 located slot + 1 round F7 pilot + 1 free hole + 1 standalone blind 4 H7 zero-pin pilot (depth 4 mm!).
+    l01_rows = {r[0]: r for r in _extract_callout_rows(by_id["L01"], by_id["L01"].fab_solid)}
+    assert "Locating slot (1x)" in l01_rows
+    assert "Round dowel pilot (1x)" in l01_rows
+    assert "Free pin hole (1x)" in l01_rows
+    assert "4 H7 zero-pin pilot (1x)" in l01_rows
+    assert "depth 4 mm" in l01_rows["4 H7 zero-pin pilot (1x)"][1]
+    assert "(-40.0, -25.0," in l01_rows["4 H7 zero-pin pilot (1x)"][2]
+
+    # L02: 2 distinct slots (hip pitch & hip roll) + 2 round F7 pilots + 1 standalone 4 H7 zero-pin + 19 H7 bore!
+    l02_rows = {r[0]: r for r in _extract_callout_rows(by_id["L02"], by_id["L02"].fab_solid)}
+    assert "Locating slot (2x)" in l02_rows
+    assert l02_rows["Locating slot (2x)"][2].startswith("Centres (") and l02_rows["Locating slot (2x)"][2].count("(") == 2
+    assert "(-29.84," not in l02_rows["Locating slot (2x)"][2], "slot centers must never be averaged into mid-air"
+    assert "Round dowel pilot (2x)" in l02_rows
+    assert "Free pin hole (2x)" in l02_rows
+    assert "4 H7 zero-pin pilot (1x)" in l02_rows
+    assert "19 H7 bore pilot (1x)" in l02_rows
+
+    # L06: 2 distinct slots (knee z≈0 and ankle z≈-226) — NEVER averaged to mid-shin z≈-111..-120!
+    l06_rows = {r[0]: r for r in _extract_callout_rows(by_id["L06"], by_id["L06"].fab_solid)}
+    assert "Locating slot (2x)" in l06_rows
+    slot_loc = l06_rows["Locating slot (2x)"][2]
+    assert slot_loc.startswith("Centres (") and slot_loc.count("(") == 2
+    assert "-111" not in slot_loc and "-119" not in slot_loc and "-120" not in slot_loc, slot_loc
+    assert "Round dowel pilot (2x)" in l06_rows and "Free pin hole (2x)" in l06_rows
+
+    # Every 4 mm leg output dowel drops to 2/side and upgrades to hardened ISO 8734.
+    dowel_4mm = [
+        f
+        for f in all_loc.fasteners
+        if not f.loose and isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and f.spec.diameter == 4.0
+    ]
+    assert len(dowel_4mm) == 5
+    for f in dowel_4mm:
+        assert f.count == 2 and f.spec.standard == "ISO 8734", (f.use, f.count, f.spec)
+
+    # Full robot bolt_problems passes with all 4 mm leg joints in locate=True mode!
+    robot_asm = assembly.robot()
+    leg_ids = {p.id for p in all_loc.parts}
+    swapped = assembly.Assembly(
+        parts=[p for p in robot_asm.parts if p.id not in leg_ids] + list(all_loc.parts),
+        components=robot_asm.components,
+        fasteners=robot_asm.fasteners,
+    )
     assert check.bolt_problems(assembly.place(swapped)) == []

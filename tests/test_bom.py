@@ -248,3 +248,48 @@ def test_every_torque_in_build_md_is_covered_by_a_bom_torque_tool() -> None:
     assert "ISO 2768-m (±0.10 mm)" not in bom.ITEMS.read_text(), "CARBON-R12-1: flat ±0.10 mm ISO 2768-m claim in items.yaml"
     assert "ISO 2768-m (±0.10 mm)" not in bom_csv, "CARBON-R12-1: flat ±0.10 mm ISO 2768-m claim in bom.csv"
 
+
+@pytest.mark.cad
+def test_c4b_order2_fasteners_and_blind_thread_clearance_across_orders() -> None:
+    """NEON-R15-3: Order-2 thermal gate C4b buys its own 8x ISO 10642 M4x10 (L03_L -> RS03) and 8x ISO 10642 M3x10
+    (L08_L -> RS06) housing screws in order_2 without altering qty_legged, never forcing substitution of order 1's
+    M4x12 (which bottoms -0.088 mm past RS03's 8.0 mm blind thread floor on thin 4.064 mm L03_L)."""
+    import csv
+
+    from cad import assembly, leg, waist
+    from cad.lib import build as b
+    from spec.actuators import RS03, RS06
+
+    with bom.FASTENERS_CSV.open() as handle:
+        rows = {row["fastener"]: row for row in csv.DictReader(handle)}
+
+    m4x10 = rows["ISO 10642 M4x10 flat head, 10.9"]
+    m3x10 = rows["ISO 10642 M3x10 flat head, 10.9"]
+    assert int(m4x10["order_2"]) >= 8, f"NEON-R15-3: C4b M4x10 missing from order_2: {m4x10}"
+    assert int(m3x10["order_2"]) >= 8, f"NEON-R15-3: C4b M3x10 missing from order_2: {m3x10}"
+    assert int(m4x10["qty_legged"]) == 48, "C4b bench test screws must not inflate robot qty_legged mass"
+    assert "C4b thermal test RS03 body to L03_L" in m4x10["used_for"]
+    assert "C4b thermal test RS06 body to L08_L" in m3x10["used_for"]
+
+    # Prove Order 1's M4x12 bottoms out on thin -0.1524 mm L03_L, while Order 2's M4x10/M3x10 clear by >= BOTTOM_CLEARANCE
+    # even at simultaneous worst-case smallest ISO 10642 head, +js15 length, and -0.1524 mm ASTM B209 plate thickness.
+    l03_tol = waist.plate_tol(leg.PLATE)
+    m4x12_worst = b.flat_head_reach("M4", 12, leg.PLATE, cone=None, plate_tol=l03_tol)
+    m4x10_worst = b.flat_head_reach("M4", 10, leg.PLATE, cone=None, plate_tol=l03_tol)
+    assert m4x12_worst > RS03.geometry.body_bolts.depth, "M4x12 bottoms past RS03 8.0 mm floor on thin L03_L"
+    assert RS03.geometry.body_bolts.depth - m4x10_worst >= b.BOTTOM_CLEARANCE, (
+        RS03.geometry.body_bolts.depth,
+        m4x10_worst,
+    )
+
+    m3x10_worst = b.flat_head_reach("M3", 10, leg.PLATE, cone=None, plate_tol=l03_tol)
+    assert RS06.geometry.body_bolts.depth - m3x10_worst >= b.BOTTOM_CLEARANCE, (
+        RS06.geometry.body_bolts.depth,
+        m3x10_worst,
+    )
+
+    # Every bench/C1-C4b fixture fastener must be ordered in order 1 or 2 (never deferred to order 3 or 4).
+    for f in assembly.fixtures().fasteners:
+        assert f.order in (1, 2), f"bench/test fastener deferred past order 2: {f.use!r} -> order {f.order}"
+        assert int(rows[f.spec][f"order_{f.order}"]) >= f.count, (f.spec, f.order, f.count)
+

@@ -278,7 +278,7 @@ def test_x02_output_screw_holes_run_clear_from_the_flange_to_the_slot_floor(mode
         f"the {model} output face must meet X02's underside, where X02 sits on the RS03"
     )
     solid = x_bench.lever_adapter().solid
-    floor = g.output_height + x_bench.ADAPTER - x_bench.SLOT_DEPTH
+    floor = g.output_height + x_bench.OUTPUT_FLOOR
     clearance = b.SCREWS[g.output_bolts.thread].clearance
     for x, y in g.output_bolts.points():
         start, end = b.at(frame, (x, y, g.output_height + 0.05)), b.at(frame, (x, y, floor - 0.05))
@@ -334,7 +334,7 @@ def test_a_spacer_brings_its_output_to_x02s_rs02_holes(model: str) -> None:
     box = spacer.BoundingBox()
     assert box.ymin == pytest.approx(adapter.output_face) and box.ymax == pytest.approx(x.X02_PLANE)
     clearance = b.SCREWS["M4"].clearance - 0.1
-    floor = x.X02_PLANE + x.ADAPTER - x.SLOT_DEPTH
+    floor = x.X02_PLANE + x.OUTPUT_FLOOR
     assert _probe_volume(spacer, out, adapter.output_face + 0.05, x.X02_PLANE - 0.05, clearance) < 1e-6
     assert _probe_volume(x.lever_adapter().solid, out, x.X02_PLANE + 0.05, floor - 0.05, clearance) < 1e-6
 
@@ -354,9 +354,115 @@ def test_the_rs00_converter_takes_x02_on_the_rs02_pattern() -> None:
     top = x.X02_PLANE
     assert _probe_volume(converter, x.RS02_ON_X02, top - x.CONVERTER_TAP + 0.05, top - 0.05, tap - 0.1) < 1e-6
     assert x._web(rs00, m3.head, x.RS02_ON_X02, tap) >= 1.5, "a counterbore runs into a thread"
-    floor = top + x.ADAPTER - x.SLOT_DEPTH
+    floor = top + x.OUTPUT_FLOOR
     clearance = b.SCREWS["M4"].clearance - 0.1
     assert _probe_volume(x.lever_adapter().solid, x.RS02_ON_X02, top + 0.05, floor - 0.05, clearance) < 1e-6
+
+
+@pytest.mark.cad
+def test_x02_full_3d_brep_assembly_clearance_across_all_four_actuators() -> None:
+    """NEON-R15-1: exhaustive 3D B-Rep interference check verifying X02 + installed output screw shanks/heads/washers
+    + vertical installation/driver corridor + seated 25.4 x 6.35 mm bar + M5 x 5.8 mm brass inserts + M5x12 clamp
+    screws on DIN 125 washers across ALL 4 adapted bench actuators (RS03, RS02+X11, RS06+X10, RS00+X12) with
+    0.000 mm3 overlap."""
+    from cad import bench as x
+    from cad.lib import build as b
+    from spec.actuators import RS06
+
+    x02 = x.lever_adapter().solid
+    assert len(x02.Solids()) == 1 and x02.isValid()
+    y_under = x.X02_PLANE
+    y_output_seat = y_under + x.OUTPUT_FLOOR
+    y_bar_seat = y_under + x.BAR_SEAT
+    y_top = y_under + x.ADAPTER
+
+    # Seated 1 x 1/4 in. (25.4 x 6.35 mm) lever bar resting on X02's raised clamp pedestals.
+    bar_solid = b.box(
+        (-250.0, y_bar_seat, x.AXIS_Z - x.BAR_WIDTH / 2.0),
+        (250.0, y_bar_seat + x.BAR_THICKNESS, x.AXIS_Z + x.BAR_WIDTH / 2.0),
+    )
+    bar_drilled = b.cut(
+        bar_solid,
+        [
+            b.cylinder((px, y_bar_seat - 0.5, x.AXIS_Z), (px, y_bar_seat + x.BAR_THICKNESS + 0.5, x.AXIS_Z), 5.5)
+            for px in (-24.0, 24.0)
+        ],
+    )
+    assert x02.intersect(bar_drilled).Volume() < 1e-6, "seated 25.4 x 6.35 mm flat bar clashes with X02"
+
+    # Fastener specs per adapted actuator stack.
+    specs = {f.use: f.spec for f in x.build().fasteners}
+    stacks = [
+        ("RS03", x._xz(x.F_MOUNT, RS03.geometry.output_bolts), specs["X02 to the RS03 output"]),
+        ("RS02+X11", x.RS02_ON_X02, specs["X02 through X11 to the RS02 output"]),
+        ("RS06+X10", x.RS02_ON_X02, specs["X02 through X10 to the RS06 output"]),
+        ("RS00+X12", x.RS02_ON_X02, specs["X02 to X12"]),
+    ]
+    m4_head_d = 7.0
+    m4_head_h = b.SCREWS["M4"].head_height  # 4.0 mm
+    m4_wash_d = b.WASHER_OD["M4"]  # 9.0 mm
+    m4_wash_t = b.WASHER_THICKNESS["M4"]  # 0.8 mm
+    for label, pts, spec in stacks:
+        has_washer = spec.washers > 0
+        wash_h = m4_wash_t if has_washer else 0.0
+        for px, pz in pts:
+            shank = b.cylinder((px, y_under + 0.02, pz), (px, y_output_seat - 0.02, pz), 4.0)
+            assert x02.intersect(shank).Volume() < 1e-6, f"{label} shank at ({px:.2f}, {pz:.2f}) clashes with X02"
+            if has_washer:
+                washer = b.cylinder((px, y_output_seat + 0.01, pz), (px, y_output_seat + wash_h, pz), m4_wash_d)
+                assert x02.intersect(washer).Volume() < 1e-6, f"{label} washer at ({px:.2f}, {pz:.2f}) clashes with X02"
+                assert bar_drilled.intersect(washer).Volume() < 1e-6, (
+                    f"{label} washer at ({px:.2f}, {pz:.2f}) clashes with bar"
+                )
+            head = b.cylinder(
+                (px, y_output_seat + wash_h + 0.01, pz), (px, y_output_seat + wash_h + m4_head_h, pz), m4_head_d
+            )
+            assert x02.intersect(head).Volume() < 1e-6, f"{label} M4 head at ({px:.2f}, {pz:.2f}) clashes with X02"
+            assert bar_drilled.intersect(head).Volume() < 1e-6, (
+                f"{label} M4 head at ({px:.2f}, {pz:.2f}) clashes with seated bar"
+            )
+            # Straight-up insertion/driver corridor from y_output_seat past y_top (zero blind caps, full radial washer margin).
+            corridor_d = (m4_wash_d if has_washer else m4_head_d) + 0.6
+            corridor = b.cylinder((px, y_output_seat + 0.02, pz), (px, y_top + 10.0, pz), corridor_d)
+            assert x02.intersect(corridor).Volume() < 1e-6, (
+                f"{label} vertical bolt/washer access corridor at ({px:.2f}, {pz:.2f}) blocked by X02"
+            )
+        # Positive nominal (>= 0.70 mm) and worst-case (>= 0.50 mm under +0.10 washer tol & -PRINT_TOL) bar-to-head gap.
+        nom_gap = y_bar_seat - (y_output_seat + wash_h + m4_head_h)
+        worst_gap = nom_gap - (b.WASHER_TOL["M4"] if has_washer else 0.0) - x.PRINT_TOL
+        assert nom_gap >= 0.70 and worst_gap >= 0.50, (label, nom_gap, worst_gap)
+
+    # Verify M5 brass inserts sit cleanly in 7.0 mm blind pockets with >= 3.0 mm radial wall & >= 4.0 mm solid floor,
+    # and M5x12 clamp screws on DIN 125 M5 washers achieve >= 4.0 mm safe engagement inside the 5.8 mm inserts.
+    clamp_spec = specs["flat bar to X02"]
+    m5_len = int(clamp_spec.length)
+    m5_wash_t = b.WASHER_THICKNESS["M5"] if clamp_spec.washers else 0.0
+    reach = m5_len - x.BAR_THICKNESS - m5_wash_t
+    assert 4.0 <= reach <= x.INSERT_LENGTH - 0.5, (clamp_spec, reach)
+    assert x.BAR_SEAT - x.INSERT_POCKET >= 4.0, "solid PA6-CF underside under blind M5 insert pocket must be >= 4.0 mm"
+    for px in (-24.0, 24.0):
+        insert = b.cylinder((px, y_bar_seat - x.INSERT_LENGTH, x.AXIS_Z), (px, y_bar_seat - 0.02, x.AXIS_Z), x.INSERT_HOLE - 0.05)
+        assert x02.intersect(insert).Volume() < 1e-6, f"M5 insert at x={px} blocked"
+        # At least 3.0 mm radial solid PA6-CF wall all around the Ø6.4 mm insert hole.
+        wall_ring = b.cut(
+            b.cylinder((px, y_bar_seat - x.INSERT_LENGTH, x.AXIS_Z), (px, y_bar_seat - 0.1, x.AXIS_Z), x.INSERT_HOLE + 6.0),
+            [b.cylinder((px, y_bar_seat - x.INSERT_LENGTH - 0.1, x.AXIS_Z), (px, y_bar_seat, x.AXIS_Z), x.INSERT_HOLE + 0.1)],
+        )
+        assert x02.intersect(wall_ring).Volume() / wall_ring.Volume() > 0.99, f"M5 insert radial wall < 3.0 mm at x={px}"
+        # Solid PA6-CF floor underneath the 7.0 mm blind pocket down to y_under.
+        under_plug = b.cylinder((px, y_under + 0.1, x.AXIS_Z), (px, y_bar_seat - x.INSERT_POCKET - 0.1, x.AXIS_Z), x.INSERT_HOLE)
+        assert x02.intersect(under_plug).Volume() / under_plug.Volume() > 0.99, f"blind pocket broke underside at x={px}"
+        # Installed M5x12 clamp screw shank + washer + head have 0.000 mm3 overlap with X02 and bar.
+        m5_shank = b.cylinder((px, y_bar_seat - reach, x.AXIS_Z), (px, y_bar_seat + x.BAR_THICKNESS + m5_wash_t, x.AXIS_Z), 5.0)
+        assert bar_drilled.intersect(m5_shank).Volume() < 1e-6
+        assert x02.intersect(m5_shank).Volume() < 1e-6
+        m5_head = b.cylinder(
+            (px, y_bar_seat + x.BAR_THICKNESS + m5_wash_t + 0.01, x.AXIS_Z),
+            (px, y_bar_seat + x.BAR_THICKNESS + m5_wash_t + b.SCREWS["M5"].head_height, x.AXIS_Z),
+            8.5,
+        )
+        assert x02.intersect(m5_head).Volume() < 1e-6 and bar_drilled.intersect(m5_head).Volume() < 1e-6
+    assert RS06.model == "RS06"
 
 
 @pytest.mark.cad

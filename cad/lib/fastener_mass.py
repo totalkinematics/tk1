@@ -192,7 +192,7 @@ _SPACER_RE = re.compile(
     r"(?P<thread>M\d+(?:\.\d+)?) unthreaded (?P<mat>nylon|aluminum) spacer,\s*(?P<length>\d+(?:\.\d+)?) mm"
 )
 _DOWEL_RE = re.compile(
-    r"ISO 2338 dowel pin (?P<dia>\d+(?:\.\d+)?) [a-zA-Z]\d+ x (?P<length>\d+)(?![\d.])"
+    r"(?:ISO 2338|ISO 8734 hardened) dowel pin (?P<dia>\d+(?:\.\d+)?) [a-zA-Z]\d+ x (?P<length>\d+)(?![\d.])"
     r"(?:,\s*used as a removable zero pin)?"
 )
 _SHIM_RE = re.compile(r"DIN 988 shim washer (?P<inner>\d+(?:\.\d+)?) x (?P<outer>\d+(?:\.\d+)?) x (?P<thick>\d+(?:\.\d+)?)")
@@ -256,10 +256,12 @@ def _structured_mass(spec: FastenerSpec) -> float:
             raise ValueError(f"DIN 582 eye nut requires ISO 4017 hex head, got {spec.standard!r} in {spec!r}")
         total += _screw(spec.standard, spec.thread, length, density=density, head_dia=spec.head_dia)
     elif spec.kind == "dowel":
-        if spec.standard != "ISO 2338":
-            raise ValueError(f"FastenerSpec dowel must use standard='ISO 2338', got {spec.standard!r} in {spec!r}")
+        if spec.standard not in ("ISO 2338", "ISO 8734"):
+            raise ValueError(
+                f"FastenerSpec dowel must use standard 'ISO 2338' or 'ISO 8734', got {spec.standard!r} in {spec!r}"
+            )
         if spec.material != "steel":
-            raise ValueError(f"ISO 2338 dowels must be steel, got material={spec.material!r} in {spec!r}")
+            raise ValueError(f"{spec.standard} dowels must be steel, got material={spec.material!r} in {spec!r}")
         if spec.thread:
             raise ValueError(f"FastenerSpec dowel {spec!r} must not specify thread={spec.thread!r}")
         if spec.nut is not None or spec.washers != 0 or spec.head_dia is not None:

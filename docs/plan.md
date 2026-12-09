@@ -20,7 +20,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | | |
 |---|---|
 | Height, width, depth | 1120 mm on straight legs to the top of the phone (1040 mm without it), 432 mm across the shoulders, 244 mm front to back |
-| Mass | 21.8 kg on legs in the CAD: 21.00 kg of parts and 0.80 kg of fasteners, against a budget of 21.88 kg; the parts include 0.45 kg held in reserve for the leg fixes decided for order 4. The top module alone is 9.7 kg |
+| Mass | 21.8 kg on legs in the CAD: 20.99 kg of parts and 0.80 kg of fasteners, against a budget of 21.88 kg; the parts include 0.45 kg held in reserve for the leg fixes decided for order 4. The top module alone is 9.7 kg |
 | Lower modules | Stand, wheeled base or legs. All three hold the waist at the same height, so every view, reach and skill is the same on each |
 | Actuated joints | RobStride actuators: 5 per arm, 6 per leg, or 2 driving wheels |
 | Other joints | Neck pan and tilt, two grippers: Feetech STS3215 bus servos |
@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $9,825 at sellers' prices for the planned build without the wheeled base, $10,576 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,977 landed, $11,746 with tax, and $13,508 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
+| Cost | $9,832 at sellers' prices for the planned build without the wheeled base, $10,583 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,984 landed, $11,753 with tax, and $13,516 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
 
 ### Mass budget
 
@@ -42,7 +42,7 @@ each of which used under half its cap. The fasteners, never counted until then, 
 from the groups whose masses are vendor figures and 0.35 kg back from structure, which stood at 5.50 kg.
 
 On 2026-11-21 the total went to 21.88 kg (Fable R4 R4-ST-4, R3-PW-1). The budget now counts what is decided, not
-only what is drawn. Structure's cap is 5.89 kg: 5.44 kg in the CAD plus a 0.45 kg reserve for the leg fixes decided
+only what is drawn. Structure's cap is 5.89 kg: 5.43 kg in the CAD plus a 0.45 kg reserve for the leg fixes decided
 for order 4 (the pelvis plate at 0.25 in, the hip yaw bracket's flange, ring and web), which
 `spec.robot.STRUCTURE_RESERVE_KG` adds to those parts' masses, so the simulation's link inertias and every gate that
 reads them carry it (0.02 kg moved from head 0.23 -> 0.22 kg and electronics 1.66 -> 1.65 kg to structure 5.87 -> 5.89 kg
@@ -211,7 +211,7 @@ them and changes the following.
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
 | 1. Bench | 1, about $3,160 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 and the legs' spare RS03 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | `sysid.fit` prints PASS or PASS WITH NOTE for the RS02 and the RS03: the fitted actuator model explains the bench step log within 40% of its RMS torque (over 20% is a note, until real logs set the limit), and the RS03 sits inside the ranges the walking policy was trained on. Neither overheats at its stall torque, held until the temperature settles. Regen clamp holds. The proof-load across the axis is on record: 40 N·m on the RS03 and 20 N·m on the RS02 |
-| 2. Top half | 2, about $3,490 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
+| 2. Top half | 2, about $3,500 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
 | 3. Legs | 4, about $3,170 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack, standing between laps until `status` allows the next walk (the ankle pitch's overload allowance, `docs/build.md` section 9). Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $750 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 

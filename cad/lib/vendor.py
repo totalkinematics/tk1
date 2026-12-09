@@ -16,10 +16,20 @@ from functools import cache
 from pathlib import Path
 
 import cadquery as cq
+from OCP.Bnd import Bnd_Box
 from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
 from OCP.GeomAbs import GeomAbs_Cylinder
 
 from spec.actuators import StepPose
+
+
+def exact_box(shape: cq.Shape) -> cq.BoundBox:
+    """Exact analytic B-Rep bounding box (`useTriangulation=False`), independent of whether OCCT tessellation meshes
+    have been attached to the underlying TopoDS_TShape (OPUS-R15-1)."""
+    bbox = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape.wrapped, bbox, False, False)
+    return cq.BoundBox(bbox)
 
 REPO = Path(__file__).resolve().parents[2]
 VENDOR_DIR = REPO / "cad" / "vendor" / "robstride"
@@ -62,7 +72,7 @@ def _axial_cylinders(shape: cq.Shape) -> list[Cylinder]:
         if abs(direction.Z()) < 0.9999:
             continue
         location = cylinder.Location()
-        box = face.BoundingBox()
+        box = exact_box(face)
         found.append(Cylinder(cylinder.Radius(), location.X(), location.Y(), box.zmin, box.zmax))
     return found
 
@@ -133,7 +143,7 @@ def holes_on_circle(pose: StepPose, pcd: float, radius: float, tol: float = 0.15
 def radial_profile(pose: StepPose, step: float = 1.0) -> list[tuple[float, float]]:
     """(z, max radius) samples along the axis, from the vertices and cylinders of the solid."""
     shape = load(pose)
-    box = shape.BoundingBox()
+    box = exact_box(shape)
     slices: dict[int, float] = {}
 
     def note(z: float, r: float) -> None:

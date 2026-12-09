@@ -82,12 +82,14 @@ class Geometry:
     output_height: float
     """Output flange face above the mounting face."""
     front_od: float
-    """Diameter that everything proud of the mounting face fits inside. Bracket bores clear it."""
+    """Diameter of the front boss proud of the mounting face. Bracket bores clear it and `front_fillet`."""
     body_bolts: BoltCircle
     output_bolts: BoltCircle
     output_pins: PinCircle | None
     rear_bolts: BoltCircle | None = None
     """Threaded holes in the rear face, opening at z = -body_length."""
+    front_fillet: float = 0.0
+    """Root fillet radius at the base of the front boss where it meets the mounting face on the vendor STEP, mm."""
 
 
 @dataclass(frozen=True)
@@ -159,6 +161,7 @@ RS03 = Actuator(
         body_bolts=BoltCircle(8, 98.0, 22.5, "M4", 8.0),
         output_bolts=BoltCircle(6, 30.4, 0.0, "M4", 6.0),
         output_pins=PinCircle(3, 30.4, 90.0, 4.0, 7.0, hole_tol=(0.0, 0.10)),
+        front_fillet=0.5,
     ),
 )
 
@@ -191,6 +194,7 @@ RS06 = Actuator(
         body_bolts=BoltCircle(8, 82.0, 22.5, "M3", 8.5),
         output_bolts=BoltCircle(6, 24.0, 30.0, "M4", 6.0, step_depth=4.7),
         output_pins=PinCircle(3, 24.0, 0.0, 4.0, 4.0, hole_tol=(0.0, 0.05)),
+        front_fillet=0.5,
     ),
 )
 
@@ -219,6 +223,7 @@ RS02 = Actuator(
         # measures the order-1 RS02 before order 2 cuts the arm (review 2026-12-01, TKM-1).
         output_bolts=BoltCircle(6, 24.0, 16.1, "M4", 7.0, step_depth=6.0),
         output_pins=PinCircle(3, 24.0, 46.1, 4.0, 5.5, hole_tol=(0.0, 0.10)),
+        front_fillet=1.0,
     ),
 )
 

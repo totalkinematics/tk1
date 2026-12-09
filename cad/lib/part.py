@@ -87,12 +87,13 @@ class Part:
     precision CNC tier and 2D callout PDFs. On laser/sheet parts (L14, W03, W04, W07), dowel holes are omitted (plugged
     solid in STEP and DXF) for transfer-drilling and match-reaming on assembly (struct S-4, OPUS-R3-4, NEON-R4-2,
     CARBON-R4-1, CARBON-R4-2, NEON-R13-1, CARBON-R14-4)."""
-    dowel_located: bool = True
-    """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
+    dowel_located: bool | tuple[bool, ...] = True
+    """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque.
+    May be a per-circle tuple of bools matching `dowel_fit` on two-circle CNC parts (L02, L06; NEON-R15-4, CARBON-R15-2)."""
     dowel_torque: bool | None = None
     """Optional override stating whether the dowels carry peak joint torque. Defaults to `not dowel_located`
     (True for 3-pin torque joints, False for 2-pin locating arm joints A02/A11 where screws carry torque);
-    set True with `dowel_located=True` for C3's 2-pin round+slot RS00 torque-carrying fallback (CARBON-R14-1)."""
+    set True with `dowel_located=True` for C3's 2-pin round+slot torque-carrying fallback (CARBON-R14-1, CARBON-R15-2)."""
     critical_callouts: tuple[tuple[str, str, str], ...] = ()
     """Explicit (feature, dimension_and_tolerance, location) rows emitted onto a 2D CNC callout PDF alongside any
     dowel_fit/reamed rows (e.g. A03/A07 ±0.05 mm EL05 stacks and L10/L11/X12 tapped threads; NEON-R5-3)."""
@@ -101,37 +102,85 @@ class Part:
     dowel_fit is set, ±0.05 mm when ±0.05 callouts are present, or ISO 2768-m length-banded general tolerance for
     thread-only drawings)."""
 
+    @property
+    def dowel_located_flags(self) -> tuple[bool, ...]:
+        """Per-circle located flags aligned 1-to-1 with `self.dowel_fit`."""
+        if isinstance(self.dowel_located, bool):
+            return (self.dowel_located,) * len(self.dowel_fit)
+        return self.dowel_located
+
     def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError(f"Part.id must be a non-empty str, got {self.id!r}")
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"Part.name must be a non-empty str, got {self.name!r} ({self.id!r})")
+        if not isinstance(self.link, str) or not self.link.strip():
+            raise ValueError(f"Part.link must be a non-empty str, got {self.link!r} ({self.id!r})")
+        if not isinstance(self.material, str) or self.material not in DENSITY_KG_PER_MM3:
+            raise ValueError(
+                f"{self.id}: unknown material {self.material!r} (expected one of {sorted(DENSITY_KG_PER_MM3)})"
+            )
         if self.process not in _VALID_PROCESSES:
             raise ValueError(f"Part.process must be one of {_VALID_PROCESSES}, got {self.process!r} ({self.id!r})")
         if isinstance(self.count, bool) or not isinstance(self.count, int) or self.count <= 0:
             raise ValueError(f"Part.count must be a positive int, got {self.count!r} ({self.id!r})")
         if not isinstance(self.sided, bool):
             raise ValueError(f"Part.sided must be bool, got {self.sided!r} ({self.id!r})")
-        if not isinstance(self.dowel_located, bool):
-            raise ValueError(f"Part.dowel_located must be bool, got {self.dowel_located!r} ({self.id!r})")
+        if not isinstance(self.notes, tuple) or not all(isinstance(n, str) for n in self.notes):
+            raise ValueError(f"{self.id}: Part.notes must be tuple[str, ...], got {type(self.notes).__name__}")
+        if not isinstance(self.reamed, tuple):
+            raise ValueError(f"{self.id}: Part.reamed must be tuple[float, ...], got {type(self.reamed).__name__}")
+        if not isinstance(self.dowel_fit, tuple):
+            raise ValueError(
+                f"{self.id}: Part.dowel_fit must be tuple[float, ...], got {type(self.dowel_fit).__name__}"
+            )
+        if not isinstance(self.critical_callouts, tuple) or not all(
+            isinstance(r, tuple) and len(r) == 3 and all(isinstance(c, str) for c in r)
+            for r in self.critical_callouts
+        ):
+            raise ValueError(f"{self.id}: Part.critical_callouts must be tuple[tuple[str, str, str], ...]")
+        if isinstance(self.dowel_located, bool):
+            flags = (self.dowel_located,) * len(self.dowel_fit)
+        elif (
+            isinstance(self.dowel_located, tuple)
+            and len(self.dowel_located) == len(self.dowel_fit)
+            and len(self.dowel_fit) > 0
+            and all(isinstance(v, bool) for v in self.dowel_located)
+        ):
+            flags = self.dowel_located
+        else:
+            raise ValueError(
+                f"Part.dowel_located must be bool or tuple[bool, ...] matching dowel_fit, "
+                f"got {self.dowel_located!r} for dowel_fit={self.dowel_fit!r} ({self.id!r})"
+            )
         if self.dowel_torque is not None and not isinstance(self.dowel_torque, bool):
             raise ValueError(f"Part.dowel_torque must be bool or None, got {self.dowel_torque!r} ({self.id!r})")
+        reamed_vals: list[float] = []
         for d in self.reamed:
-            _check_finite("reamed diameter", d, positive=True)
-        for d in self.dowel_fit:
+            reamed_vals.append(_check_finite("reamed diameter", d, positive=True))
+        if len(set(reamed_vals)) != len(reamed_vals):
+            raise ValueError(f"{self.id}: duplicate diameters in Part.reamed {self.reamed!r}")
+        for d, loc in zip(self.dowel_fit, flags, strict=True):
             val = _check_finite("dowel_fit diameter", d, positive=True)
             if val not in HOLE_F7:
                 raise ValueError(f"{self.id}: unknown dowel_fit diameter {val:g} mm (expected one of {sorted(HOLE_F7)})")
-            if self.dowel_located and val not in LOCATING_SLOT_WIDTH:
+            if loc and val not in LOCATING_SLOT_WIDTH:
                 raise ValueError(f"{self.id}: no locating slot width defined for dowel_fit diameter {val:g} mm")
         if self.dowel_fit and self.process not in ("cnc", "laser", "sheet"):
             raise ValueError(f"{self.id}: dowel_fit is only supported for cnc/laser/sheet parts, got {self.process!r}")
-        if self.process != "cnc" and self.dowel_fit and not set(self.reamed).isdisjoint(self.dowel_fit):
-            overlap = sorted(set(self.reamed) & set(self.dowel_fit))
-            raise ValueError(
-                f"{self.id}: non-CNC part cannot overlap reamed and dowel_fit diameters {overlap} "
-                "(plug_bores would plug the H7 reamed bores too)"
-            )
+        if self.process != "cnc" and self.dowel_fit:
+            if len(set(flags)) > 1:
+                raise ValueError(f"{self.id}: non-CNC part cannot mix located and 3-pin dowel_located flags {flags!r}")
+            if not set(self.reamed).isdisjoint(self.dowel_fit):
+                overlap = sorted(set(self.reamed) & set(self.dowel_fit))
+                raise ValueError(
+                    f"{self.id}: non-CNC part cannot overlap reamed and dowel_fit diameters {overlap} "
+                    "(plug_bores would plug the H7 reamed bores too)"
+                )
         if self.dowel_torque is not None:
             if not self.dowel_fit:
                 raise ValueError(f"{self.id}: dowel_torque requires dowel_fit to be set")
-            if not self.dowel_located and not self.dowel_torque:
+            if any(not loc for loc in flags) and not self.dowel_torque:
                 raise ValueError(f"{self.id}: 3-pin dowel patterns (dowel_located=False) must carry torque")
 
     @property
@@ -139,16 +188,29 @@ class Part:
         """As-cut fabrication solid exported to STEP and DXF: identical to `solid` except H7 bores (and CNC round F7
         dowel bores) are modeled REAM_STOCK undersize for bench reaming, while laser/sheet match-drilled dowel bores
         are plugged solid so they are transfer-drilled and match-reamed on assembly using the un-reamed CNC adapter
-        as the guide (NEON-R4-2, CARBON-R4-1, NEON-R13-1, OPUS-R13-2, CARBON-R14-1, CARBON-R14-4)."""
+        as the guide (NEON-R4-2, CARBON-R4-1, NEON-R13-1, OPUS-R13-2, CARBON-R14-1, CARBON-R14-4, CARBON-R15-4)."""
         solid = self.solid
         if self.process != "cnc" and self.dowel_fit:
+            located = self.dowel_located_flags[0]
             circle_counts = Counter(self.dowel_fit)
-            expected = dict(circle_counts) if self.dowel_located else {d: 3 * n for d, n in circle_counts.items()}
-            solid = plug_bores(solid, self.dowel_fit, expected_counts=expected, located=self.dowel_located)
-            targets = self.reamed
-        else:
-            targets = (*self.reamed, *self.dowel_fit)
-        return undersize_bores(solid, targets, REAM_STOCK) if targets else solid
+            expected = dict(circle_counts) if located else {d: 3 * n for d, n in circle_counts.items()}
+            solid = plug_bores(solid, self.dowel_fit, expected_counts=expected, located=located)
+            return undersize_bores(solid, self.reamed, REAM_STOCK) if self.reamed else solid
+        targets = (*self.reamed, *self.dowel_fit)
+        if not targets:
+            return solid
+        dowel_bores: Counter[float] = Counter()
+        for d, loc in zip(self.dowel_fit, self.dowel_located_flags, strict=True):
+            dowel_bores[d] += 1 if loc else 3
+        expected_counts = {d: n for d, n in dowel_bores.items() if d not in self.reamed}
+        min_counts = {d: n + 1 for d, n in dowel_bores.items() if d in self.reamed}
+        return undersize_bores(
+            solid,
+            targets,
+            REAM_STOCK,
+            expected_counts=expected_counts or None,
+            min_counts=min_counts or None,
+        )
 
     @property
     def mass(self) -> float:

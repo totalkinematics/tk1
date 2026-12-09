@@ -60,3 +60,35 @@ def test_pack_respects_saw_kerf_boundaries_and_c9_pin_tolerates_plywood_swell(re
     l01_floor = leg.FLANGE_Z + leg.FLANGE - leg.YAW_BLIND_DEPTH
     grip_swollen = l01_floor + leg.C9_YAW_ZERO_PIN.length - b.DOWEL_LENGTH_TOL - (waist.WAIST_Z + fixtures.PLY + 0.8)
     assert grip_swollen >= 4.0, f"C9 pin grip under +0.8 mm plywood swell is {grip_swollen:.2f} mm < 4.0 mm"
+
+
+def test_exact_box_is_independent_of_tessellation_and_forbids_bare_bounding_box() -> None:
+    """OPUS-R15-1: vendor clash envelopes and report boxes use exact B-Rep bounds (`useTriangulation=False`) so
+    in-process tessellation of shared vendor solids can never enlarge clash envelopes or make `test_fixtures_doc_is_current`
+    order-dependent, and bare `.BoundingBox()` is forbidden across cad/ and tools/."""
+    from OCP.BRepTools import BRepTools
+
+    from cad import arm
+    from cad.lib import build as b
+    from cad.lib import hardware
+
+    # 1. Forbid bare `.BoundingBox()` anywhere in cad/ or tools/.
+    offenders: list[str] = []
+    for folder in ("cad", "tools"):
+        for py in sorted((bom.REPO / folder).rglob("*.py")):
+            for lineno, line in enumerate(py.read_text().splitlines(), 1):
+                if ".BoundingBox(" in line:
+                    offenders.append(f"{py.relative_to(bom.REPO)}:{lineno}: {line.strip()}")
+    assert not offenders, f"OPUS-R15-1: bare .BoundingBox() forbidden in cad/ and tools/; use b.exact_box(): {offenders}"
+
+    # 2. Prove meshing the cached SO-101 solid does NOT shift the gripper clash envelope (exact to 1e-4 mm).
+    so101 = hardware._so101("Wrist_Roll_Follower_SO101.step")
+    try:
+        so101.tessellate(0.2, 0.2)
+        gripper = next(c for c in arm.hand().components if "gripper body" in c.key)
+        env_bb = b.exact_box(gripper.clash_solid)
+        got = (env_bb.xmin, env_bb.ymin, env_bb.zmin, env_bb.xmax, env_bb.ymax, env_bb.zmax)
+        expected = (-37.3017, -26.3141, -115.675, 32.9424, 28.6976, -10.2497)
+        assert got == pytest.approx(expected, abs=1e-4), (got, expected)
+    finally:
+        BRepTools.Clean_s(so101.wrapped)

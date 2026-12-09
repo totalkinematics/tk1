@@ -21,14 +21,14 @@ US_BAR = (25.4, 6.35)
 """1 x 1/4 in 6061 flat bar, mm."""
 
 
-def _slot_width() -> float:
-    """Probe X02 across the slot, just under its top face, on the bar's centre line."""
+def _slot_width(x_at: float = 24.0) -> float:
+    """Probe X02 across the slot at clamp-pedestal `x_at`, just under its top face."""
     solid = bench.lever_adapter().solid
     y = float(b.at(bench.F_MOUNT, (0.0, 0.0, bench.RS03.geometry.output_height + bench.ADAPTER))[1]) - 0.5
     width = 0.0
     for step in range(1, 400):
         dz = step * 0.05
-        probe = b.box((-1.0, y - 0.1, bench.AXIS_Z - dz), (1.0, y + 0.1, bench.AXIS_Z + dz))
+        probe = b.box((x_at - 1.0, y - 0.1, bench.AXIS_Z - dz), (x_at + 1.0, y + 0.1, bench.AXIS_Z + dz))
         if solid.intersect(probe).Volume() > 1e-6:
             return width
         width = 2 * dz
@@ -37,8 +37,9 @@ def _slot_width() -> float:
 
 def test_a_one_by_quarter_inch_bar_fits_the_slot() -> None:
     assert bench.BAR[0] >= US_BAR[0] - 1e-6 and bench.BAR[1] >= US_BAR[1] - 1e-6, bench.BAR
-    width = _slot_width()
-    assert US_BAR[0] + 0.2 <= width <= US_BAR[0] + 0.6, f"slot {width:.2f} mm for a {US_BAR[0]} mm bar"
+    for x_at in (-24.0, 24.0):
+        width = _slot_width(x_at)
+        assert US_BAR[0] + 0.2 <= width <= US_BAR[0] + 0.6, f"slot at x={x_at}: {width:.2f} mm for a {US_BAR[0]} mm bar"
 
 
 def test_the_bom_buys_the_bar_the_slot_is_cut_for() -> None:

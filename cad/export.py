@@ -17,7 +17,7 @@ import cadquery as cq
 import numpy as np
 
 from cad import assembly
-from cad.lib.build import dowel_fit_note, volume
+from cad.lib.build import dowel_fit_note, exact_box, volume
 from cad.lib.fastener_mass import unit_mass
 from cad.lib.part import REAM_STOCK, Part, mirrored
 from cad.lib.render import contact_sheet, tolerance_sheet_pdf
@@ -155,15 +155,40 @@ def write_mass_table() -> None:
             writer.writerow([item, material, qty, f"{grams:.1f}", weighed.get(item, "")])
 
 
-def _unique_parts() -> list[tuple[Part, int]]:
-    """Each distinct part with its quantity on the whole robot. The same ID used on two links is one part."""
+def _part_metadata_key(part: Part) -> tuple:
+    return (
+        part.name,
+        part.material,
+        part.process,
+        part.prototype,
+        part.sided,
+        part.sheet,
+        part.reamed,
+        part.dowel_fit,
+        part.dowel_located_flags,
+        part.dowel_torque,
+        part.critical_callouts,
+        part.tolerance_tier,
+    )
+
+
+def _unique_parts(parts: list[Part] | None = None) -> list[tuple[Part, int]]:
+    """Each distinct part with its quantity on the whole robot. The same ID used on two links is one part; merging
+    enforces solid volume, fab_solid volume, and manufacturing metadata parity (CARBON-R15-4)."""
     merged: dict[str, tuple[Part, int]] = {}
-    for part in assembly.everything().parts:
+    for part in assembly.everything().parts if parts is None else parts:
         copies = part.count * (2 if part.sided else 1)
         if part.id in merged:
             known, quantity = merged[part.id]
             if abs(volume(known.solid) - volume(part.solid)) > 1e-3 * volume(known.solid):
                 raise ValueError(f"{part.id} names two different parts: on {known.link} and on {part.link}")
+            if _part_metadata_key(known) != _part_metadata_key(part):
+                raise ValueError(
+                    f"{part.id} has mismatched metadata across {known.link} and {part.link}: "
+                    f"{_part_metadata_key(known)!r} != {_part_metadata_key(part)!r}"
+                )
+            if abs(volume(known.fab_solid) - volume(part.fab_solid)) > 1e-3 * volume(known.fab_solid):
+                raise ValueError(f"{part.id} has different fab_solid geometry on {known.link} and {part.link}")
             merged_notes = known.notes + tuple(n for n in part.notes if n not in known.notes)
             merged[part.id] = (replace(known, notes=merged_notes), quantity + copies)
         else:
@@ -194,16 +219,18 @@ def _ream_notes(part: Part) -> list[str]:
 
 
 def _dowel_notes(part: Part) -> list[str]:
-    """Order notes for each dowel diameter, grouping multiple actuator pin circles on one part (NEON-4, OPUS-R12-1)."""
+    """Order notes for each dowel (diameter, located) group, supporting mixed two-circle CNC parts (NEON-4,
+    OPUS-R12-1, NEON-R15-4, CARBON-R15-2)."""
+    grouped = Counter(zip(part.dowel_fit, part.dowel_located_flags, strict=True))
     return [
         dowel_fit_note(
             diameter,
-            located=part.dowel_located,
+            located=located,
             circles=count,
             match_ream=(part.process != "cnc"),
             torque_pins=part.dowel_torque,
         )
-        for diameter, count in Counter(part.dowel_fit).items()
+        for (diameter, located), count in grouped.items()
     ]
 
 
@@ -248,7 +275,7 @@ def write_part_files(drawings: bool = True) -> int:
         if drawings:
             contact_sheet(fab, OUT / "drawings" / f"{part.id}.png", ("iso", "front", "left", "top"), 460)
             written += 1
-        box = fab.BoundingBox()
+        box = exact_box(fab)
         rows.append(
             {
                 "id": part.id,

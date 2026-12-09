@@ -55,7 +55,7 @@ def _volume(a: cq.Shape, b_: cq.Shape) -> float:
 
 def clashes(angles: dict[str, float], pose_name: str, across_links_only: bool) -> list[Clash]:
     placed = assembly.world_shapes(angles, clash=True)
-    boxes = [shape.BoundingBox() for _, shape in placed]
+    boxes = [b.exact_box(shape) for _, shape in placed]
     found = []
     for i, (item_a, shape_a) in enumerate(placed):
         for j in range(i + 1, len(placed)):
@@ -81,7 +81,7 @@ def module_problems(modules: dict[str, object] | None = None) -> list[str]:
     for name, module in lower_map.items():
         placed_lower = assembly.place(module)
         lower_zero = assembly.world_shapes(default_pose(), clash=True, items=placed_lower)
-        lower_boxes = [shape.BoundingBox() for _, shape in lower_zero]
+        lower_boxes = [b.exact_box(shape) for _, shape in lower_zero]
         for i, (item_a, shape_a) in enumerate(lower_zero):
             for j in range(i + 1, len(lower_zero)):
                 item_b, shape_b = lower_zero[j]
@@ -96,11 +96,11 @@ def module_problems(modules: dict[str, object] | None = None) -> list[str]:
             for item_a, shape_a in assembly.world_shapes(angles, clash=True, items=placed_lower):
                 if item_a.skip_clash:
                     continue
-                box_a = shape_a.BoundingBox()
+                box_a = b.exact_box(shape_a)
                 for item_b, shape_b in top:
                     if item_b.skip_clash:
                         continue
-                    if _boxes_overlap(box_a, shape_b.BoundingBox()):
+                    if _boxes_overlap(box_a, b.exact_box(shape_b)):
                         volume = _volume(shape_a, shape_b)
                         if volume > CLASH_VOLUME_MM3:
                             problems.append(
@@ -224,7 +224,7 @@ def _probe_circle(
         start = b.at(matrix, (x, y, z0)) + direction * 0.05
         probe = b.cylinder(start, start + direction * abs(reach), diameter - PROBE_UNDERSIZE)
         collar = b.cylinder(start, start + direction * abs(reach), diameter + 5.0)
-        probe_box, collar_box = probe.BoundingBox(), collar.BoundingBox()
+        probe_box, collar_box = b.exact_box(probe), b.exact_box(collar)
         held = False
         for part, shape, box in parts:
             if not _boxes_overlap(box, collar_box):
@@ -258,7 +258,7 @@ def _driven_parts_for_output(
     axis = matrix[:3, 2]
     origin = b.at(matrix, (0.0, 0.0, g.output_height))
     band = b.cylinder(origin + axis * 0.05, origin + axis * 2.5, g.output_bolts.pcd + 12.0)
-    band_box = band.BoundingBox()
+    band_box = b.exact_box(band)
     driven_links: set[str] = set()
     for part, shape, box in other_parts:
         if _boxes_overlap(box, band_box) and _volume(shape, band) > 1.0:
@@ -303,7 +303,7 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
     onto its own mirror image. A mirrored right-side bracket meets the flange at that second angle.
     """
     placed = assembly.world_shapes({}, clash=False, items=items)
-    parts = [(item, shape, shape.BoundingBox()) for item, shape in placed if item.part_id is not None]
+    parts = [(item, shape, b.exact_box(shape)) for item, shape in placed if item.part_id is not None]
     problems = []
     for item, _ in placed:
         component = item.component
@@ -380,7 +380,7 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
 def zero_pin_problems() -> list[str]:
     """With every joint at zero, each zero pin must slide through two parts."""
     placed = assembly.world_shapes({}, clash=False)
-    parts = [(item, shape, shape.BoundingBox()) for item, shape in placed if item.part_id is not None]
+    parts = [(item, shape, b.exact_box(shape)) for item, shape in placed if item.part_id is not None]
     poses = assembly.link_transforms({})
     problems = []
     for joint, link, start, end in leg.ZERO_PINS:
@@ -388,7 +388,7 @@ def zero_pin_problems() -> list[str]:
         a, c = b.at(pose, start), b.at(pose, end)
         probe = b.cylinder(a, c, leg.ZERO_PIN - PROBE_UNDERSIZE)
         collar = b.cylinder(a, c, leg.ZERO_PIN + 5.0)
-        probe_box, collar_box = probe.BoundingBox(), collar.BoundingBox()
+        probe_box, collar_box = b.exact_box(probe), b.exact_box(collar)
         holders = set()
         for part, shape, box in parts:
             if not _boxes_overlap(box, collar_box):
@@ -426,21 +426,21 @@ def waist_problems(samples: int = 11) -> list[str]:
     check 2026-12-02, CRS-6; Neon review 2026-12-02, M14). Each nut is taken as wide as twice its least edge distance,
     which no S-M4-0 body exceeds, and each tip as long as the tolerances let it reach (leg.WAIST_TIP_SPREAD)."""
     plate = next(p for p in assembly.robot().parts if p.id == "P02")
-    bottom = plate.solid.BoundingBox().zmin
+    bottom = b.exact_box(plate.solid).zmin
     tip = leg.WAIST_TIP + leg.WAIST_TIP_SPREAD
     under = [
         b.cylinder((x, y, bottom), (x, y, bottom - waist.NUT_BELOW_MAX), 2 * waist.NUT_EDGE)
         for x, y in waist.SCREWS
     ]
     under += [b.cylinder((x, y, bottom), (x, y, bottom - tip), 4.0) for x, y in waist.SCREWS]
-    under_boxes = [(solid, solid.BoundingBox()) for solid in under]
+    under_boxes = [(solid, b.exact_box(solid)) for solid in under]
     items = tuple(item for item in assembly.placed_items() if item.link != BASE)
     problems = []
     for joint in (j for j in JOINTS if j.name.endswith("hip_yaw")):
         worst = None
         for pose in waist_poses(joint.name, samples):
             for item, shape in assembly.world_shapes(pose, clash=True, items=items):
-                box = shape.BoundingBox()
+                box = b.exact_box(shape)
                 if box.zmax < bottom - tip - 2.0 or box.zmin > bottom + WAIST_GAP + 1.0:
                     continue
                 near = [
@@ -485,7 +485,7 @@ def hoist_eye_problems(samples: int = 9) -> list[str]:
         )
         eyes.append(collar.fuse(ring))
     eye_compound = cq.Compound.makeCompound(eyes)
-    eye_boxes = [e.BoundingBox() for e in eyes]
+    eye_boxes = [b.exact_box(e) for e in eyes]
     pan_j = next(s for s in SERVO_JOINTS if s.name == "neck_pan")
     tilt_j = next(s for s in SERVO_JOINTS if s.name == "neck_tilt")
     items = tuple(i for i in assembly.placed_items() if i.link in ("head", "neck"))
@@ -494,7 +494,7 @@ def hoist_eye_problems(samples: int = 9) -> list[str]:
         for tilt in np.linspace(tilt_j.lower, tilt_j.upper, max(5, samples // 2 + 1)):
             pose = {"neck_pan": float(pan), "neck_tilt": float(tilt)}
             for item, shape in assembly.world_shapes(pose, clash=True, items=items):
-                sb = shape.BoundingBox()
+                sb = b.exact_box(shape)
                 if not any(
                     not (
                         sb.xmax + EYE_NUT_GAP + 1.0 < eb.xmin

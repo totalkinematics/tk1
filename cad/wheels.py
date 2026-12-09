@@ -166,14 +166,16 @@ WHEEL_OUTPUT_SCREW = b.output_screw(
 def hub(locate: bool = False) -> Part:
     dowel_note = (
         "Two 3 F7/slot dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
-        "laser cuts; concentrically registered on two opposite 3.4 mm shanks and C-clamped to un-reamed W06, hole #1 "
-        "transfer-drilled 2.8 mm and match-reamed 3 F7, hole #2 spotted with a 3.0 mm transfer punch through W06's "
-        "3.030 ±0.02 mm slot and drilled/reamed/filed 0.3 mm on the discs off W06) to carry 14 N·m peak wheel torque."
+        "laser cuts; concentrically registered on two opposite 3.4 mm shanks and clamped flat over W06's centre with "
+        "deep-throat C-clamps or a bridge bar, hole #1 transfer-drilled 2.8 mm and match-reamed 3 F7, hole #2 spotted "
+        "by banking a 3.0 mm transfer punch firmly against the far end of W06's 3.030 ±0.02 mm CNC slot away from "
+        "hole #1 and drilled/reamed/filed 0.3 mm toward hole #1 on the discs off W06 to match the centred "
+        "[-0.15, +0.15] mm slot) to carry 14 N·m peak wheel torque."
         if locate
         else "Three 3 F7 dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
-        "laser cuts, concentrically registered on two opposite 3.4 mm shanks and C-clamped to un-reamed W06, "
-        "transfer-drilled 2.8 mm through W06's pilots, then match-reamed together in one pass to 3 F7) to carry the "
-        "RS00's full 14 N·m peak wheel torque."
+        "laser cuts, concentrically registered on two opposite 3.4 mm shanks and clamped flat over W06's centre with "
+        "deep-throat C-clamps or a bridge bar, transfer-drilled 2.8 mm through W06's pilots, then match-reamed "
+        "together in one pass to 3 F7) to carry the RS00's full 14 N·m peak wheel torque."
     )
     return Part(
         "W06",
@@ -204,15 +206,17 @@ def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float,
         )
     dowel_note = (
         "The six RS00 output screws clamp all three discs and W06 to the output flange; all dowel holes are omitted "
-        "from the laser cut so the discs register concentrically to un-reamed W06 on two opposite 3.4 mm shanks with "
-        "C-clamps, transfer-drill/match-ream hole #1 (2.8 mm -> 3 F7), spot hole #2 through W06's 3.030 ±0.02 mm CNC "
-        "slot with a 3.0 mm transfer punch (never drill/ream inside the slot), and drill/ream/file 0.3 mm on the "
-        "discs alone off W06 so two 3 m6 dowels carry full 14 N·m peak wheel torque."
+        "from the laser cut so the discs register concentrically to un-reamed W06 on two opposite 3.4 mm shanks and "
+        "clamp flat over W06's centre with deep-throat C-clamps or a bridge bar, transfer-drill/match-ream hole #1 "
+        "(2.8 mm -> 3 F7), spot hole #2 by banking a 3.0 mm transfer punch firmly against the far end of W06's "
+        "3.030 ±0.02 mm CNC slot away from hole #1 (never drill/ream inside the slot), and drill/ream/file 0.3 mm "
+        "toward hole #1 on the discs alone off W06 to match the centred [-0.15, +0.15] mm slot so two 3 m6 dowels "
+        "carry full 14 N·m peak wheel torque."
         if locate
         else "The six RS00 output screws clamp all three discs and W06 to the output flange; dowel holes are omitted "
-        "from the laser cut so the discs register concentrically to un-reamed W06 on two opposite 3.4 mm shanks with "
-        "C-clamps, transfer-drill 2.8 mm through W06's pilots, and match-ream in one pass to 3 F7 to carry full "
-        "14 N·m peak wheel torque."
+        "from the laser cut so the discs register concentrically to un-reamed W06 on two opposite 3.4 mm shanks and "
+        "clamp flat over W06's centre with deep-throat C-clamps or a bridge bar, transfer-drill 2.8 mm through W06's "
+        "pilots, and match-ream in one pass to 3 F7 to carry full 14 N·m peak wheel torque."
     )
     return Part(
         part_id,

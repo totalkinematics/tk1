@@ -29,7 +29,11 @@ def _face(pad: Geom, z: float, facing: float) -> float:
 
 
 def _vendor_points(component) -> np.ndarray:
-    vertices, triangles = component.solid.tessellate(0.2, 0.2)
+    import cadquery as cq
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+
+    private_copy = cq.Shape.cast(BRepBuilderAPI_Copy(component.solid.wrapped, True, False).Shape())
+    vertices, triangles = private_copy.tessellate(0.2, 0.2)
     return np.array([(p.x, p.y, p.z) for p in vertices]) / 1000.0
 
 

@@ -140,7 +140,7 @@ def test_screws_into_our_blind_threads_stop_in_the_full_thread() -> None:
     assert len(x12) == 1
     length = x12[0].spec.length
     washer = b.WASHER_THICKNESS["M4"] if "washer" in x12[0].spec else 0.0
-    reach = length + b.length_tolerance(length) - (bench.ADAPTER - bench.SLOT_DEPTH + washer - X02_PRINT_TOLERANCE)
+    reach = length + b.length_tolerance(length) - (bench.OUTPUT_FLOOR + washer - X02_PRINT_TOLERANCE)
     # re-check tk1-hardware-3 R3-3: through-tapped, so the limit is the RS00 output face under it, kept 1 mm off
     assert bench.CONVERTER_TAP == bench.CONVERTER_T
     assert reach <= bench.CONVERTER_T - 1.0 + 1e-6, x12[0].spec
@@ -292,7 +292,7 @@ def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
 
     x12 = next(f for f in bench.build().fasteners if f.use == "X02 to X12")
     length = x12.spec.length
-    under = bench.ADAPTER - bench.SLOT_DEPTH
+    under = bench.OUTPUT_FLOOR
     washer = b.WASHER_THICKNESS["M4"] if "washer" in x12.spec else 0.0
     # X02 is printed: 0.2 mm, not the machined STACK_TOLERANCE (re-check tk1-hardware-3 R3-3); X12 is tapped through
     engaged_total = min(length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE), bench.CONVERTER_T)

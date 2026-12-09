@@ -113,11 +113,20 @@ def contact_sheet(
 
 
 def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str]]:
-    """Extract critical CNC tolerance rows directly from the exported fabrication B-Rep (CARBON-R4-2)."""
+    """Extract critical CNC tolerance rows directly from the exported fabrication B-Rep (CARBON-R4-2, NEON-R15-4,
+    CARBON-R15-2).
+
+    Pairs 180° slot end-arcs individually per slot (never averaging multiple slots into one phantom coordinate),
+    supports mixed located + 3-pin multi-circle CNC parts (L02, L06), and associates each located circle's round F7
+    pilot geometrically so standalone H7 zero-pin pilots (including L01's 4 mm blind bore) retain their H7 callout
+    and blind depth.
+    """
+    import itertools
+
     from cad.lib import build as b
 
-    full_holes: list[tuple[float, float, tuple[float, float, float]]] = []
-    half_arcs: list[tuple[float, tuple[float, float, float]]] = []
+    full_holes: list[tuple[float, float, np.ndarray, np.ndarray, tuple[float, float, float]]] = []
+    half_arcs: list[tuple[float, float, np.ndarray, np.ndarray]] = []
     for face in fab_solid.Faces():
         surf = BRepAdaptor_Surface(face.wrapped)
         if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
@@ -128,91 +137,151 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
         v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
         loc = cyl.Axis().Location()
         axis = cyl.Axis().Direction()
+        ax = np.array([axis.X(), axis.Y(), axis.Z()], dtype=float)
         vm = 0.5 * (v0 + v1)
-        ctr = (round(loc.X() + axis.X() * vm, 2), round(loc.Y() + axis.Y() * vm, 2), round(loc.Z() + axis.Z() * vm, 2))
+        mid = np.array([loc.X() + ax[0] * vm, loc.Y() + ax[1] * vm, loc.Z() + ax[2] * vm], dtype=float)
+        depth = round(abs(v1 - v0), 2)
+        ctr = (round(float(mid[0]), 2), round(float(mid[1]), 2), round(float(mid[2]), 2))
         if span > 2.0 * math.pi - 1e-2:
-            full_holes.append((dia, round(abs(v1 - v0), 2), ctr))
+            full_holes.append((dia, depth, mid, ax, ctr))
         elif abs(span - math.pi) < 0.1:
-            half_arcs.append((dia, ctr))
+            half_arcs.append((dia, depth, mid, ax))
+
+    def _perp_dist(p: np.ndarray, q: np.ndarray, ax: np.ndarray) -> tuple[float, float]:
+        delta = q - p
+        axial = abs(float(delta @ ax))
+        perp = float(np.linalg.norm(delta - float(delta @ ax) * ax))
+        return perp, axial
 
     rows: list[tuple[str, str, str]] = []
     for dia in sorted(set(part.dowel_fit)):
         pilot = round(dia - b.REAM_STOCK, 3)
         f7_lo, f7_hi = b.HOLE_F7[dia]
-        if part.dowel_located:
+        flags = [loc for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == dia]
+        n_loc = sum(1 for f in flags if f)
+        n_3pin = sum(1 for f in flags if not f)
+        cands = [(d, depth, mid, ax, ctr) for d, depth, mid, ax, ctr in full_holes if abs(d - pilot) < 0.01]
+        used_pilots: set[int] = set()
+
+        if n_loc > 0:
             slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[dia]
             free_dia = round(dia + b.FREE_PIN_OPEN, 3)
-            pilots = [c for d, _, c in full_holes if abs(d - pilot) < 0.01]
-            slot_ends = [c for d, c in half_arcs if abs(d - slot_nom) < 0.005]
-            frees = [c for d, _, c in full_holes if abs(d - free_dia) < 0.01]
-            slot_mid = (
-                tuple(round(sum(p[i] for p in slot_ends) / len(slot_ends), 2) for i in range(3)) if slot_ends else ()
+            # Pair each slot's own two 180° end-arcs individually (sep ≈ LOCATING_SLOT, same axis & height).
+            matching_arcs = [(h, mid, ax) for d, h, mid, ax in half_arcs if abs(d - slot_nom) < 0.005]
+            used_arcs: set[int] = set()
+            slots: list[tuple[np.ndarray, np.ndarray, tuple[float, float, float]]] = []
+            for i in range(len(matching_arcs)):
+                if i in used_arcs:
+                    continue
+                h_i, mid_i, ax_i = matching_arcs[i]
+                for j in range(i + 1, len(matching_arcs)):
+                    if j in used_arcs:
+                        continue
+                    h_j, mid_j, ax_j = matching_arcs[j]
+                    if abs(float(ax_i @ ax_j)) < 0.999 or abs(h_i - h_j) > 0.05:
+                        continue
+                    perp, axial = _perp_dist(mid_i, mid_j, ax_i)
+                    if axial <= 0.05 and abs(perp - b.LOCATING_SLOT) < 0.02:
+                        used_arcs.update((i, j))
+                        s_mid = 0.5 * (mid_i + mid_j)
+                        s_ctr = (round(float(s_mid[0]), 2), round(float(s_mid[1]), 2), round(float(s_mid[2]), 2))
+                        slots.append((s_mid, ax_i, s_ctr))
+                        break
+            free_items = [(mid, ax, ctr) for d, _, mid, ax, ctr in full_holes if abs(d - free_dia) < 0.01]
+            # Associate each located slot + free hole with its equilateral-triangle round pilot, leaving any
+            # standalone H7 zero-pin pilots (e.g. L01 blind 4 H7, L02 4 H7) untouched.
+            loc_pilots: list[tuple[float, float, float]] = []
+            used_frees: set[int] = set()
+            for s_mid, s_ax, _ in slots:
+                matched_pilot: int | None = None
+                for fi, (f_mid, f_ax, _) in enumerate(free_items):
+                    if fi in used_frees or abs(float(s_ax @ f_ax)) < 0.999:
+                        continue
+                    d_sf, ax_sf = _perp_dist(s_mid, f_mid, s_ax)
+                    if ax_sf > 1.0 or not (12.0 <= d_sf <= 60.0):
+                        continue
+                    for ci, (_, _, p_mid, p_ax, p_ctr) in enumerate(cands):
+                        if ci in used_pilots or abs(float(s_ax @ p_ax)) < 0.999:
+                            continue
+                        d_ps, ax_ps = _perp_dist(p_mid, s_mid, s_ax)
+                        d_pf, ax_pf = _perp_dist(p_mid, f_mid, s_ax)
+                        if ax_ps <= 1.0 and ax_pf <= 1.0 and abs(d_ps - d_sf) < 0.35 and abs(d_pf - d_sf) < 0.35:
+                            used_frees.add(fi)
+                            used_pilots.add(ci)
+                            loc_pilots.append(p_ctr)
+                            matched_pilot = ci
+                            break
+                    if matched_pilot is not None:
+                        break
+            slot_ctrs = sorted(c for _, _, c in slots)
+            slot_loc = f"Centre {slot_ctrs[0]}" if len(slot_ctrs) == 1 else (
+                "Centres " + ", ".join(str(c) for c in slot_ctrs) if slot_ctrs else "Centre ()"
             )
             rows.append(
                 (
-                    f"Locating slot ({len(slot_ends) // 2}x)",
+                    f"Locating slot ({len(slot_ctrs)}x)",
                     f"Width {slot_nom:.3f} ±{slot_tol:.2f} mm x {slot_nom + b.LOCATING_SLOT:.3f} mm long "
                     "(±0.02 mm precision tier; non-reamable)",
-                    f"Centre {slot_mid}",
+                    slot_loc,
                 )
             )
             rows.append(
                 (
-                    f"Round dowel pilot ({len(pilots)}x)",
+                    f"Round dowel pilot ({len(loc_pilots)}x)",
                     f"Ø{pilot:.2f} mm PILOT (cut as modeled; buyer reams {dia:g} F7 "
                     f"[{dia + f7_lo:.3f}..{dia + f7_hi:.3f}]); TP ±{b.CNC_LINEAR_TOL:.2f} mm to slot",
-                    ", ".join(str(c) for c in sorted(pilots)),
+                    ", ".join(str(c) for c in sorted(loc_pilots)),
                 )
             )
             rows.append(
                 (
-                    f"Free pin hole ({len(frees)}x)",
+                    f"Free pin hole ({len(free_items)}x)",
                     f"Ø{free_dia:.2f} mm clearance (takes no dowel; ISO 2768-m)",
-                    ", ".join(str(c) for c in sorted(frees)),
+                    ", ".join(str(c) for _, _, c in sorted(free_items, key=lambda x: x[2])),
                 )
             )
-        else:
-            # Group 3-pin equilateral dowel circles separately from standalone H7 zero-pin holes.
-            import itertools
 
-            cands = [(d, depth, ctr) for d, depth, ctr in full_holes if abs(d - pilot) < 0.01]
-            used: set[int] = set()
+        if n_3pin > 0:
+            used_3pin: set[int] = set()
             pcds: list[float] = []
-            for i, j, k in itertools.combinations(range(len(cands)), 3):
-                if i in used or j in used or k in used:
+            avail = [idx for idx in range(len(cands)) if idx not in used_pilots]
+            for i, j, k in itertools.combinations(avail, 3):
+                if i in used_3pin or j in used_3pin or k in used_3pin:
                     continue
-                d1 = math.dist(cands[i][2], cands[j][2])
-                d2 = math.dist(cands[j][2], cands[k][2])
-                d3 = math.dist(cands[k][2], cands[i][2])
+                d1 = math.dist(cands[i][4], cands[j][4])
+                d2 = math.dist(cands[j][4], cands[k][4])
+                d3 = math.dist(cands[k][4], cands[i][4])
                 if 12.0 <= min(d1, d2, d3) and max(d1, d2, d3) - min(d1, d2, d3) < 0.15:
-                    used.update((i, j, k))
+                    used_3pin.update((i, j, k))
+                    used_pilots.update((i, j, k))
                     pcds.append(round((d1 + d2 + d3) / 3.0 / math.sqrt(3.0) * 2.0, 2))
             pcd_text = ", ".join(f"PCD {p:.2f} mm" for p in sorted(pcds)) if pcds else "pin circle"
             rows.append(
                 (
-                    f"3-pin dowel pilots ({len(used)}x)",
+                    f"3-pin dowel pilots ({len(used_3pin)}x)",
                     f"Ø{pilot:.2f} mm PILOT (cut as modeled; buyer reams {dia:g} F7 "
                     f"[{dia + f7_lo:.3f}..{dia + f7_hi:.3f}]); TP ±{b.CNC_LINEAR_TOL:.2f} mm on {pcd_text}",
                     f"{len(pcds)} circle(s), ±0.02 mm tier",
                 )
             )
-            leftover = [cands[idx] for idx in range(len(cands)) if idx not in used]
-            if leftover and dia in part.reamed:
-                depths = sorted({depth for _, depth, _ in leftover})
-                rows.append(
-                    (
-                        f"{dia:g} H7 zero-pin pilot ({len(leftover)}x)",
-                        f"Ø{pilot:.2f} mm PILOT (cut as modeled; buyer reams {dia:g} H7); depth "
-                        f"{'/'.join(f'{dp:g}' for dp in depths)} mm",
-                        ", ".join(str(c) for _, _, c in sorted(leftover)),
-                    )
+
+        leftover = [(d, depth, ctr) for idx, (d, depth, _, _, ctr) in enumerate(cands) if idx not in used_pilots]
+        if leftover and dia in part.reamed:
+            depths = sorted({depth for _, depth, _ in leftover})
+            rows.append(
+                (
+                    f"{dia:g} H7 zero-pin pilot ({len(leftover)}x)",
+                    f"Ø{pilot:.2f} mm PILOT (cut as modeled; buyer reams {dia:g} H7); depth "
+                    f"{'/'.join(f'{dp:g}' for dp in depths)} mm",
+                    ", ".join(str(c) for _, _, c in sorted(leftover)),
                 )
+            )
 
     for dia in sorted(set(part.reamed)):
         if dia in part.dowel_fit:
             continue
         pilot = round(dia - b.REAM_STOCK, 3)
-        matched = [(depth, ctr) for d, depth, ctr in full_holes if abs(d - pilot) < 0.01]
+        matched = [(depth, ctr) for d, depth, _, _, ctr in full_holes if abs(d - pilot) < 0.01]
         if matched:
             rows.append(
                 (
@@ -287,7 +356,9 @@ def tolerance_sheet_pdf(
         if part.sided
         else f"File: {part.id}.step"
     )
-    bb = fab_solid.BoundingBox()
+    from cad.lib import build as b
+
+    bb = b.exact_box(fab_solid)
     page.insert_text(
         (margin + 10, margin + 35),
         f"Material: {part.material} | Finish: Bead blast, no anodizing | Envelope: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm | {pair_note}",

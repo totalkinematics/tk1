@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import re
+from pathlib import Path
 
+import cadquery as cq
 import ezdxf
 import pytest
 
@@ -703,85 +705,128 @@ def test_every_laser_hole_meets_vendor_minimum(parts) -> None:
         assert 2.8 not in w04 and 3.0 not in w04, (side, w04)
 
 
-def test_every_laser_web_meets_vendor_minimum(parts) -> None:
-    """OPUS-R14-1: EVERY hole-to-hole and hole-to-edge web across EVERY laser/sheet DXF must satisfy SendCutSend's
-    web / t >= 0.50 minimum bridge rule, except the documented D8 owner-decision allowlist on L08/L09 (1.475 mm =
-    0.36 t at the edge-breaking M3 end countersinks; tests/test_neon_2026_12_hardware_cad.py)."""
+def _dxf_closed_wires(path: Path) -> list[cq.Wire]:
+    """Reconstruct every distinct closed non-BEND wire from a DXF (CIRCLE, LINE, ARC, LWPOLYLINE) for true
+    all-entity wire-to-wire web measurement (CARBON-R15-1, OPUS-R15-8)."""
     import math
 
-    def _seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
-        dx, dy = x2 - x1, y2 - y1
-        l2 = dx * dx + dy * dy
-        if l2 == 0.0:
-            return math.hypot(px - x1, py - y1)
-        u = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
-        return math.hypot(px - (x1 + u * dx), py - (y1 + u * dy))
+    msp = ezdxf.readfile(path).modelspace()
+    wires: list[cq.Wire] = []
+    open_edges: list[cq.Edge] = []
+    for ent in msp:
+        if ent.dxf.layer == "BEND":
+            continue
+        kind = ent.dxftype()
+        if kind == "CIRCLE":
+            c = ent.dxf.center
+            edge = cq.Edge.makeCircle(
+                float(ent.dxf.radius), cq.Vector(float(c.x), float(c.y), 0.0), cq.Vector(0.0, 0.0, 1.0)
+            )
+            wires.append(cq.Wire.assembleEdges([edge]))
+        elif kind == "LINE":
+            s, e = ent.dxf.start, ent.dxf.end
+            p0, p1 = cq.Vector(float(s.x), float(s.y), 0.0), cq.Vector(float(e.x), float(e.y), 0.0)
+            if (p1 - p0).Length > 1e-7:
+                open_edges.append(cq.Edge.makeLine(p0, p1))
+        elif kind == "ARC":
+            c = ent.dxf.center
+            r = float(ent.dxf.radius)
+            a0 = math.radians(float(ent.dxf.start_angle))
+            a1 = math.radians(float(ent.dxf.end_angle))
+            span = (a1 - a0) % (2.0 * math.pi)
+            if span < 1e-7:
+                span = 2.0 * math.pi
+            am = a0 + 0.5 * span
+            p0 = cq.Vector(float(c.x) + r * math.cos(a0), float(c.y) + r * math.sin(a0), 0.0)
+            pm = cq.Vector(float(c.x) + r * math.cos(am), float(c.y) + r * math.sin(am), 0.0)
+            p1 = cq.Vector(float(c.x) + r * math.cos(a0 + span), float(c.y) + r * math.sin(a0 + span), 0.0)
+            open_edges.append(cq.Edge.makeThreePointArc(p0, pm, p1))
+        elif kind == "LWPOLYLINE":
+            pts = list(ent.get_points("xyb"))
+            n = len(pts)
+            segs = n if ent.closed else n - 1
+            for idx in range(segs):
+                x0, y0, bulge = pts[idx]
+                x1, y1, _ = pts[(idx + 1) % n]
+                p0, p1 = cq.Vector(float(x0), float(y0), 0.0), cq.Vector(float(x1), float(y1), 0.0)
+                if (p1 - p0).Length <= 1e-7:
+                    continue
+                if abs(bulge) < 1e-9:
+                    open_edges.append(cq.Edge.makeLine(p0, p1))
+                else:
+                    dx, dy = x1 - x0, y1 - y0
+                    chord = math.hypot(dx, dy)
+                    mx, my = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                    sagitta = 0.5 * chord * bulge
+                    nx, ny = dy / chord, -dx / chord
+                    pm = cq.Vector(mx + nx * sagitta, my + ny * sagitta, 0.0)
+                    open_edges.append(cq.Edge.makeThreePointArc(p0, pm, p1))
+    if open_edges:
+        wires.extend(cq.Wire.combine(open_edges, tol=1e-3))
+    return wires
 
-    def _arc_dist(px: float, py: float, cx: float, cy: float, r: float, a0: float, a1: float) -> float:
-        ang = math.degrees(math.atan2(py - cy, px - cx)) % 360.0
-        a0n, a1n = a0 % 360.0, a1 % 360.0
-        span = (a1n - a0n) % 360.0
-        if (ang - a0n) % 360.0 <= span + 1e-9:
-            return abs(math.hypot(px - cx, py - cy) - r)
-        p0 = (cx + r * math.cos(math.radians(a0)), cy + r * math.sin(math.radians(a0)))
-        p1 = (cx + r * math.cos(math.radians(a1)), cy + r * math.sin(math.radians(a1)))
-        return min(math.hypot(px - p0[0], py - p0[1]), math.hypot(px - p1[0], py - p1[1]))
+
+def _min_wire_gap(wires: list[cq.Wire]) -> float:
+    min_w = float("inf")
+    for i in range(len(wires)):
+        for j in range(i + 1, len(wires)):
+            d = float(wires[i].distance(wires[j]))
+            if d < min_w:
+                min_w = d
+    return min_w
+
+
+def test_every_laser_web_meets_vendor_minimum(parts) -> None:
+    """OPUS-R14-1, CARBON-R15-1 & OPUS-R15-8: EVERY pair of distinct closed wires (LINE/ARC/CIRCLE/LWPOLYLINE,
+    including non-circular lightening windows, slots, holes, and outer perimeters) across BOTH live unfolded
+    `part.fab_solid` flat patterns AND every committed laser/sheet DXF must satisfy SendCutSend's `web / t >= 0.50`
+    minimum bridge rule, except the documented D8 owner-decision allowlist on L08/L09 (1.475 mm = 0.36 t)."""
+    from cad.lib.sheet import plain_holes, unfold
 
     # Strictly documented owner-decision D8 allowlist (L08/L09 end M3 countersinks, pending D8).
-    d8_allowlist = {"L08_L.dxf", "L08_R.dxf", "L09_L.dxf", "L09_R.dxf"}
-    checked: dict[str, float] = {}
-    violations: list[tuple[str, float, float, float]] = []
+    d8_allowlist = {"L08", "L09"}
+    checked_dxf: dict[str, float] = {}
+    checked_live: dict[str, float] = {}
+    violations: list[tuple[str, str, float, float, float]] = []
     for part, row in parts:
         if part.process not in ("laser", "sheet"):
             continue
         t = float(row["thickness_mm"])
+        assert part.sheet is not None, part.id
+        # 1. Live unfolded flat pattern directly from live CAD geometry (kills in-code regressions such as X14 _CLOCK0).
+        live_wires = list(unfold(plain_holes(part.fab_solid), part.sheet).outline.Wires())
+        live_min = _min_wire_gap(live_wires)
+        checked_live[part.id] = live_min
+        if live_min < 0.50 * t - 1e-6 and part.id not in d8_allowlist:
+            violations.append(("live", part.id, round(live_min, 4), t, round(live_min / t, 3)))
+        # 2. Committed DXF all-entity wire-to-wire check (catches stale DXFs and non-circular window kiss bridges).
         for fname in row["files"].split():
             if not fname.endswith(".dxf"):
                 continue
-            msp = ezdxf.readfile(export.OUT / "dxf" / fname).modelspace()
-            all_circles = [(c.dxf.center.x, c.dxf.center.y, c.dxf.radius) for c in msp.query("CIRCLE")]
-            lines = [
-                (ln.dxf.start.x, ln.dxf.start.y, ln.dxf.end.x, ln.dxf.end.y)
-                for ln in msp.query("LINE")
-                if ln.dxf.layer != "BEND"
-            ]
-            arcs = [
-                (a.dxf.center.x, a.dxf.center.y, a.dxf.radius, a.dxf.start_angle, a.dxf.end_angle)
-                for a in msp.query("ARC")
-                if a.dxf.layer != "BEND"
-            ]
-            outer_circles = []
-            holes = []
-            for idx, (cx, cy, r) in enumerate(all_circles):
-                if any(
-                    j != idx and math.hypot(cx - ox, cy - oy) + orad < r - 1e-3
-                    for j, (ox, oy, orad) in enumerate(all_circles)
-                ):
-                    outer_circles.append((cx, cy, r))
-                else:
-                    holes.append((cx, cy, r))
-            min_w = float("inf")
-            for i, (x1, y1, r1) in enumerate(holes):
-                for j, (x2, y2, r2) in enumerate(holes):
-                    if j > i:
-                        min_w = min(min_w, math.hypot(x1 - x2, y1 - y2) - r1 - r2)
-                for x1l, y1l, x2l, y2l in lines:
-                    min_w = min(min_w, _seg_dist(x1, y1, x1l, y1l, x2l, y2l) - r1)
-                for cx, cy, ar, a0, a1 in arcs:
-                    min_w = min(min_w, _arc_dist(x1, y1, cx, cy, ar, a0, a1) - r1)
-                for cx, cy, orad in outer_circles:
-                    min_w = min(min_w, orad - (math.hypot(x1 - cx, y1 - cy) + r1))
-            checked[fname] = min_w
-            if min_w < 0.50 * t - 1e-6 and fname not in d8_allowlist:
-                violations.append((fname, round(min_w, 3), t, round(min_w / t, 3)))
-    assert len(checked) >= 31, f"expected >= 31 laser/sheet DXFs, checked {len(checked)}"
-    assert not violations, f"laser/sheet DXF webs below 0.50*t vendor floor (file, w, t, w/t): {violations}"
-    assert checked["X14.dxf"] >= 3.18 and checked["X15.dxf"] >= 10.39 and checked["X16.dxf"] >= 7.19
+            dxf_wires = _dxf_closed_wires(export.OUT / "dxf" / fname)
+            assert len(dxf_wires) == len(live_wires), (
+                f"{fname}: committed DXF has {len(dxf_wires)} closed wires vs {len(live_wires)} live"
+            )
+            dxf_min = _min_wire_gap(dxf_wires)
+            checked_dxf[fname] = dxf_min
+            if dxf_min < 0.50 * t - 1e-6 and part.id not in d8_allowlist:
+                violations.append(("dxf", fname, round(dxf_min, 4), t, round(dxf_min / t, 3)))
+    assert len(checked_dxf) >= 31, f"expected >= 31 laser/sheet DXFs, checked {len(checked_dxf)}"
+    assert not violations, f"laser/sheet webs below 0.50*t vendor floor (src, id, w, t, w/t): {violations}"
+    assert checked_live["X14"] >= 3.18 and checked_dxf["X14.dxf"] >= 3.18
+    assert checked_live["X15"] >= 10.39 and checked_dxf["X15.dxf"] >= 10.39
+    assert checked_live["X16"] >= 7.19 and checked_dxf["X16.dxf"] >= 7.19
+    # CARBON-R15-1: L04 inter-window bridges must stay well above 0.50*t (9.00 mm bridge, 7.60 mm to zero-pin bore).
+    assert checked_live["L04"] >= 7.0 and checked_dxf["L04_L.dxf"] >= 7.0 and checked_dxf["L04_R.dxf"] >= 7.0
 
 
 def test_part_invariants_and_plug_bores_count_validation() -> None:
-    """CARBON-R14-4: Part.__post_init__ fails closed on invalid process/count/dowel_fit/reamed/dowel_torque states,
-    and plug_bores(expected_counts=...) rejects unrelated holes matching a dowel diameter."""
+    """CARBON-R14-4 & CARBON-R15-4: Part.__post_init__ fails closed on invalid id/name/link/material/process/count/
+    notes/reamed/dowel_fit/dowel_located/dowel_torque/critical_callouts states; both plug_bores and CNC
+    undersize_bores enforce bore count parity; and export._unique_parts enforces metadata + fab_solid parity."""
+    from dataclasses import replace
+
+    from cad import leg
     from cad.lib import build as b
     from cad.lib.part import Part
 
@@ -798,7 +843,30 @@ def test_part_invariants_and_plug_bores_count_validation() -> None:
             "Z09", "test", "base", four_holes, "5052-H32", "sheet", dowel_fit=(3.0,), dowel_located=False
         ).fab_solid
 
+    # CARBON-R15-4: CNC undersize_bores count parity rejects mismatched dowel bore counts (e.g. mixed L06 tagged 3-pin).
+    with pytest.raises(ValueError, match="expected 3 full-circle bores, found 4"):
+        b.undersize_bores(four_holes, (3.0,), expected_counts={3.0: 3})
+    l06_mixed = next(p for p in leg.shin(locate_ankle_pitch=True).parts if p.id == "L06")
+    with pytest.raises(ValueError, match="expected 6 full-circle bores, found 4"):
+        _ = replace(l06_mixed, dowel_located=False).fab_solid
+
+    # CARBON-R15-4: export._unique_parts rejects duplicate part IDs with mismatched metadata.
+    p_a = Part("Z10", "test", "link_a", plate, "6061-T6", "cnc")
+    p_b = Part("Z10", "test", "link_b", plate, "5052-H32", "cnc")
+    with pytest.raises(ValueError, match="mismatched metadata"):
+        export._unique_parts([p_a, p_b])
+
     for bad_ctor in (
+        lambda: Part("", "test", "base", plate, "6061-T6", "cnc"),
+        lambda: Part("Z00", "", "base", plate, "6061-T6", "cnc"),
+        lambda: Part("Z00", "test", "", plate, "6061-T6", "cnc"),
+        lambda: Part("Z00", "test", "base", plate, "7075-T6", "cnc"),
+        lambda: Part("Z00", "test", "base", plate, "6061-T6", "cnc", notes="bare string"),  # type: ignore[arg-type]
+        lambda: Part("Z00", "test", "base", plate, "6061-T6", "cnc", reamed=(4.0, 4.0)),
+        lambda: Part("Z00", "test", "base", plate, "6061-T6", "cnc", reamed=[4.0]),  # type: ignore[arg-type]
+        lambda: Part("Z00", "test", "base", plate, "6061-T6", "cnc", dowel_fit=[4.0]),  # type: ignore[arg-type]
+        lambda: Part("Z00", "test", "base", plate, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=(True, False)),
+        lambda: Part("Z00", "test", "base", plate, "6061-T6", "cnc", critical_callouts="bad"),  # type: ignore[arg-type]
         lambda: Part("Z01", "test", "base", plate, "5052-H32", "sheet", reamed=(4.0,), dowel_fit=(4.0,)),
         lambda: Part("Z02", "test", "base", plate, "5052-H32", "sheet", dowel_fit=(5.0,)),
         lambda: Part("Z03", "test", "base", plate, "5052-H32", "print", dowel_fit=(3.0,)),

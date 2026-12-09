@@ -139,7 +139,7 @@ def placed_model(
 ) -> Component:
     """A model from the SO-ARM100 project, moved by `matrix`. Its bounding box stands in for clash checks."""
     shape = _so101(file).moved(b.location(matrix))
-    box = shape.BoundingBox()
+    box = b.exact_box(shape)
     envelope = b.box((box.xmin, box.ymin, box.zmin), (box.xmax, box.ymax, box.zmax))
     return Component(key, name, link, mass, shape, envelope, sided=sided, group=group, skip_clash=skip_clash)
 

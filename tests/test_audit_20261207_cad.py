@@ -50,7 +50,7 @@ def test_screw_fit_guards_worst_case_bottoming() -> None:
                 assert length + b.length_tolerance(length) + tol - stack <= 5.0 - b.MIN_BOTTOM_GAP + 1e-6
 
     # 3. Real printed bench stacks (X02+X10->RS06, X02+X11->RS02, X02->RS03) must clear MIN_BOTTOM_GAP=0.2 mm.
-    under_bar = bench.ADAPTER - bench.SLOT_DEPTH
+    under_bar = bench.OUTPUT_FLOOR
     fasteners = {f.use: f.spec for f in bench.build().fasteners}
     bench_checks = [
         ("X02 through X10 to the RS06 output", RS06, under_bar + bench.SPACER_T, 2 * bench.PRINT_TOL),
@@ -4011,20 +4011,50 @@ def test_r15_no_loctite_243_on_printed_parts_and_r14_guards() -> None:
     from spec.robot import ARM_JOINTS
     from tools import arm_poses
 
-    # 1. NEON-R14-2: zero Loctite 243 on any fastener clamping a print/mjf part or printed/plastic flange.
+    # 1. NEON-R14-2 & OPUS-R15-7: strict threadlocker allow-list for ALL printed/MJF/plastic-clamping fasteners
+    #    and ALL brass heat-set insert joints across assembly.everything() (forbids ANY anaerobic threadlocker —
+    #    222, 243, 271, 603, etc. — on brass heat-set inserts or plastic flanges, allowing Loctite 222 ONLY on the
+    #    explicitly documented metal-thread clinch-nut and servo-horn joints per docs/build.md §4).
     everything = assembly.everything()
     parts = {p.id: p for p in everything.parts}
+    allowed_loctite_222 = {
+        "T07 down to P04's clinch nuts, from above",
+        "H01 to pan servo horn",
+        "H02 top yoke to tilt servo top horn",
+        "H02 bottom yoke to tilt servo bottom horn",
+    }
+    brass_insert_uses = {"flat bar to X02", "H04 to H02"}
     violations = []
+    seen_222: set[str] = set()
     for f in everything.fasteners:
         pids = set(assembly.PART_ID.findall(f.use))
         if f.on:
             pids.add(f.on)
         plastic_pids = [pid for pid in sorted(pids) if pid in parts and parts[pid].process in ("print", "mjf")]
-        if (plastic_pids or "printed" in f.use.lower() or "gripper" in f.use.lower() or "realsense" in f.use.lower()) and (
-            f.threadlocker == "Loctite 243"
-        ):
-            violations.append((f.use, plastic_pids, f.threadlocker))
-    assert not violations, f"NEON-R14-2: Loctite 243 used on printed/plastic-clamping fasteners: {violations}"
+        use_low = f.use.lower()
+        is_insert = (
+            f.use in brass_insert_uses
+            or "heat-set insert" in str(f.spec).lower()
+            or "insert" in use_low
+        )
+        is_plastic = bool(
+            plastic_pids
+            or "printed" in use_low
+            or "gripper" in use_low
+            or "realsense" in use_low
+        )
+        if is_insert:
+            if f.threadlocker != "none":
+                violations.append(("brass-insert", f.use, plastic_pids, f.threadlocker))
+        elif is_plastic:
+            if f.use in allowed_loctite_222:
+                seen_222.add(f.use)
+                if f.threadlocker != "Loctite 222":
+                    violations.append(("expected-222", f.use, plastic_pids, f.threadlocker))
+            elif f.threadlocker != "none":
+                violations.append(("plastic-non-none", f.use, plastic_pids, f.threadlocker))
+    assert seen_222 == allowed_loctite_222, f"allow-list drifted: {seen_222} != {allowed_loctite_222}"
+    assert not violations, f"NEON-R14-2/OPUS-R15-7: plastic/insert threadlocker policy violations: {violations}"
 
     # 2. CARBON-R14-3: waist.plate_tol() parity with b.astm_b209_plate_tol() across every BOM stock thickness & out-of-range.
     repo = Path(__file__).resolve().parents[1]

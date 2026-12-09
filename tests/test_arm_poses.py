@@ -59,14 +59,12 @@ def test_the_stored_torques_match_live_inertias_and_worst_compares_unrounded() -
 
     heavy = {j.name: 2.070421 for j in ARM_JOINTS if j.name.startswith("left_")}
     lighter = {j.name: 2.070007 for j in ARM_JOINTS if j.name.startswith("left_")}
-    picked = arm_poses.worst(
-        [
-            {"step": "heavy", "held": True, "target": [0, 0, 0], "pose": heavy},
-            {"step": "lighter", "held": True, "target": [1, 0, 0], "pose": lighter},
-        ],
-        gravity=_FakeGravity(),  # type: ignore[arg-type]
-    )
-    assert picked["left_elbow"]["step"] == "heavy" and picked["left_elbow"]["torque"] == 2.07
+    rec_heavy = {"step": "heavy", "held": True, "target": [0, 0, 0], "pose": heavy}
+    rec_lighter = {"step": "lighter", "held": True, "target": [1, 0, 0], "pose": lighter}
+    # OPUS-R15-6: check BOTH record orders so round-before-compare mutant (which ties at 2.070 and keeps first) is killed.
+    for order in ([rec_heavy, rec_lighter], [rec_lighter, rec_heavy]):
+        picked = arm_poses.worst(order, gravity=_FakeGravity())  # type: ignore[arg-type]
+        assert picked["left_elbow"]["step"] == "heavy" and picked["left_elbow"]["torque"] == 2.07, order
 
 
 @pytest.mark.slow
