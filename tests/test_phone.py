@@ -867,3 +867,220 @@ def test_phone_close_connect_race_and_keyboard_interrupt_cleanup(monkeypatch) ->
         reply_gate.set()
         server.shutdown()
         server.server_close()
+
+
+def test_phone_resolve_invalid_idna_and_close_during_connect_race(monkeypatch) -> None:
+    """CARBON-R26-2:
+    1. Phone._resolve() suppresses UnicodeError (in addition to OSError) so invalid IDNA / surrogateescape
+       TK1_PHONE hostnames emit zero unhandled thread exceptions and fail cleanly naming TK1_PHONE.
+    2. Phone._call() checks _closed before acquiring _lock (and on lock-acquire timeout) so callers racing
+       close() during an in-flight _connect() fail immediately with 'closed' rather than stalling for
+       LOCK_WAIT and raising 'busy'.
+    3. Phone._look_up() skips spawning lookup threads once _closed is True, on both failed-connect and
+       failed-resolve paths during a concurrent close()."""
+    import socket
+
+    from skills import phone as module
+
+    # 1. Invalid IDNA and surrogateescape hostnames raise UnicodeError inside socket.getaddrinfo;
+    #    _resolve() must suppress it with zero unhandled thread exceptions.
+    unhandled: list[threading.ExceptHookArgs] = []
+    orig_excepthook = threading.excepthook
+    monkeypatch.setattr(threading, "excepthook", unhandled.append)
+    try:
+        for bad_host in ("\udcff.local", "..é.local", "a" * 64 + ".é.local"):
+            with Phone(bad_host, port=8766, timeout=0.1) as phone:
+                phone._lookup.join(timeout=2.0)
+                with pytest.raises(ConnectionError, match="does not resolve: set TK1_PHONE"):
+                    phone.status()
+                phone._lookup.join(timeout=2.0)
+        assert unhandled == [], f"unexpected unhandled thread exceptions: {unhandled}"
+    finally:
+        monkeypatch.setattr(threading, "excepthook", orig_excepthook)
+
+    # 2a. Pre-lock fast-path: close() begins while Request 1 is paused inside _connect(); a concurrent pose()
+    #     must fail immediately (< 0.05 s, well under LOCK_WAIT = 0.1 s) with 'closed', never 'busy'.
+    connect_entered = threading.Event()
+    connect_release = threading.Event()
+    p_fast = Phone("127.0.0.1", port=1, timeout=0.5)
+    p_fast._lookup.join(timeout=2.0)
+
+    def _blocking_connect_fast() -> socket.socket:
+        connect_entered.set()
+        connect_release.wait(2.0)
+        raise OSError("simulated connect failure")
+
+    p_fast._connect = _blocking_connect_fast  # type: ignore[method-assign]
+    req1_errs: list[BaseException] = []
+    t_req1 = threading.Thread(target=lambda: _capture_error(p_fast.status, req1_errs))
+    t_req1.start()
+    assert connect_entered.wait(2.0)
+
+    t_close = threading.Thread(target=p_fast.close)
+    t_close.start()
+    deadline = time.monotonic() + 2.0
+    while not p_fast._closed and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert p_fast._closed
+    time.sleep(0.02)
+    assert t_close.is_alive(), "close() must still be blocked on _lock while _connect() holds it"
+
+    t0 = time.monotonic()
+    with pytest.raises(ConnectionError, match="closed"):
+        p_fast.pose()
+    fast_elapsed = time.monotonic() - t0
+    assert fast_elapsed < 0.05, f"pre-lock fast-path stalled for {fast_elapsed:.3f}s"
+
+    connect_release.set()
+    t_req1.join(timeout=3.0)
+    t_close.join(timeout=3.0)
+    assert len(req1_errs) == 1 and isinstance(req1_errs[0], ConnectionError) and "closed" in str(req1_errs[0])
+    assert p_fast._quiet_until == 0.0
+
+    # 2b. Post-acquire-timeout closed check: pose() enters _lock.acquire(timeout=LOCK_WAIT) BEFORE close() begins,
+    #     then close() sets _closed = True while Request 1 holds _lock past LOCK_WAIT; pose() must still raise 'closed'.
+    connect_entered2 = threading.Event()
+    connect_release2 = threading.Event()
+    p_timeout = Phone("127.0.0.1", port=1, timeout=0.5)
+    p_timeout._lookup.join(timeout=2.0)
+
+    def _blocking_connect_timeout() -> socket.socket:
+        connect_entered2.set()
+        connect_release2.wait(2.0)
+        raise OSError("simulated connect failure")
+
+    p_timeout._connect = _blocking_connect_timeout  # type: ignore[method-assign]
+    req_t_errs: list[BaseException] = []
+    pose_errs: list[BaseException] = []
+    t_req_t = threading.Thread(target=lambda: _capture_error(p_timeout.status, req_t_errs))
+    t_req_t.start()
+    assert connect_entered2.wait(2.0)
+
+    t_pose = threading.Thread(target=lambda: _capture_error(p_timeout.pose, pose_errs))
+    t_pose.start()
+    wait_deadline = time.monotonic() + 2.0
+    while not p_timeout._lock._waiters and time.monotonic() < wait_deadline:
+        time.sleep(0.001)
+    assert len(p_timeout._lock._waiters) == 1, "pose() must be queued on _FifoLock before close() begins"
+
+    t_close2 = threading.Thread(target=p_timeout.close)
+    t_close2.start()
+    close_deadline = time.monotonic() + 2.0
+    while not p_timeout._closed and time.monotonic() < close_deadline:
+        time.sleep(0.001)
+    assert p_timeout._closed
+
+    t_pose.join(timeout=2.0)
+    assert not t_pose.is_alive(), "pose() should time out after LOCK_WAIT while Request 1 holds _lock"
+    assert len(pose_errs) == 1 and isinstance(pose_errs[0], ConnectionError) and "closed" in str(pose_errs[0]), pose_errs
+
+    connect_release2.set()
+    t_req_t.join(timeout=3.0)
+    t_close2.join(timeout=3.0)
+    assert len(req_t_errs) == 1 and isinstance(req_t_errs[0], ConnectionError) and "closed" in str(req_t_errs[0])
+    assert p_timeout._quiet_until == 0.0
+
+    # 3a. Post-close _connect() failure (socket.connect raises OSError after close() set _closed=True)
+    #     must NOT spawn a fresh lookup thread.
+    real_socket = socket.socket
+    sock_entered = threading.Event()
+    sock_release = threading.Event()
+
+    class _PausedFailSocket(real_socket):
+        def connect(self, address):
+            if address == ("127.0.0.1", 1):
+                sock_entered.set()
+                sock_release.wait(2.0)
+                raise OSError("connection refused")
+            return super().connect(address)
+
+    p_conn_fail = Phone("127.0.0.1", port=1, timeout=0.5)
+    p_conn_fail._lookup.join(timeout=2.0)
+    assert p_conn_fail._resolved is not None
+    initial_lookup = p_conn_fail._lookup
+    resolve_calls_after_close = 0
+    orig_resolve = p_conn_fail._resolve
+
+    def _counting_resolve() -> None:
+        nonlocal resolve_calls_after_close
+        resolve_calls_after_close += 1
+        orig_resolve()
+
+    p_conn_fail._resolve = _counting_resolve  # type: ignore[method-assign]
+    monkeypatch.setattr(module.socket, "socket", _PausedFailSocket)
+    try:
+        conn_errs: list[BaseException] = []
+        t_conn = threading.Thread(target=lambda: _capture_error(p_conn_fail.status, conn_errs))
+        t_conn.start()
+        assert sock_entered.wait(2.0)
+
+        t_close3 = threading.Thread(target=p_conn_fail.close)
+        t_close3.start()
+        d3 = time.monotonic() + 2.0
+        while not p_conn_fail._closed and time.monotonic() < d3:
+            time.sleep(0.001)
+        assert p_conn_fail._closed
+
+        sock_release.set()
+        t_conn.join(timeout=3.0)
+        t_close3.join(timeout=3.0)
+    finally:
+        monkeypatch.setattr(module.socket, "socket", real_socket)
+
+    assert p_conn_fail._lookup is initial_lookup, "failed _connect() after close() must not spawn a new lookup thread"
+    assert resolve_calls_after_close == 0
+    assert len(conn_errs) == 1 and isinstance(conn_errs[0], ConnectionError) and "closed" in str(conn_errs[0])
+    assert p_conn_fail._quiet_until == 0.0
+
+    # 3b. Post-close failed resolution (_resolved stays None after close() set _closed=True)
+    #     must NOT spawn a fresh lookup thread.
+    lookup_joined = threading.Event()
+    lookup_release = threading.Event()
+
+    class _DoneLookup:
+        def join(self, timeout: float | None = None) -> None:
+            lookup_joined.set()
+            lookup_release.wait(2.0)
+
+        def is_alive(self) -> bool:
+            return False
+
+    p_res_fail = Phone("127.0.0.1", port=1, timeout=0.5)
+    p_res_fail._lookup.join(timeout=2.0)
+    p_res_fail._resolved = None
+    fake_lookup = _DoneLookup()
+    p_res_fail._lookup = fake_lookup  # type: ignore[assignment]
+    p_res_fail._waited = None
+    res_resolve_calls = 0
+
+    def _counting_resolve2() -> None:
+        nonlocal res_resolve_calls
+        res_resolve_calls += 1
+
+    p_res_fail._resolve = _counting_resolve2  # type: ignore[method-assign]
+    res_errs: list[BaseException] = []
+    t_res = threading.Thread(target=lambda: _capture_error(p_res_fail.status, res_errs))
+    t_res.start()
+    assert lookup_joined.wait(2.0)
+
+    t_close4 = threading.Thread(target=p_res_fail.close)
+    t_close4.start()
+    d4 = time.monotonic() + 2.0
+    while not p_res_fail._closed and time.monotonic() < d4:
+        time.sleep(0.001)
+    assert p_res_fail._closed
+
+    lookup_release.set()
+    t_res.join(timeout=3.0)
+    t_close4.join(timeout=3.0)
+    assert p_res_fail._lookup is fake_lookup, "failed resolve after close() must not spawn a new lookup thread"
+    assert res_resolve_calls == 0
+    assert len(res_errs) == 1 and isinstance(res_errs[0], ConnectionError) and "closed" in str(res_errs[0])
+    assert p_res_fail._quiet_until == 0.0
+
+
+def _capture_error(fn, errors: list[BaseException]) -> None:
+    try:
+        fn()
+    except BaseException as exc:
+        errors.append(exc)

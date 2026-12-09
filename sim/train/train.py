@@ -36,7 +36,6 @@ from sim.train.ppo import (
     assert_finite_learner,
     assert_finite_model,
     export_onnx,
-    is_valid_log_std,
     update_normalizers,
     validate_model_state_dict,
 )
@@ -321,8 +320,6 @@ def main(argv: list[str] | None = None) -> None:
     if args.std is not None:
         if not math.isfinite(args.std) or not (STD_MIN <= args.std <= STD_MAX):
             parser.error(f"--std must be finite and within [{STD_MIN:g}, {STD_MAX:g}], got {args.std}")
-        if not is_valid_log_std(torch.tensor([float(np.log(args.std))], dtype=torch.float32)):
-            parser.error(f"--std must have finite normal float32 variance and inverse variance, got {args.std}")
     if not math.isfinite(args.symmetry) or not (0.0 <= args.symmetry <= MAX_SYMMETRY):
         parser.error(f"--symmetry must be finite and within [0, {MAX_SYMMETRY:g}], got {args.symmetry}")
     try:

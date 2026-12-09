@@ -166,6 +166,13 @@ class LazyCameras:
     def intrinsics(self, name: str) -> Intrinsics:
         return self._call(f"camera '{name}'", lambda cameras: cameras.intrinsics(name), reopen=False)
 
+    def close(self) -> None:
+        """Close any lazily opened cameras and clear the cached handle (idempotent)."""
+        with self._lock:
+            cameras, self._cameras = self._cameras, None
+            if cameras is not None:
+                getattr(cameras, "close", lambda: None)()
+
 
 class LinkCameras:
     """Cameras rendered by a simulated robot, fetched over the daemon link."""
@@ -243,6 +250,9 @@ class LinkCameras:
 
     def intrinsics(self, name: str) -> Intrinsics:
         return self.frame(name, depth=False)[1]
+
+    def close(self) -> None:
+        """LinkCameras borrows its daemon link and holds no local camera pipelines to close (idempotent)."""
 
 
 UVC_QUEUE = 4

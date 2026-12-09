@@ -205,7 +205,6 @@ _ALLOWED_PARAM_GROUP_KEYS = frozenset(
 )
 _REQUIRED_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
 _ALLOWED_STATE_KEYS = frozenset({"step", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"})
-_FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
 _LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
 _LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
 
@@ -343,20 +342,10 @@ def is_valid_log_std(log_std: torch.Tensor) -> bool:
     ):
         return False
     values = torch.Tensor.float(torch.Tensor.detach(log_std))
-    if (
-        not bool(torch.isfinite(values).all())
-        or bool((values < _LOG_STD_MIN_F32).any())
-        or bool((values > _LOG_STD_MAX_F32).any())
-    ):
-        return False
-    std = values.exp()
-    var = std * std
-    two_var = 2.0 * var
-    inv_var = 1.0 / var
-    inv_two_var = 1.0 / two_var
-    return all(
-        bool(torch.isfinite(tensor).all()) and bool((tensor >= _FLOAT32_TINY).all())
-        for tensor in (std, var, two_var, inv_var, inv_two_var)
+    return (
+        bool(torch.isfinite(values).all())
+        and not bool((values < _LOG_STD_MIN_F32).any())
+        and not bool((values > _LOG_STD_MAX_F32).any())
     )
 
 
@@ -491,7 +480,7 @@ def assert_finite_learner(
         raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a non-empty list")
     seen_param_ids: set[int] = set()
     ordered_param_ids: list[int] = []
-    group_hparams_by_param_id: dict[int, tuple[float, float, float, float]] = {}
+    group_hparams_by_param_id: dict[int, tuple[float, float, float]] = {}
     for idx, raw_group in enumerate(param_groups):
         group = _check_plain_mapping(raw_group, f"optimizer param_group[{idx}]")
         unexpected_group = set(group) - _ALLOWED_PARAM_GROUP_KEYS
@@ -549,7 +538,7 @@ def assert_finite_learner(
         foreach = group["foreach"] if "foreach" in group else None
         if foreach is not None and type(foreach) is not bool:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].foreach={foreach!r}")
-        hparams = (glr, parsed_betas[0], parsed_betas[1], eps)
+        hparams = (parsed_betas[0], parsed_betas[1], eps)
         for pid in raw_params:
             group_hparams_by_param_id[pid] = hparams
     param_by_id: dict[int, torch.Tensor] | None = None
@@ -594,8 +583,9 @@ def assert_finite_learner(
             if step_val < 0.0 or step_val > STEP_MAX:
                 raise RuntimeError(f"refusing out-of-range optimizer step tensor for param {param_id!r}: {step_val!r}")
         else:
-            step_val = _as_finite_real(raw_step, f"optimizer value 'step' for param {param_id!r}")
-            if step_val < 0.0 or step_val > STEP_MAX:
+            raw_step_val = _as_finite_real(raw_step, f"optimizer value 'step' for param {param_id!r}")
+            step_val = float(torch.tensor(raw_step_val, dtype=torch.float32).item())
+            if raw_step_val < 0.0 or step_val > STEP_MAX:
                 raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {raw_step!r}")
         exp_avg = _check_plain_tensor(slot["exp_avg"], f"optimizer tensor 'exp_avg' for param {param_id!r}")
         exp_avg_sq = _check_plain_tensor(slot["exp_avg_sq"], f"optimizer tensor 'exp_avg_sq' for param {param_id!r}")
@@ -645,9 +635,11 @@ def assert_finite_learner(
         if max_sq is not None:
             _check_contiguous_normal(max_sq, f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
     for param_id, step_val, exp_avg, exp_avg_sq, max_sq in validated_slots:
-        if not bool(torch.isfinite(torch.Tensor.float(exp_avg)).all()):
+        m_f32 = torch.Tensor.float(torch.Tensor.detach(exp_avg))
+        v_f32 = torch.Tensor.float(torch.Tensor.detach(exp_avg_sq))
+        if not bool(torch.isfinite(m_f32).all()):
             raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg' for param {param_id!r}")
-        if not bool(torch.isfinite(torch.Tensor.float(exp_avg_sq)).all()):
+        if not bool(torch.isfinite(v_f32).all()):
             raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg_sq' for param {param_id!r}")
         if bool((torch.Tensor.abs(exp_avg) > MOMENT_MAX).any()):
             raise RuntimeError(
@@ -667,16 +659,16 @@ def assert_finite_learner(
                     f"refusing out-of-range optimizer tensor 'max_exp_avg_sq' for param {param_id!r} "
                     f"(expected in [0, {MOMENT_SQ_MAX:g}])"
                 )
-        glr, beta1, beta2, eps = group_hparams_by_param_id[param_id]
+        beta1, beta2, eps = group_hparams_by_param_id[param_id]
         next_step = step_val + 1.0
         pow1 = 0.0 if beta1 == 0.0 or next_step > 1.0e8 else beta1**next_step
         pow2 = 0.0 if beta2 == 0.0 or next_step > 1.0e8 else beta2**next_step
         bc1 = 1.0 - pow1
         bc2 = 1.0 - pow2
-        m_carry = beta1 * torch.Tensor.abs(torch.Tensor.to(torch.Tensor.detach(exp_avg), dtype=torch.float64))
-        v_carry = beta2 * torch.Tensor.to(torch.Tensor.detach(exp_avg_sq), dtype=torch.float64)
-        carry_step = (max(lr, glr, LR_MAX) / bc1) * m_carry / ((v_carry / bc2).sqrt() + eps)
-        if not bool(torch.isfinite(carry_step).all()) or bool((carry_step > ADAM_STEP_MAX).any()):
+        m_carry = beta1 * torch.Tensor.abs(torch.Tensor.to(m_f32, dtype=torch.float64))
+        v_carry = beta2 * torch.Tensor.to(v_f32, dtype=torch.float64)
+        carry_step = (LR_MAX / bc1) * m_carry / ((v_carry / bc2).sqrt() + eps)
+        if bool((carry_step > ADAM_STEP_MAX).any()):
             raise RuntimeError(
                 f"refusing inconsistent optimizer moments for param {param_id!r} "
                 f"(implied Adam step > {ADAM_STEP_MAX:g})"

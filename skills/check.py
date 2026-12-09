@@ -293,15 +293,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = None, measured=input) -> int:
     args = build_parser().parse_args(argv)
     out = sys.stdout if out is None else out
-    owned_server: Any = None
+    owned: tuple[Any, Robot] | None = None
     try:
         if robot is None:
             from mcp_server import server  # the Robot the tools drive: this checks that one
 
-            had_robot = server._robot is not None
-            robot = server.robot()
-            if not had_robot:
-                owned_server = server
+            robot, created = server._acquire_robot()
+            if created:
+                owned = (server, robot)
         if args.command == "reach":
             side: Side = args.side or ("left" if args.y >= 0.0 else "right")
             return reach_check(robot, side, np.array([args.x, args.y, args.z]), out, measured)
@@ -321,13 +320,14 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
     except KeyboardInterrupt:
         return 130
     finally:
-        if owned_server is not None and robot is not None:
-            for resource in (robot.phone, robot.cameras, robot.link):
-                with contextlib.suppress(OSError):
-                    getattr(resource, "close", lambda: None)()
+        if owned is not None:
+            owned_server, owned_robot = owned
             with owned_server._robot_lock:
-                if owned_server._robot is robot:
+                if owned_server._robot is owned_robot:
                     owned_server._robot = None
+            for resource in (owned_robot.cameras, owned_robot.phone, owned_robot.link):
+                with contextlib.suppress(Exception):
+                    getattr(resource, "close", lambda: None)()
 
 
 if __name__ == "__main__":

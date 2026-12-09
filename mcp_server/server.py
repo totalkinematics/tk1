@@ -79,26 +79,32 @@ def attach(robot: Robot) -> None:
         _robot = robot
 
 
-def robot() -> Robot:
-    """Connect on first use, so the server can start before the daemon does."""
+def _acquire_robot() -> tuple[Robot, bool]:
+    """Return the shared Robot and whether this call created it, atomically under _robot_lock."""
     global _robot
     with _robot_lock:
-        if _robot is None:
-            link = TcpLink()
-            if os.environ.get("TK1_SIM") == "1":
-                from skills.phone import SimPhone
-                from skills.vision import LinkCameras
+        if _robot is not None:
+            return _robot, False
+        link = TcpLink()
+        if os.environ.get("TK1_SIM") == "1":
+            from skills.phone import SimPhone
+            from skills.vision import LinkCameras
 
-                cameras: Any = LinkCameras(link)
-                phone: Any = SimPhone(link)
-            else:
-                from skills.phone import Phone
-                from skills.vision import LazyCameras, RealCameras
+            cameras: Any = LinkCameras(link)
+            phone: Any = SimPhone(link)
+        else:
+            from skills.phone import Phone
+            from skills.vision import LazyCameras, RealCameras
 
-                cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
-                phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
-            _robot = Robot(link, cameras, phone)
-        return _robot
+            cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
+            phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
+        _robot = Robot(link, cameras, phone)
+        return _robot, True
+
+
+def robot() -> Robot:
+    """Connect on first use, so the server can start before the daemon does."""
+    return _acquire_robot()[0]
 
 
 _log_error: str | None = None

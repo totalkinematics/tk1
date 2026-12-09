@@ -471,9 +471,15 @@ class Phone:
         **params: Any,
     ) -> dict[str, Any]:
         """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
+        with self._sock_lock:
+            if self._closed:
+                raise ConnectionError("the phone client is closed")
         effective_timeout = self.timeout if timeout is None else timeout
         wait = max(PHOTO_TIMEOUT, effective_timeout) + self.timeout if lock_wait is None else lock_wait
         if not self._lock.acquire(timeout=wait):
+            with self._sock_lock:
+                if self._closed:
+                    raise ConnectionError("the phone client is closed")
             raise ConnectionError("the phone is busy with another request")
         try:
             with self._sock_lock:
@@ -516,12 +522,15 @@ class Phone:
 
     def _resolve(self) -> None:
         host, port = self.address
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, UnicodeError):
             found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
             # Each whole address: an IPv6 link-local one needs its scope id (Neon review 2026-12-02, M12).
             self._resolved = [(family, address) for family, _, _, _, address in found] or None
 
     def _look_up(self) -> None:
+        with self._sock_lock:
+            if self._closed:
+                return
         self._lookup = threading.Thread(target=self._resolve, daemon=True)
         self._lookup.start()
 

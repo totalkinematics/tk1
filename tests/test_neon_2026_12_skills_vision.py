@@ -479,3 +479,135 @@ def test_r17_link_cameras_frame_validation_and_strict_decode() -> None:
         with pytest.raises(CameraUnavailable):
             LinkCameras(_ReplyLink(reply)).depth()  # type: ignore[arg-type]
 
+
+def test_r27_lazy_and_link_cameras_close_idempotently_and_safely() -> None:
+    """NEON-R26-1 + CARBON-R26-1 + OPUS-R26-1: LazyCameras.close() closes any lazily opened camera pipeline
+    idempotently under its lock and clears the cached handle even when close() raises; LinkCameras.close()
+    is a safe idempotent no-op that never closes its borrowed daemon link."""
+    # 1. Closing LazyCameras before first open is a no-op and never invokes the factory.
+    opened_instances: list[object] = []
+
+    class _FakeInner:
+        def __init__(self, fail_close: bool = False) -> None:
+            self.fail_close = fail_close
+            self.closed = 0
+            self.in_call = threading.Event()
+            self.release_call = threading.Event()
+            self.in_close = threading.Event()
+            self.release_close = threading.Event()
+            self.pause_call = False
+            self.pause_close = False
+            opened_instances.append(self)
+
+        def color(self, name: str) -> np.ndarray:
+            if self.pause_call:
+                self.in_call.set()
+                self.release_call.wait(2.0)
+            return np.zeros((2, 2, 3), dtype=np.uint8)
+
+        def depth(self) -> tuple[np.ndarray, Intrinsics]:
+            return np.ones((2, 2), dtype=np.float32), Intrinsics.from_fov(2, 2, 60.0)
+
+        def intrinsics(self, name: str) -> Intrinsics:
+            return Intrinsics.from_fov(2, 2, 60.0)
+
+        def close(self) -> None:
+            if self.pause_close:
+                self.in_close.set()
+                self.release_close.wait(2.0)
+            self.closed += 1
+            if self.fail_close:
+                raise RuntimeError("RealSense device disconnected")
+
+    lazy = LazyCameras(_FakeInner)
+    lazy.close()
+    lazy.close()
+    assert opened_instances == []
+
+    # 2. First open + close closes the underlying instance once, clears the handle, and allows clean reopen.
+    lazy.color("depth")
+    assert len(opened_instances) == 1
+    first = opened_instances[0]
+    assert isinstance(first, _FakeInner)
+    lazy.close()
+    lazy.close()
+    assert first.closed == 1
+    assert lazy._cameras is None
+
+    lazy.color("depth")
+    assert len(opened_instances) == 2
+    second = opened_instances[1]
+    assert isinstance(second, _FakeInner)
+    assert second is not first
+
+    # 3. If inner close() raises RuntimeError, the cached handle is still cleared so repeated close() is a no-op
+    #    and a subsequent look reopens cleanly.
+    second.fail_close = True
+    with pytest.raises(RuntimeError, match="disconnected"):
+        lazy.close()
+    assert second.closed == 1
+    assert lazy._cameras is None
+    lazy.close()
+    assert second.closed == 1
+    lazy.color("depth")
+    assert len(opened_instances) == 3
+
+    # 4. LazyCameras.close() serializes under _lock against an active _call() and blocks reopen until close() finishes.
+    third = opened_instances[2]
+    assert isinstance(third, _FakeInner)
+    third.pause_call = True
+    third.pause_close = True
+    events: list[str] = []
+
+    def _run_call() -> None:
+        lazy.color("depth")
+        events.append("call_done")
+
+    def _run_close() -> None:
+        lazy.close()
+        events.append("close_done")
+
+    def _run_reopen() -> None:
+        lazy.color("depth")
+        events.append("reopen_done")
+
+    t_call = threading.Thread(target=_run_call)
+    t_call.start()
+    assert third.in_call.wait(2.0)
+
+    t_close = threading.Thread(target=_run_close)
+    t_close.start()
+    time.sleep(0.03)
+    assert not third.in_close.is_set(), "close() must wait for active _call() holding _lock"
+    third.release_call.set()
+    assert third.in_close.wait(2.0)
+
+    t_reopen = threading.Thread(target=_run_reopen)
+    t_reopen.start()
+    time.sleep(0.03)
+    assert len(opened_instances) == 3, "reopen must wait until inner close() releases _lock"
+    third.release_close.set()
+
+    for thread in (t_call, t_close, t_reopen):
+        thread.join(timeout=3.0)
+    assert events == ["call_done", "close_done", "reopen_done"], events
+    assert third.closed == 1 and len(opened_instances) == 4
+    lazy.close()
+
+    # 5. LinkCameras.close() is idempotent and does not close its borrowed link.
+    class _BorrowedLink:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        def call(self, method: str, **params):
+            return {}
+
+        def close(self) -> None:
+            self.closed += 1
+
+    borrowed = _BorrowedLink()
+    link_cams = LinkCameras(borrowed)  # type: ignore[arg-type]
+    link_cams.close()
+    link_cams.close()
+    assert borrowed.closed == 0
+

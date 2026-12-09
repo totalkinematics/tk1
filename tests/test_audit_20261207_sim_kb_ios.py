@@ -1485,6 +1485,8 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
     finally:
         app.kill()
         app.wait(timeout=5)
+        if app.stdout is not None:
+            app.stdout.close()
 
 
 def _run_swift_sensors_harness(tmp_path, swift_body: str, *, include_protocol: bool = False) -> None:
@@ -7925,6 +7927,10 @@ RunLoop.main.run(until: Date(timeIntervalSinceNow: 30))
     finally:
         app.kill()
         app.wait(timeout=5)
+        if app.stdout is not None:
+            app.stdout.close()
+        if app.stderr is not None:
+            app.stderr.close()
 
 
 def test_r21_opus_r20_3_count_scorer_and_finish_numeric_answers() -> None:
@@ -9258,7 +9264,167 @@ def test_rejects_crafted_weights_only_mappings_metadata_and_isolates_model_state
     assert not hasattr(loaded_arg[0], "_metadata")
 
 
+def test_rejects_post_float32_cast_overflow_and_verifies_dead_guard_invariants(tmp_path, monkeypatch) -> None:
+    """NEON-R26-2 + NEON-R26-3 + CARBON-R26-3 + OPUS-R26-2:
+    1. assert_finite_learner(), Learner.load_state_dict(), and train.main(--resume) reject scalar steps and
+       float64 optimizer moments whose PyTorch float32 cast rounds out of STEP_MAX or ADAM_STEP_MAX bounds
+       (plus tiny negative steps that underflow to -0.0 in float32), before mutating the optimizer or creating
+       WalkEnv/logs, while accepting valid boundary checkpoints that satisfy post-load assert_finite_learner().
+    2. Dead unreachable guards (_FLOAT32_TINY, trailing is_valid_log_std checks, train.is_valid_log_std import,
+       carry_step isfinite/max(lr,glr,LR_MAX)) are removed and their analytic invariants hold across the entire
+       admitted domain."""
+    import copy
+    import math
 
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
 
+    torch.manual_seed(0)
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    (
+        model.mean(torch.ones(2, OBSERVATION_SIZE)).pow(2).mean()
+        + model.value(torch.ones(2, PRIVILEGED_SIZE)).pow(2).mean()
+        + model.log_std.pow(2).mean()
+    ).backward()
+    learner.optimizer.step()
+    base_model_sd = model.state_dict()
+    base_learner = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    pid0 = base_learner["optimizer"]["param_groups"][0]["params"][0]
+    p0 = next(model.parameters())
 
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not run on overflowing checkpoint")),
+    )
 
+    def _mutate_f64_exp_avg_round_up(d: dict) -> None:
+        d["optimizer"]["param_groups"][0]["eps"] = 1.0e-3
+        d["optimizer"]["state"][pid0]["step"] = torch.tensor(1.0e9, dtype=torch.float32)
+        d["optimizer"]["state"][pid0]["exp_avg"] = torch.full_like(
+            d["optimizer"]["state"][pid0]["exp_avg"], 1.0 / 9.0, dtype=torch.float64
+        )
+        d["optimizer"]["state"][pid0]["exp_avg_sq"] = torch.zeros_like(
+            d["optimizer"]["state"][pid0]["exp_avg_sq"], dtype=torch.float64
+        )
+
+    def _mutate_f64_exp_avg_sq_round_down(d: dict) -> None:
+        # In float64: carry_step = 0.9999999925 <= 1.0; after float32 round-down of exp_avg_sq: 1.0000000075 > 1.0.
+        d["optimizer"]["param_groups"][0]["eps"] = 1.0e-8
+        d["optimizer"]["state"][pid0]["step"] = torch.tensor(1.0e9, dtype=torch.float32)
+        d["optimizer"]["state"][pid0]["exp_avg"] = torch.full_like(
+            d["optimizer"]["state"][pid0]["exp_avg"], 1.0, dtype=torch.float32
+        )
+        d["optimizer"]["state"][pid0]["exp_avg_sq"] = torch.full_like(
+            d["optimizer"]["state"][pid0]["exp_avg_sq"], 8.108090211462885e-05, dtype=torch.float64
+        )
+
+    bad_cases = [
+        ("step_float_step_max", lambda d: d["optimizer"]["state"][pid0].__setitem__("step", ppo.STEP_MAX)),
+        ("step_int_10e30", lambda d: d["optimizer"]["state"][pid0].__setitem__("step", 10**30)),
+        ("step_float_99999999e29", lambda d: d["optimizer"]["state"][pid0].__setitem__("step", 9.9999999e29)),
+        ("step_np_float64_step_max", lambda d: d["optimizer"]["state"][pid0].__setitem__("step", np.float64(ppo.STEP_MAX))),
+        ("step_neg_subnormal_underflow", lambda d: d["optimizer"]["state"][pid0].__setitem__("step", -1.0e-50)),
+        ("f64_exp_avg_round_up_over_adam_step_max", _mutate_f64_exp_avg_round_up),
+        ("f64_exp_avg_sq_round_down_over_adam_step_max", _mutate_f64_exp_avg_sq_round_down),
+    ]
+
+    lr_before = learner.learning_rate
+    step_before = float(learner.optimizer.state[p0]["step"])
+    exp_avg_before = learner.optimizer.state[p0]["exp_avg"].clone()
+
+    for label, mutator in bad_cases:
+        bad = copy.deepcopy(base_learner)
+        mutator(bad)
+        with pytest.raises(RuntimeError, match="refusing"):
+            ppo.assert_finite_learner(bad, model=model)
+        with pytest.raises(RuntimeError, match="refusing"):
+            learner.load_state_dict(bad)
+        assert learner.learning_rate == lr_before, label
+        assert float(learner.optimizer.state[p0]["step"]) == step_before, label
+        assert torch.equal(learner.optimizer.state[p0]["exp_avg"], exp_avg_before), label
+
+        if label == "step_np_float64_step_max":
+            continue  # numpy scalars are already refused by torch.load(weights_only=True)
+        ckpt_dir = tmp_path / f"f32_overflow_{label}"
+        ckpt_dir.mkdir()
+        torch.save(base_model_sd, ckpt_dir / "model.pt")
+        torch.save(bad, ckpt_dir / "learner.pt")
+        run_name = f"never_f32_{label}"
+        with pytest.raises(RuntimeError, match="refusing"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt_dir / "model.pt"),
+                    "--run",
+                    run_name,
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # Positive controls: checkpoints that stay in bounds after PyTorch's cast load cleanly AND satisfy
+    # post-load assert_finite_learner(learner) immediately.
+    for _label, mutator in (
+        ("step_float_rounds_down_in_bounds", lambda d: d["optimizer"]["state"][pid0].__setitem__("step", 9.999999e29)),
+        (
+            "step_f64_tensor_exact_step_max",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__("step", torch.tensor(ppo.STEP_MAX, dtype=torch.float64)),
+        ),
+        (
+            "f64_moments_in_bounds",
+            lambda d: (
+                d["optimizer"]["state"][pid0].__setitem__(
+                    "exp_avg", torch.full_like(d["optimizer"]["state"][pid0]["exp_avg"], 1.0e-3, dtype=torch.float64)
+                ),
+                d["optimizer"]["state"][pid0].__setitem__(
+                    "exp_avg_sq", torch.full_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], 1.0e-4, dtype=torch.float64)
+                ),
+            ),
+        ),
+    ):
+        ok = copy.deepcopy(base_learner)
+        mutator(ok)
+        ok_learner = ppo.Learner(ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8), ppo.Config())
+        ok_learner.load_state_dict(ok)
+        ppo.assert_finite_learner(ok_learner)
+
+    # 2. Dead guard removal & analytic invariants (NEON-R26-3, CARBON-R26-3, OPUS-R26-2).
+    assert not hasattr(ppo, "_FLOAT32_TINY")
+    assert not hasattr(train, "is_valid_log_std")
+
+    worst_carry_step = (ppo.LR_MAX / (1.0 - ppo.BETA_MAX)) * ppo.BETA_MAX * ppo.MOMENT_MAX / ppo.EPS_MIN
+    assert math.isfinite(worst_carry_step) and worst_carry_step < 1.0e20
+
+    f32_tiny = float(torch.finfo(torch.float32).tiny)
+    grid = torch.linspace(ppo._LOG_STD_MIN_F32, ppo._LOG_STD_MAX_F32, 4096, dtype=torch.float32)
+    grid = torch.cat(
+        [
+            torch.tensor([ppo._LOG_STD_MIN_F32, ppo._LOG_STD_MAX_F32], dtype=torch.float32),
+            grid,
+        ]
+    )
+    assert ppo.is_valid_log_std(grid)
+    std = grid.exp()
+    var = std * std
+    for derived in (std, var, 2.0 * var, 1.0 / var, 1.0 / (2.0 * var)):
+        assert bool(torch.isfinite(derived).all())
+        assert bool((derived >= f32_tiny).all())
+    assert not ppo.is_valid_log_std(
+        torch.tensor([float(np.nextafter(np.float32(ppo._LOG_STD_MIN_F32), np.float32(-100.0)))], dtype=torch.float32)
+    )
+    assert not ppo.is_valid_log_std(
+        torch.tensor([float(np.nextafter(np.float32(ppo._LOG_STD_MAX_F32), np.float32(100.0)))], dtype=torch.float32)
+    )

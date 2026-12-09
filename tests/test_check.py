@@ -510,3 +510,205 @@ def test_coast_refuses_what_it_cannot_measure() -> None:
         daemon.stop()
         sim.close()
     assert "wheeled base" in out.getvalue()
+
+
+def test_check_main_closes_owned_real_resources_and_preserves_existing_robot(monkeypatch) -> None:
+    """NEON-R26-1 + CARBON-R26-1 + OPUS-R26-1:
+    1. On the non-sim path (TK1_SIM != '1'), check.main() closes LazyCameras (RealCameras), Phone, and TcpLink
+       independently after detaching server._robot under _robot_lock, so repeated calls never hit a busy camera.
+    2. An escaping exception whose traceback keeps local references alive still closes RealCameras before exit,
+       so a subsequent check.main() never opens a duplicate pipeline alongside an unclosed one.
+    3. RuntimeError or OSError raised by any resource's close() never aborts closing the remaining resources,
+       never leaks server._robot, and preserves check.main()'s return code.
+    4. A pre-installed server._robot (or one concurrently attached mid-run) is left intact and unclosed."""
+    from skills import phone as phone_mod
+    from skills import vision as vision_mod
+    from skills.vision import Intrinsics
+
+    monkeypatch.delenv("TK1_SIM", raising=False)
+    monkeypatch.setenv("TK1_PHONE", "127.0.0.1")
+
+    state: dict = {
+        "active_pipelines": 0,
+        "max_active_pipelines": 0,
+        "cameras_opened": 0,
+        "cameras_closed": 0,
+        "phones_closed": 0,
+        "links_closed": 0,
+        "close_order_robot_is_none": [],
+        "fail_camera_close": None,
+        "fail_phone_close": None,
+        "fail_link_close": None,
+        "on_color": None,
+    }
+
+    class _ExclusiveRealCameras:
+        def __init__(self) -> None:
+            if state["active_pipelines"] > 0:
+                raise RuntimeError("RealSense device already open / busy")
+            state["active_pipelines"] += 1
+            state["max_active_pipelines"] = max(state["max_active_pipelines"], state["active_pipelines"])
+            state["cameras_opened"] += 1
+            self._open = True
+
+        def color(self, name: str) -> np.ndarray:
+            callback = state["on_color"]
+            if callback is not None:
+                callback()
+            return np.full((8, 8, 3), 128, dtype=np.uint8)
+
+        def depth(self) -> tuple[np.ndarray, Intrinsics]:
+            return np.ones((8, 8), dtype=np.float32), Intrinsics.from_fov(8, 8, 60.0)
+
+        def intrinsics(self, name: str) -> Intrinsics:
+            return Intrinsics.from_fov(8, 8, 60.0)
+
+        def close(self) -> None:
+            state["close_order_robot_is_none"].append(("cameras", server._robot is None))
+            if self._open:
+                self._open = False
+                state["active_pipelines"] -= 1
+            state["cameras_closed"] += 1
+            err = state["fail_camera_close"]
+            if err is not None:
+                raise err
+
+    class _RecordingPhone:
+        def __init__(self, host: str) -> None:
+            self.host = host
+
+        def close(self) -> None:
+            state["close_order_robot_is_none"].append(("phone", server._robot is None))
+            state["phones_closed"] += 1
+            err = state["fail_phone_close"]
+            if err is not None:
+                raise err
+
+    class _RecordingLink:
+        def call(self, method: str, **params):
+            return {"ok": True}
+
+        def close(self) -> None:
+            state["close_order_robot_is_none"].append(("link", server._robot is None))
+            state["links_closed"] += 1
+            err = state["fail_link_close"]
+            if err is not None:
+                raise err
+
+    monkeypatch.setattr(server, "_robot", None)
+    monkeypatch.setattr(server, "TcpLink", _RecordingLink)
+    monkeypatch.setattr(vision_mod, "RealCameras", _ExclusiveRealCameras)
+    monkeypatch.setattr(phone_mod, "Phone", _RecordingPhone)
+
+    # 1. Two consecutive real-mode check.main() runs open and explicitly close cameras, phone, and link
+    #    after detaching server._robot, so the exclusive camera stub never sees a busy device.
+    for expected_count in (1, 2):
+        out = io.StringIO()
+        rc = check.main(["look", "--camera", "depth"], out=out)
+        assert rc == 0, out.getvalue()
+        assert "depth: 8 x 8, mean brightness 128 of 255" in out.getvalue()
+        assert server._robot is None
+        assert state["active_pipelines"] == 0
+        assert state["cameras_opened"] == expected_count
+        assert state["cameras_closed"] == expected_count
+        assert state["phones_closed"] == expected_count
+        assert state["links_closed"] == expected_count
+    assert state["max_active_pipelines"] == 1
+    assert all(is_none for _, is_none in state["close_order_robot_is_none"]), state["close_order_robot_is_none"]
+
+    # 2. An escaping OSError (--out /dev/null/check) whose traceback keeps local frames alive still explicitly
+    #    closes RealCameras before propagating, so a retry in the same process never opens a second pipeline.
+    saved_exc: BaseException | None = None
+    with pytest.raises(OSError) as exc_info:
+        check.main(["look", "--camera", "depth", "--out", "/dev/null/check"], out=io.StringIO())
+    saved_exc = exc_info.value
+    assert saved_exc is not None
+    assert server._robot is None
+    assert state["active_pipelines"] == 0
+    assert state["cameras_opened"] == 3 and state["cameras_closed"] == 3
+    assert state["phones_closed"] == 3 and state["links_closed"] == 3
+
+    retry_out = io.StringIO()
+    assert check.main(["look", "--camera", "depth"], out=retry_out) == 0, retry_out.getvalue()
+    assert saved_exc is not None  # kept alive across the retry so refcount cannot close the first instance
+    assert server._robot is None
+    assert state["active_pipelines"] == 0 and state["max_active_pipelines"] == 1
+    assert state["cameras_opened"] == 4 and state["cameras_closed"] == 4
+    assert state["phones_closed"] == 4 and state["links_closed"] == 4
+
+    # 3. RuntimeError or OSError from any resource's close() is isolated so all other resources still close,
+    #    server._robot is cleared, and check.main() returns cleanly.
+    for key, err in (
+        ("fail_camera_close", RuntimeError("RealSense device disconnected")),
+        ("fail_phone_close", RuntimeError("phone teardown fault")),
+        ("fail_link_close", OSError("broken pipe")),
+    ):
+        before = (state["cameras_closed"], state["phones_closed"], state["links_closed"])
+        state[key] = err
+        try:
+            assert check.main(["look", "--camera", "depth"], out=io.StringIO()) == 0
+        finally:
+            state[key] = None
+        assert server._robot is None
+        assert state["active_pipelines"] == 0
+        assert (state["cameras_closed"], state["phones_closed"], state["links_closed"]) == (
+            before[0] + 1,
+            before[1] + 1,
+            before[2] + 1,
+        )
+
+    # 4. Pre-installed server._robot is preserved untouched and none of its resources are closed.
+    pre_counts = {"cameras": 0, "phone": 0, "link": 0}
+
+    class _PreCameras:
+        def color(self, name: str) -> np.ndarray:
+            return np.full((8, 8, 3), 64, dtype=np.uint8)
+
+        def depth(self) -> tuple[np.ndarray, Intrinsics]:
+            return np.ones((8, 8), dtype=np.float32), Intrinsics.from_fov(8, 8, 60.0)
+
+        def intrinsics(self, name: str) -> Intrinsics:
+            return Intrinsics.from_fov(8, 8, 60.0)
+
+        def close(self) -> None:
+            pre_counts["cameras"] += 1
+
+    class _PrePhone:
+        def close(self) -> None:
+            pre_counts["phone"] += 1
+
+    class _PreLink:
+        def call(self, method: str, **params):
+            return {"ok": True}
+
+        def close(self) -> None:
+            pre_counts["link"] += 1
+
+    pre_robot = Robot(_PreLink(), _PreCameras(), _PrePhone())
+    server.attach(pre_robot)
+    try:
+        out = io.StringIO()
+        assert check.main(["look", "--camera", "depth"], out=out) == 0, out.getvalue()
+        assert "mean brightness 64 of 255" in out.getvalue()
+        assert server._robot is pre_robot
+        assert pre_counts == {"cameras": 0, "phone": 0, "link": 0}
+    finally:
+        monkeypatch.setattr(server, "_robot", None)
+
+    # 5. If another robot is attached via server.attach() mid-command, teardown closes only the robot check.main()
+    #    created and preserves the newly attached server._robot.
+    replacement = Robot(_PreLink(), _PreCameras(), _PrePhone())
+    before = (state["cameras_closed"], state["phones_closed"], state["links_closed"])
+    state["on_color"] = lambda: server.attach(replacement)
+    try:
+        assert check.main(["look", "--camera", "depth"], out=io.StringIO()) == 0
+        assert server._robot is replacement
+        assert pre_counts == {"cameras": 0, "phone": 0, "link": 0}
+        assert (state["cameras_closed"], state["phones_closed"], state["links_closed"]) == (
+            before[0] + 1,
+            before[1] + 1,
+            before[2] + 1,
+        )
+    finally:
+        state["on_color"] = None
+        monkeypatch.setattr(server, "_robot", None)
