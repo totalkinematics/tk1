@@ -840,10 +840,18 @@ def test_setup_error_and_out_of_range_battery_voltage_block_and_trip(
     assert is_damping(run(sup_run, battery=charged(volts=491.7)))
     assert sup_run.mode == Mode.DAMPING and "VOLTS_ORDER" in sup_run.reason
     sup_cut = Supervisor()
-    assert not sup_cut.battery_cut_due(0.0, charged(0.0, volts=LIMITS.battery_trip - 0.5))
-    assert sup_cut.battery_cut_due(LIMITS.battery_cut_after, charged(LIMITS.battery_cut_after, volts=LIMITS.battery_trip - 0.5))
+    assert not sup_cut.battery_cut_due(0.0, charged(0.0, volts=LIMITS.battery_trip - 0.5), voltage_untrusted=False)
+    assert sup_cut.battery_cut_due(
+        LIMITS.battery_cut_after,
+        charged(LIMITS.battery_cut_after, volts=LIMITS.battery_trip - 0.5),
+        voltage_untrusted=False,
+    )
     assert sup_cut.battery_cut is not None
-    assert not sup_cut.battery_cut_due(LIMITS.battery_cut_after + 1.0, charged(LIMITS.battery_cut_after + 1.0, volts=491.7))
+    assert not sup_cut.battery_cut_due(
+        LIMITS.battery_cut_after + 1.0,
+        charged(LIMITS.battery_cut_after + 1.0, volts=491.7),
+        voltage_untrusted=False,
+    )
     assert sup_cut.battery_cut is not None, "491.7 V wrong-endian reading must never clear battery_cut latch"
 
     # setup_error appearing while running trips immediately and blocks stand/walk/set_arms
@@ -1952,10 +1960,49 @@ def test_powerboard_and_bench_embedded_cli_commands_parse_cleanly(tmp_path) -> N
             sock.close()
 
 
+def test_battery_cut_requires_voltage_untrusted_and_saferobot_fails_closed_on_board_report_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R28-2 + NEON-R28-4 (M19/M09/S02): battery_cut_due() requires an explicit voltage_untrusted keyword, and
+    SafeRobot.command() fails closed when board_report() raises while battery_cut is latched."""
+    from sim.world import SimRobot
+    from spec.robot import STAND
 
+    sup = Supervisor(LIMITS)
+    with pytest.raises(TypeError):
+        sup.battery_cut_due(0.0, BatteryReading(48.0, 0.0))  # type: ignore[call-arg]
 
+    sim = SimRobot(body=STAND)
+    now = 60.0
+    monkeypatch.setattr(sim, "now", lambda: now)
+    safe = SafeRobot(sim, LIMITS)
+    assert not safe.supervisor.battery_cut_due(0.0, BatteryReading(40.0, 0.0), voltage_untrusted=False)
+    assert safe.supervisor.battery_cut_due(60.0, BatteryReading(40.0, 60.0), voltage_untrusted=False)
+    assert safe.supervisor.battery_cut is not None
 
+    # Failing board_report() with an in-range >= battery_low voltage MUST preserve the latched battery_cut!
+    report_state: dict[str, object] = {"raise": True, "volts": 48.0}
 
+    def flaky_report() -> dict[str, object]:
+        if report_state["raise"]:
+            raise RuntimeError("board report glitch")
+        return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
 
+    monkeypatch.setattr(sim, "battery", lambda: BatteryReading(float(report_state["volts"]), now))
+    monkeypatch.setattr(sim, "motor_power", lambda: MotorPowerReading(False, now))
+    monkeypatch.setattr(sim, "board_report", flaky_report)
 
+    for v_test in (48.0, 46.23):
+        now += 0.1
+        report_state["volts"] = v_test
+        safe.command(None)
+        assert safe.supervisor.battery_cut is not None, f"board_report() exception let {v_test} V clear battery_cut!"
+        assert safe.telemetry_error is not None and "board_report" in safe.telemetry_error
+
+    # Once board_report() recovers cleanly without voltage_untrusted, genuine 48.0 V clears the cut.
+    now += 0.1
+    report_state["raise"] = False
+    report_state["volts"] = 48.0
+    safe.command(None)
+    assert safe.supervisor.battery_cut is None
 

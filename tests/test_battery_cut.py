@@ -24,11 +24,13 @@ CHARGED = LIMITS.battery_low + 0.1
 def test_the_cut_waits_for_the_trip_to_hold_and_fires_once() -> None:
     supervisor = Supervisor()
     hold = LIMITS.battery_cut_after
-    assert not supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0))
-    assert not supervisor.battery_cut_due(hold - 0.1, BatteryReading(LOW, hold - 0.1))
-    assert supervisor.battery_cut_due(hold, BatteryReading(LOW, hold))
+    assert not supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0), voltage_untrusted=False)
+    assert not supervisor.battery_cut_due(hold - 0.1, BatteryReading(LOW, hold - 0.1), voltage_untrusted=False)
+    assert supervisor.battery_cut_due(hold, BatteryReading(LOW, hold), voltage_untrusted=False)
     assert "XT90-S key" in supervisor.reason and supervisor.tripped
-    assert not supervisor.battery_cut_due(hold + 1.0, BatteryReading(LOW, hold + 1.0)), "one cut, not one per tick"
+    assert not supervisor.battery_cut_due(hold + 1.0, BatteryReading(LOW, hold + 1.0), voltage_untrusted=False), (
+        "one cut, not one per tick"
+    )
 
 
 def test_a_rebound_does_not_restart_the_count() -> None:
@@ -36,20 +38,24 @@ def test_a_rebound_does_not_restart_the_count() -> None:
     supervisor = Supervisor()
     hold = LIMITS.battery_cut_after
     assert REBOUND > LIMITS.battery_trip
-    supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0))
-    assert not supervisor.battery_cut_due(hold / 2, BatteryReading(REBOUND, hold / 2))
-    assert supervisor.battery_cut_due(hold, BatteryReading(REBOUND, hold)), "the count ran through the rebound"
+    supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0), voltage_untrusted=False)
+    assert not supervisor.battery_cut_due(hold / 2, BatteryReading(REBOUND, hold / 2), voltage_untrusted=False)
+    assert supervisor.battery_cut_due(hold, BatteryReading(REBOUND, hold), voltage_untrusted=False), (
+        "the count ran through the rebound"
+    )
     assert "XT90-S key" in supervisor.reason
 
 
 def test_only_a_charged_pack_ends_the_count_and_a_stale_reading_proves_nothing() -> None:
     supervisor = Supervisor()
     hold = LIMITS.battery_cut_after
-    supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0))
-    supervisor.battery_cut_due(hold / 2, BatteryReading(CHARGED, hold / 2))
-    assert not supervisor.battery_cut_due(hold, BatteryReading(LOW, hold)), "the count began again at the charged pack"
+    supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0), voltage_untrusted=False)
+    supervisor.battery_cut_due(hold / 2, BatteryReading(CHARGED, hold / 2), voltage_untrusted=False)
+    assert not supervisor.battery_cut_due(hold, BatteryReading(LOW, hold), voltage_untrusted=False), (
+        "the count began again at the charged pack"
+    )
     stale = BatteryReading(LOW, 3 * hold - LIMITS.battery_timeout - 1.0)
-    assert not supervisor.battery_cut_due(3 * hold, stale), "a stale reading proves nothing"
+    assert not supervisor.battery_cut_due(3 * hold, stale, voltage_untrusted=False), "a stale reading proves nothing"
     assert supervisor.battery_cut is None
 
 
@@ -57,19 +63,31 @@ def test_the_cut_stays_latched_until_a_charged_pack_and_is_sent_again_if_motor_p
     """R3-SW-8. A power-clear, or a lost frame, leaves motor power on a flat pack: the cut goes out again."""
     supervisor = Supervisor()
     hold, retry = LIMITS.battery_cut_after, LIMITS.battery_cut_retry
-    supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0), MotorPowerReading(True, 0.0))
-    assert supervisor.battery_cut_due(hold, BatteryReading(LOW, hold), MotorPowerReading(True, hold))
+    supervisor.battery_cut_due(0.0, BatteryReading(LOW, 0.0), MotorPowerReading(True, 0.0), voltage_untrusted=False)
+    assert supervisor.battery_cut_due(
+        hold, BatteryReading(LOW, hold), MotorPowerReading(True, hold), voltage_untrusted=False
+    )
     off = hold + 1.0
-    assert not supervisor.battery_cut_due(off, BatteryReading(REBOUND, off), MotorPowerReading(False, off))
+    assert not supervisor.battery_cut_due(
+        off, BatteryReading(REBOUND, off), MotorPowerReading(False, off), voltage_untrusted=False
+    )
     on = hold + 100.0
-    assert supervisor.battery_cut_due(on, BatteryReading(REBOUND, on), MotorPowerReading(True, on))
+    assert supervisor.battery_cut_due(
+        on, BatteryReading(REBOUND, on), MotorPowerReading(True, on), voltage_untrusted=False
+    )
     soon = on + retry / 2
-    assert not supervisor.battery_cut_due(soon, BatteryReading(REBOUND, soon), MotorPowerReading(True, soon))
+    assert not supervisor.battery_cut_due(
+        soon, BatteryReading(REBOUND, soon), MotorPowerReading(True, soon), voltage_untrusted=False
+    )
     later = on + retry
-    assert supervisor.battery_cut_due(later, BatteryReading(REBOUND, later), MotorPowerReading(True, later))
+    assert supervisor.battery_cut_due(
+        later, BatteryReading(REBOUND, later), MotorPowerReading(True, later), voltage_untrusted=False
+    )
     assert supervisor.battery_cut is not None
     done = later + 1.0
-    assert not supervisor.battery_cut_due(done, BatteryReading(CHARGED, done), MotorPowerReading(True, done))
+    assert not supervisor.battery_cut_due(
+        done, BatteryReading(CHARGED, done), MotorPowerReading(True, done), voltage_untrusted=False
+    )
     assert supervisor.battery_cut is None, "a charged pack ends the latch"
 
 

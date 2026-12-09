@@ -613,7 +613,7 @@ class Supervisor:
         battery: BatteryReading | None,
         power: MotorPowerReading | None = None,
         *,
-        voltage_untrusted: bool = False,
+        voltage_untrusted: bool,
     ) -> bool:
         """True when the caller must switch motor power off at the board now.
 
