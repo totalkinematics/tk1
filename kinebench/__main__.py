@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 import time
 from collections import defaultdict
@@ -37,6 +38,8 @@ from kinebench.episode import (
 from kinebench.tasks import TASKS
 
 OUT = Path("logs/kinebench")
+_UNSAFE_DIR_CHAR_RE = re.compile(r"[^A-Za-z0-9._@-]")
+_MAX_AGENT_DIR_LEN = 120
 
 
 def _safe_text(value: Any, default: str = "") -> str:
@@ -46,6 +49,14 @@ def _safe_text(value: Any, default: str = "") -> str:
         return text
     except Exception:
         return default
+
+
+def _safe_agent_dir(name: Any) -> str:
+    """Sanitize an agent name into a bounded ASCII path component safe across filesystems."""
+    cleaned = _UNSAFE_DIR_CHAR_RE.sub("_", _safe_text(name, "agent")).strip("._")
+    if len(cleaned) > _MAX_AGENT_DIR_LEN:
+        cleaned = cleaned[:_MAX_AGENT_DIR_LEN].rstrip("._")
+    return cleaned or "agent"
 
 
 def _safe_settings(settings: Any) -> dict:
@@ -175,7 +186,7 @@ def run(agent_spec: str | agents.Agent, task_ids: list[str], seeds: list[int], o
         raise ValueError("seeds must be non-empty")
     agent = agents.make(agent_spec) if isinstance(agent_spec, str) else agent_spec
     settings = getattr(agent, "settings", None)
-    safe_agent_dir = _safe_text(agent.name, "agent").replace("/", "_").replace(":", "_").strip() or "agent"
+    safe_agent_dir = _safe_agent_dir(agent.name)
     base_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{safe_agent_dir}"
     out.mkdir(parents=True, exist_ok=True)
     suffix = 1

@@ -464,9 +464,6 @@ class SimRobot:
     def prop_position(self, name: str) -> np.ndarray:
         return self.data.body(name).xpos.copy()
 
-    def grip_position(self, side: str) -> np.ndarray:
-        return self.data.site(f"{side}_grip").xpos.copy()
-
     def set_hand_payload(self, side: str, kg: float) -> None:
         if self.diverged:
             raise RuntimeError("simulation diverged: restart the daemon")

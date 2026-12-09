@@ -1,7 +1,7 @@
 """Cameras as the skills see them, and the geometry that turns a pixel into a point in the robot's frame.
 
 Head cameras: the colour stereo pair ('eye_left', 'eye_right') and the RealSense D435i ('depth', with its
-own colour stream). `locate` uses the RealSense depth, and falls back to stereo matching if it is absent.
+own colour stream). `locate` uses the RealSense depth.
 """
 
 from __future__ import annotations
@@ -94,29 +94,6 @@ def base_to_pixel(
     if forward <= 0.0:
         return None
     return intrinsics.cx - left / forward * intrinsics.fx, intrinsics.cy - up / forward * intrinsics.fy
-
-
-def stereo_depth(left: np.ndarray, right: np.ndarray, intrinsics: Intrinsics, baseline: float) -> np.ndarray:
-    """Depth in metres from a rectified colour pair, by semi-global block matching. NaN where no match."""
-    import cv2
-
-    gray_left = cv2.cvtColor(left, cv2.COLOR_RGB2GRAY)
-    gray_right = cv2.cvtColor(right, cv2.COLOR_RGB2GRAY)
-    matcher = cv2.StereoSGBM_create(
-        minDisparity=1,
-        numDisparities=128,
-        blockSize=7,
-        P1=8 * 49,
-        P2=32 * 49,
-        uniquenessRatio=10,
-        speckleWindowSize=80,
-        speckleRange=2,
-    )
-    disparity = matcher.compute(gray_left, gray_right).astype(np.float32) / 16.0
-    with np.errstate(divide="ignore"):
-        depth = intrinsics.fx * baseline / disparity
-    depth[disparity <= 1.0] = np.nan
-    return depth
 
 
 class CameraUnavailable(RuntimeError):

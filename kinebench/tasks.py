@@ -328,7 +328,7 @@ def _base(episode: Episode, xy: tuple[float, float], z: float) -> tuple[float, f
     return (xy[0], xy[1], z - episode.setup.body.base_height)
 
 
-def _rest(episode: Episode, item: Item) -> np.ndarray:
+def _rest(item: Item) -> np.ndarray:
     return np.array([*item.xy, TABLE_TOP + item.kind.half_height])
 
 
@@ -426,7 +426,7 @@ def _disturbed(episode: Episode, items: list[Item], keep: set[str]) -> list[str]
         if item.name in keep:
             continue
         pos = episode.sim.prop_position(item.name)
-        moved = float(np.linalg.norm(pos - _rest(episode, item)))
+        moved = float(np.linalg.norm(pos - _rest(item)))
         if (
             not (np.isfinite(pos).all() and math.isfinite(moved))
             or moved > 0.05

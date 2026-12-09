@@ -148,9 +148,9 @@ RobStride's STEP models (`tests/test_actuator_interfaces.py`).
 The head carries an ELP-USB960P2CAM-V90: two synchronized colour sensors on one board, sending one side-by-side
 frame over one USB cable. Its optical centres sit on the head's tilt axis line, 60 mm apart, so tilting the head
 turns the eyes without swinging them. The RealSense supplies depth for `locate`, and `look` returns its photo by
-default, so `locate` takes the pixels the model was shown. The pair is for the model's eyes. `skills/vision.py` has
-stereo depth from it, but no tool or commissioning step calibrates the pair, so it is no fallback for the RealSense: if
-the D435i is late, the top-half gate waits on it. Order the D435i the day the bench gate passes.
+default, so `locate` takes the pixels the model was shown. The pair is for the model's eyes. No tool or commissioning
+step calibrates the pair for stereo depth, so it is no fallback for the RealSense: if the D435i is late, the top-half
+gate waits on it. Order the D435i the day the bench gate passes.
 
 ## How it was checked
 
