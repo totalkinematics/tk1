@@ -8768,7 +8768,11 @@ def test_carbon_r7_1_and_r7_2_mujoco_toe_margin_tuck_and_live_carried_fk() -> No
             daemon.stop()
             sim.close()
 
-    # 3. OPUS-R7-3 / CARBON-R7-2 / NEON-R8-3 live MuJoCo 3D FK agreement after _fold_held_arms
+    # 3. OPUS-R7-3 / CARBON-R7-2 / NEON-R8-3 / CARBON-R12-1 live MuJoCo 3D FK & bottle AABB agreement after _fold_held_arms
+    import numpy as np
+
+    from skills.robot import _status_held_up
+
     for bh in (0.14, 0.20, 0.24):
         w = 0.04
         top = 0.55
@@ -8788,9 +8792,16 @@ def test_carbon_r7_1_and_r7_2_mujoco_toe_margin_tuck_and_live_carried_fk() -> No
             _, hands = clr
             angles = {k: v["angle"] for k, v in st["joints"].items()}
             tf = kinematics._arm_poses("left", angles)[1]
-            _, _, _, hi = _held_cylinder_bounds(tf, kinematics.held(w), w, bh)
+            hu = _status_held_up(st, "left")
+            assert hu is not None
+            _, _, _, hi = _held_cylinder_bounds(tf, kinematics.held(w), w, bh, held_up=hu)
             fk_x_front = float(hi[0]) - toe
             assert abs(hands[0][0] - fk_x_front) < 0.005, (bh, hands[0][0], fk_x_front)
+            b_pos = sim.prop_position("bottle")
+            b_axis = sim.data.body("bottle").xmat.reshape(3, 3)[:, 2]
+            b_ext = (bh / 2.0) * np.abs(b_axis) + (w / 2.0) * np.sqrt(np.maximum(0.0, 1.0 - b_axis * b_axis))
+            mj_x_front = float(b_pos[0] + b_ext[0]) - float(sim.base_position()[0]) - toe
+            assert abs(hands[0][0] - mj_x_front) < 0.005, (bh, hands[0][0], mj_x_front)
         finally:
             daemon.stop()
             sim.close()
