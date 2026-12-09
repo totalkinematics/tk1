@@ -67,6 +67,13 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
     if side in (status.get("held") or {}):
         print(f"the {side} hand holds something, and this opens it: place or release it first", file=out)
         return 1
+    if side in robot._parked and not robot._stow_empty_side(side, status):
+        print(
+            f"cannot stow the {side} arm without hitting an object it is parked beside; "
+            "back straight away with walk_to(-0.2) or clear the spot first",
+            file=out,
+        )
+        return 1
     tip = kinematics.FIXED_JAW_TIP
     start = robot._arm_angles(side)
     at = reach(side, target, start, tip)

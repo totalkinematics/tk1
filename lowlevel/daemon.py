@@ -521,6 +521,14 @@ class Daemon:
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
             "held_heights": dict(loop.targets.held_heights),
+            "parked": {
+                side: {
+                    "spot": list(entry["spot"]),
+                    "width": entry["width"],
+                    "height": entry["height"],
+                }
+                for side, entry in loop.targets.parked.items()
+            },
             "grip_targets": grip_targets,
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
@@ -772,6 +780,30 @@ class Daemon:
             "held": dict(self.loop.targets.held),
             "held_heights": dict(self.loop.targets.held_heights),
         }
+
+    def rpc_set_parked(
+        self,
+        side: str,
+        spot: list[float] | None = None,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> dict[str, Any]:
+        """Record or clear an empty arm parked beside an un-retractable obstacle so reconnects never lose parked-arm
+        protection (CARBON-R9-1, OPUS-R9-1, NEON-R9-1)."""
+        def _snapshot() -> dict[str, dict[str, Any]]:
+            return {
+                s: {"spot": list(e["spot"]), "width": e["width"], "height": e["height"]}
+                for s, e in self.loop.targets.parked.items()
+            }
+
+        if broken := self._broken():
+            return {"ok": False, "reason": broken, "parked": _snapshot()}
+        if side not in ("left", "right"):
+            return {"ok": False, "reason": f"no hand '{side}': left or right", "parked": _snapshot()}
+        refused = self.loop.set_parked(side, spot, width=width, height=height)
+        if refused is not None:
+            return {"ok": False, "reason": refused, "parked": _snapshot()}
+        return {"ok": True, "reason": "", "parked": _snapshot()}
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""

@@ -7,10 +7,10 @@ the mode switch. It runs the same on `sim.world.SimRobot` and on the real hardwa
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -131,6 +131,10 @@ class Targets:
     held_heights: dict[str, float] = field(default_factory=dict)
     """Optional total height in metres of each held object, by side, so walk_to checks the carried object's bottom
     clearance against work tables rather than assuming its centre clears (Audit 2026-12-07, OPUS-3)."""
+    parked: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Empty arms parked beside an un-retractable obstacle, by side: `{"spot": [x, y, z], "width": float | None,
+    "height": float | None}`. Kept in the daemon alongside `held` so MCP/client reconnects never lose parked-arm
+    protection (CARBON-R9-1, OPUS-R9-1, NEON-R9-1)."""
 
 
 def default_commands(body: Body) -> dict[str, JointCommand]:
@@ -505,6 +509,7 @@ class ControlLoop:
         if None not in (angle, target) and angle - target < GRIP_REACHED:
             return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
+        self.targets.parked.pop(side, None)
         self.targets.held[side] = float(width)
         if height is not None:
             self.targets.held_heights[side] = float(height)
@@ -512,6 +517,44 @@ class ControlLoop:
             self.targets.held_heights.pop(side, None)
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
             self._grip_contact[side] = angle
+        return None
+
+    def set_parked(
+        self,
+        side: str,
+        spot: Sequence[float] | None,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> str | None:
+        """Record that `side`'s empty arm is parked beside an obstacle at `spot` (base frame) of `(width, height)`,
+        or clear the record when `spot` is None. Returns why it was refused, or None (CARBON-R9-1)."""
+        if spot is None:
+            self.targets.parked.pop(side, None)
+            return None
+        if (
+            isinstance(spot, (str, bytes))
+            or not isinstance(spot, (Sequence, np.ndarray))
+            or getattr(spot, "ndim", 1) != 1
+            or len(spot) != 3
+        ):
+            return "parked obstacle spot must be a 3-element [x, y, z] sequence"
+        coords: list[float] = []
+        for coord in spot:
+            val = _finite_servo(coord)
+            if val is None:
+                return "parked obstacle spot coordinates must be finite numbers"
+            coords.append(val)
+        w_val: float | None = None
+        if width is not None:
+            w_val = _finite_servo(width)
+            if w_val is None or w_val <= 0.0:
+                return "parked obstacle width must be finite and positive"
+        h_val: float | None = None
+        if height is not None:
+            h_val = _finite_servo(height)
+            if h_val is None or h_val <= 0.0:
+                return "parked obstacle height must be finite and positive"
+        self.targets.parked[side] = {"spot": coords, "width": w_val, "height": h_val}
         return None
 
     def _forget(self, side: str) -> None:

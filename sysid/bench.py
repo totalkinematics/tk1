@@ -642,6 +642,8 @@ def overheated(temperature: float) -> str | None:
     """Why a profile must stop on the actuator's reported temperature, or None: the supervisor's own limit. The bench
     relied on the drive's fault at 135 to 145 C (Neon review 2026-12-02, M9)."""
     limit = LIMITS.temperature_trip
+    if not math.isfinite(temperature):
+        return f"temperature reading is not finite ({temperature})"
     if temperature > limit:
         return f"temperature {temperature:.0f} C, over the supervisor's {limit:.0f} C limit"
     return None
@@ -1303,7 +1305,7 @@ def run_drive_limit_hold(
         raise stopped_exc
     if primary_exc is not None:
         raise primary_exc
-    return rows, drive_limit_summary(rows, asked, drive_limit, seconds)
+    return rows, drive_limit_summary(rows, asked, drive_limit_val, seconds_val)
 
 
 IMU_PERIOD = 0.005

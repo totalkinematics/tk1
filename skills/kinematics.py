@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from spec.kinematics import link_transforms, rotation, transform
+from spec.kinematics import link_transforms
 from spec.robot import DIMENSIONS, FIXED_JAW_FACE, GRIP, JOINT_BY_NAME, Side
 
 ARM_ORDER = ("shoulder_pitch", "shoulder_roll", "arm_yaw", "elbow")
@@ -134,14 +134,26 @@ _ARM_CHAIN_BATCH = {
 }
 
 
+_EYE3 = np.eye(3)
+
+
 def _arm_poses(side: Side, angles: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray]:
     """Exact `(elbow_pos, hand_tf)` in base frame along the 5-joint arm chain (matches `link_transforms`)."""
-    tf = np.eye(4)
-    elbow = np.zeros(3)
-    for joint in _ARM_CHAIN[side]:
-        tf = tf @ transform(rotation(joint.axis, angles.get(joint.name, 0.0)), joint.origin)
-        if joint.child == f"{side}_forearm":
-            elbow = tf[:3, 3].copy()
+    rot = _EYE3
+    pos = np.zeros(3)
+    elbow = pos
+    for name, is_forearm, k, k2, origin in _ARM_CHAIN_BATCH[side]:
+        pos = pos + rot @ origin
+        q = angles.get(name, 0.0)
+        if q:
+            rot = rot @ (_EYE3 + math.sin(q) * k + (1.0 - math.cos(q)) * k2)
+        if is_forearm:
+            elbow = pos.copy()
+    tf = np.empty((4, 4))
+    tf[:3, :3] = rot
+    tf[:3, 3] = pos
+    tf[3, :3] = 0.0
+    tf[3, 3] = 1.0
     return elbow, tf
 
 
@@ -158,8 +170,7 @@ def arm_link_frames(
     Matches `link_transforms` exactly while running ~200x faster for dense path-vs-object collision checks
     (OPUS-R7-1, OPUS-R7-2)."""
     n = int(q_samples.shape[0])
-    eye3 = np.eye(3)
-    rot = np.broadcast_to(eye3, (n, 3, 3)).copy()
+    rot = np.broadcast_to(_EYE3, (n, 3, 3)).copy()
     pos = np.zeros((n, 3))
     upper_rot = np.zeros((n, 3, 3))
     upper_pos = np.zeros((n, 3))
@@ -168,7 +179,7 @@ def arm_link_frames(
     for idx, (_name, is_forearm, k, k2, origin) in enumerate(_ARM_CHAIN_BATCH[side]):
         pos = pos + np.einsum("nij,j->ni", rot, origin)
         q = q_samples[:, idx]
-        rj = eye3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
+        rj = _EYE3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
         rot = rot @ rj
         if idx == 2:
             upper_rot, upper_pos = rot.copy(), pos.copy()
@@ -183,14 +194,13 @@ def _arms_in_torso(side: Side, q_samples: np.ndarray, grip: np.ndarray) -> bool:
     if not (np.all(np.isfinite(q_samples)) and np.all(np.isfinite(grip))):
         return True
     n = int(q_samples.shape[0])
-    eye3 = np.eye(3)
-    rot = np.broadcast_to(eye3, (n, 3, 3)).copy()
+    rot = np.broadcast_to(_EYE3, (n, 3, 3)).copy()
     pos = np.zeros((n, 3))
     elbow = np.zeros((n, 3))
     for idx, (_name, is_forearm, k, k2, origin) in enumerate(_ARM_CHAIN_BATCH[side]):
         pos = pos + np.einsum("nij,j->ni", rot, origin)
         q = q_samples[:, idx]
-        rj = eye3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
+        rj = _EYE3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
         rot = rot @ rj
         if is_forearm:
             elbow = pos.copy()

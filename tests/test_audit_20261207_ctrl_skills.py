@@ -2166,9 +2166,10 @@ def test_tk1_skills_mcp_15_ik_nullspace_recovers_chassis_clashed_targets() -> No
 
     hang = {j.name: j.default for j in ARM_JOINTS if j.name.startswith("left_")}
     # Close-in table targets where `pointing` previously fought `clash` in the 1-DOF nullspace and trapped solve()
+    # Pass explicit short tabletop height (0.08 m): unknown height now fails closed to MAX_HEIGHT (0.50 m, OPUS-R9-2).
     recovered = [(0.14, 0.04, 0.125), (0.18, 0.04, 0.075)]
     for target in recovered:
-        plan = grasp_plan("left", np.array(target), 0.04, hang)
+        plan = grasp_plan("left", np.array(target), 0.04, hang, height=0.08)
         assert plan is not None, f"expected close-in target {target} to be recovered"
         for step in plan:
             assert not kinematics.arm_in_torso("left", hang | step, kinematics.aim(0.04))
@@ -2255,7 +2256,9 @@ def test_tk1_skills_mcp_3_max_width_fits_so101_jaws_and_picks_box_cleanly() -> N
     try:
         robot = Robot(SteppingLink(daemon))
         assert robot.stand().ok
-        picked = robot.pick(0.25, 0.13, table_top + 0.04 - STAND.base_height, width=MAX_WIDTH)
+        # Pass explicit height=0.08 for this 5x5x8 cm square box: omitting height fails closed to MAX_HEIGHT (0.50 m,
+        # OPUS-R9-2) horizontal back-in, where a 15 deg yawed 5 cm square spans 6.14 cm > 6.0 cm open jaw throat.
+        picked = robot.pick(0.25, 0.13, table_top + 0.04 - STAND.base_height, width=MAX_WIDTH, height=0.08)
         assert picked.ok, picked.detail
         assert sim.prop_position("item")[2] > table_top + 0.04 + 0.03
         # Wider than MAX_WIDTH must be refused up front
@@ -2432,7 +2435,7 @@ def test_neon_r2_1_and_carbon_r2_3_tuck_from_below_and_grasp_plan_never_collide_
         sol = reach("left", np.array(pt), tuck, aim)
         assert sol is not None and not kinematics.arm_in_torso("left", sol, aim)
         hand = _TrackingHand(sol)
-        outcome = Robot(hand).pick(0.24, 0.15, 0.10, 0.04)
+        outcome = Robot(hand).pick(0.24, 0.18, 0.12, 0.04, height=0.08)
         assert outcome.ok, f"pick from {pt} failed: {outcome}"
         for a, b in zip(hand.poses, hand.poses[1:], strict=False):
             assert not kinematics.path_in_torso("left", a, b, aim), f"pick from {pt} collided on {a} -> {b}"
@@ -5484,7 +5487,7 @@ def test_neon_r5_3_fold_held_arms_over_050m_table_never_dips() -> None:
             self.time += seconds
 
     limp = {j.name: 0.0 for j in ARM_JOINTS} | {"left_shoulder_roll": 0.10}
-    gp = grasp_plan("left", np.array([0.25, 0.15, tz50 + 0.04]), width, limp)
+    gp = grasp_plan("left", np.array([0.25, 0.15, tz50 + 0.04]), width, limp, height=0.08)
     assert gp is not None
     grasp_pose = gp[2]
 
@@ -5507,7 +5510,7 @@ def test_neon_r5_3_fold_held_arms_over_050m_table_never_dips() -> None:
     assert min_held_z >= 0.535, f"held object dipped to {min_held_z:.4f} m over 0.50 m table"
     assert min_jaw_z >= 0.525, f"jaw tip dipped to {min_jaw_z:.4f} m over 0.50 m table"
     # place_plan from same 0.50 m grasp pose agrees and stays collision-free
-    assert place_plan("left", np.array([0.25, 0.15, tz50 + 0.08]), width, grasp_pose) is not None
+    assert place_plan("left", np.array([0.25, 0.15, tz50 + 0.08]), width, grasp_pose, height=0.08) is not None
     cp = carry_pose("left", grasp_pose["left_wrist_roll"])
     assert all(link.joints[k] == pytest.approx(v) for k, v in cp.items())
 
@@ -6076,7 +6079,7 @@ def test_opus_r6_r_place_release_failed_pick_and_walk_stow_empty_arm() -> None:
 
     from lowlevel.control import ARM_JOINTS
     from skills import kinematics
-    from skills.robot import CLEAR, GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose, grasp_plan
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose, grasp_plan
 
     class _ArmLink:
         def __init__(
@@ -6210,20 +6213,32 @@ def test_opus_r6_r_place_release_failed_pick_and_walk_stow_empty_arm() -> None:
         tuck = carry_pose(side)
         return all(abs(joints[k] - v) < 1e-4 for k, v in tuck.items())
 
-    # 1a. place() with unknown height lifts straight up clear (Δxy ~ 0, z >= spot_z + CLEAR) then ends at tuck
-    from skills.robot import _path_object_clearance
+    # 1a. place() on a short object and on an unknown-height object both retract clear (OPUS-R9-2: unknown height
+    #     fails closed to MAX_HEIGHT) and end at tuck without clipping hand_g0 or open jaws.
+    from skills.robot import MAX_HEIGHT, _path_object_clearance
 
     spot = np.array([0.25, 0.13, 0.105])
-    link_short = _ArmLink(held={"left": 0.04}, held_heights={}, joints=carry_pose("left"))
+    link_short = _ArmLink(held={"left": 0.04}, held_heights={"left": 0.08}, joints=carry_pose("left"))
     placed_short = Robot(link_short).place(*spot.tolist())
     assert placed_short.ok, placed_short.detail
     let_go_s = max(i for i, (m, p) in enumerate(link_short.calls) if m == "set_held" and "width" not in p)
     post_short = [p["angles"] for m, p in link_short.calls[let_go_s + 1 :] if m == "set_arms"]
-    assert len(post_short) >= 2, f"expected vertical lift then tuck after _let_go: {post_short}"
-    first_up = (kinematics._arm_poses("left", post_short[0])[1] @ kinematics.held(0.04))[:3]
-    assert np.linalg.norm(first_up[:2] - spot[:2]) < 0.01, f"first post-place move swept sideways: {first_up}"
-    assert first_up[2] >= spot[2] + CLEAR - 0.01, f"first post-place move did not clear object: {first_up}"
+    assert len(post_short) >= 2, f"expected escape move(s) then tuck after _let_go: {post_short}"
+    for sa, sb in zip(post_short, post_short[1:], strict=False):
+        sh_s, jw_s = _path_object_clearance("left", sa, sb, spot, 0.04, 0.08)
+        assert sh_s >= 0.003 and jw_s >= 0.0005, (sh_s, jw_s)
     assert at_tuck(link_short.joints, "left"), f"place did not finish at tuck: {link_short.joints}"
+
+    link_unk = _ArmLink(held={"left": 0.04}, held_heights={}, joints=carry_pose("left"))
+    placed_unk = Robot(link_unk).place(*spot.tolist())
+    assert placed_unk.ok, placed_unk.detail
+    let_go_u = max(i for i, (m, p) in enumerate(link_unk.calls) if m == "set_held" and "width" not in p)
+    post_unk = [p["angles"] for m, p in link_unk.calls[let_go_u + 1 :] if m == "set_arms"]
+    assert len(post_unk) >= 2
+    for sa, sb in zip(post_unk, post_unk[1:], strict=False):
+        sh_u, jw_u = _path_object_clearance("left", sa, sb, spot, 0.04, MAX_HEIGHT)
+        assert sh_u >= 0.003 and jw_u >= 0.0005, (sh_u, jw_u)
+    assert at_tuck(link_unk.joints, "left")
 
     # 1b. place() on a tall 0.24 m bottle retracts cleanly (shell & jaw clear, never clipping hand_g0) and ends at tuck
     link_p = _ArmLink(held={"left": 0.04}, held_heights={"left": 0.24}, joints=carry_pose("left"))
@@ -6585,11 +6600,11 @@ def test_w4_pp_c1_tuck_from_below_over_table_lifts_clear_never_dips() -> None:
 
     # 1. All 4 verified W4-PP-C1 counterexamples + right-arm mirror on 0.60 m table
     cases = [
-        ("above_055", "left", [0.28, 0.15, 0.095 + 0.07], [0.28, 0.15, 0.18], tz55),
-        ("grasp_055", "left", [0.28, 0.15, 0.095], [0.28, 0.15, 0.14], tz55),
-        ("grasp_060", "left", [0.28, 0.15, 0.145], [0.28, 0.15, 0.18], tz60),
-        ("above_060", "left", [0.28, 0.15, 0.145 + 0.07], [0.28, 0.15, 0.22], tz60),
-        ("grasp_060_right", "right", [0.28, -0.15, 0.145], [0.28, -0.15, 0.18], tz60),
+        ("above_055", "left", [0.28, 0.15, 0.095 + 0.07], [0.28, 0.22, 0.18], tz55),
+        ("grasp_055", "left", [0.28, 0.15, 0.095], [0.28, 0.22, 0.14], tz55),
+        ("grasp_060", "left", [0.28, 0.15, 0.145], [0.28, 0.22, 0.18], tz60),
+        ("above_060", "left", [0.28, 0.15, 0.145 + 0.07], [0.28, 0.22, 0.22], tz60),
+        ("grasp_060_right", "right", [0.28, -0.15, 0.145], [0.28, -0.22, 0.18], tz60),
     ]
     for label, side, start_xyz, pick_xyz, table_z in cases:
         tk = carry_pose(side)
@@ -6622,7 +6637,8 @@ def test_w4_pp_c1_tuck_from_below_over_table_lifts_clear_never_dips() -> None:
         # Full pick() from start_pose targeting taller pick_xyz also succeeds without dipping into tabletop
         hand_pick = _SegHand(start_pose)
         hand_pick.arm_start()
-        res = Robot(hand_pick).pick(*pick_xyz, width=width)
+        obj_h = round(2.0 * (pick_xyz[2] - table_z), 3)
+        res = Robot(hand_pick).pick(*pick_xyz, width=width, height=obj_h)
         assert res.ok, (label, res.detail)
         tuck_idx = next(
             i for i, (_, sb) in enumerate(hand_pick.segments) if all(abs(sb[k] - v) < 1e-4 for k, v in tk.items())
@@ -9417,6 +9433,9 @@ def test_r8_neon_r8_4_and_carbon_r8_1_tall_place_upright_continuity_mujoco() -> 
         (0.55, 0.40, (0.30, 0.08), (0.25, 0.13), False),
         (0.55, 0.40, (0.30, 0.08), (0.25, 0.13), True),
         (0.55, 0.40, (0.30, 0.08), (0.28, 0.18), False),
+        # NEON-R9-3: 0.50 m x 0.04 m tall narrow bottle (tipping cone 4.57 deg) at (0.30, 0.22) must either be
+        # refused cleanly upfront or remain upright (b_cos >= 0.98) after 1 s settle.
+        (0.55, 0.50, (0.38, 0.28), (0.30, 0.22), False),
     ]
     for top, bh, p_xy, q_xy, fold_first in cases:
         w = 0.04
@@ -9442,12 +9461,20 @@ def test_r8_neon_r8_4_and_carbon_r8_1_tall_place_upright_continuity_mujoco() -> 
 
             daemon.step = spy_step  # type: ignore[method-assign]
             placed = robot.place(*q_xy, top + bh / 2.0 - wh)
-            assert placed.ok, (top, bh, q_xy, fold_first, placed.detail)
-            assert min_cos[0] >= 0.85, (
-                f"bottle tilted past 32 deg during place: min_cos={min_cos[0]:.3f} for {(top, bh, q_xy, fold_first)}"
-            )
-            assert float(sim.data.body("bottle").xmat[8]) >= 0.98
-            assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array(q_xy))) < 0.02
+            if bh >= 0.50:
+                if placed.ok:
+                    daemon.step(250)  # 1.0 s post-release settle
+                    assert float(sim.data.body("bottle").xmat[8]) >= 0.98
+                    assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array(q_xy))) < 0.02
+                else:
+                    assert daemon.call("status", {})["held"] == {"left": pytest.approx(w)}
+            else:
+                assert placed.ok, (top, bh, q_xy, fold_first, placed.detail)
+                assert min_cos[0] >= 0.85, (
+                    f"bottle tilted past 32 deg during place: min_cos={min_cos[0]:.3f} for {(top, bh, q_xy, fold_first)}"
+                )
+                assert float(sim.data.body("bottle").xmat[8]) >= 0.98
+                assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array(q_xy))) < 0.02
             assert daemon.call("status", {})["safety"] == "running"
         finally:
             daemon.stop()
@@ -9620,5 +9647,731 @@ def test_r8_opus_r8_1_r8_4_carbon_r8_3_and_neon_r8_6_mujoco_regressions() -> Non
     finally:
         daemon4.stop()
         sim4.close()
+
+
+def test_r10_opus_r9_1_neon_r9_1_carbon_r9_1_parked_pick_reach_check_and_daemon_persistence(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OPUS-R9-1 + NEON-R9-1 + CARBON-R9-1 (fast):
+    1. Unmocked parked arm beside (0.22, 0.04) h=0.45 m persists in daemon `status['parked']` and MCP `get_status`.
+    2. `Robot.pick()` and `skills.check.reach_check()` on the parked side refuse without sending `set_arms` and
+       preserve `_parked`.
+    3. A fresh `Robot(SteppingLink(daemon))` reconnect reads daemon `parked` and refuses `walk_to(0.15)`,
+       `pick(0.26, 0.06, ...)`, `release('left')`, and `turn(10.0)` with zero arm motion.
+    4. `rpc_set_parked` rejects non-finite/non-positive parameters cleanly."""
+    import io
+    import json
+    import math
+
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from mcp_server import server as mcp_srv
+    from skills import check as check_mod
+    from skills import kinematics
+    from skills.robot import Robot, _reach_level
+    from spec.robot import DIMENSIONS, WHEELS
+
+    wh = DIMENSIONS.working_height
+    top, bh, w = 0.55, 0.45, 0.04
+    spot = np.array([0.22, 0.04, top + bh / 2.0 - wh])
+    sim = SimRobot(body=WHEELS)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        link = SteppingLink(daemon)
+        robot = Robot(link)
+        assert robot.stand().ok
+        robot._tuck_from_below("left", kinematics.aim(w))
+        pose_side = _reach_level("left", spot + np.array([0.0, 0.06, 0.01]), robot._arm_angles("left"), kinematics.aim(w))
+        assert pose_side is not None
+        robot._transit_arm("left", pose_side, kinematics.aim(w))
+        retracted = robot._retract_empty("left", spot, kinematics.aim(w), min_clear=bh / 2.0 + 0.03, width=w, height=bh)
+        assert not retracted and "left" in robot._parked
+
+        # Daemon + MCP status both expose parked obstacle metadata
+        st = daemon.call("status", {})
+        assert "left" in st["parked"] and st["parked"]["left"]["height"] == pytest.approx(bh)
+        monkeypatch.setattr(mcp_srv, "LOG", tmp_path / "mcp_calls.jsonl")
+        mcp_srv._robot = robot
+        try:
+            mcp_st = json.loads(mcp_srv.get_status())
+            assert "left" in mcp_st["parked"] and mcp_st["parked"]["left"]["width"] == pytest.approx(w)
+        finally:
+            mcp_srv._robot = None
+
+        # Spy link counts arm/servo commands across pick() and reach_check()
+        sent: list[str] = []
+        orig_call = link.call
+
+        def spy_call(method: str, **params):
+            if method in ("set_arms", "set_servos"):
+                sent.append(method)
+            return orig_call(method, **params)
+
+        link.call = spy_call  # type: ignore[method-assign]
+        for tx, ty in ((0.28, 0.00), (0.28, 0.04), (0.26, 0.06)):
+            out = robot.pick(tx, ty, 0.085, width=0.04, height=0.16)
+            assert not out.ok and out.data and out.data.get("parked") == ["left"], out
+            assert "left" in robot._parked
+        assert not sent, f"parked pick sent arm/servo commands: {sent}"
+
+        buf = io.StringIO()
+        rc = check_mod.reach_check(robot, "left", np.array([0.28, 0.04, 0.085]), buf)
+        assert rc == 1 and "parked" in buf.getvalue().lower(), (rc, buf.getvalue())
+        assert not sent, f"parked reach_check sent arm/servo commands: {sent}"
+
+        # Fresh Robot reconnect inherits daemon-persisted parked state and refuses walk_to/pick/release/turn
+        fresh_link = SteppingLink(daemon)
+        fresh_sent: list[str] = []
+        orig_fresh = fresh_link.call
+
+        def spy_fresh(method: str, **params):
+            if method in ("set_arms", "set_servos", "walk"):
+                fresh_sent.append(method)
+            return orig_fresh(method, **params)
+
+        fresh_link.call = spy_fresh  # type: ignore[method-assign]
+        fresh_robot = Robot(fresh_link)
+        for out in (
+            fresh_robot.walk_to(0.15),
+            fresh_robot.pick(0.26, 0.06, 0.085, width=0.04, height=0.16),
+            fresh_robot.turn(10.0),
+        ):
+            assert not out.ok and out.data and out.data.get("parked") == ["left"], out
+        assert not fresh_sent, f"fresh reconnected robot sent commands while parked: {fresh_sent}"
+        out_rel = fresh_robot.release("left")
+        assert not out_rel.ok and out_rel.data and out_rel.data.get("parked") == ["left"], out_rel
+        assert not [m for m in fresh_sent if m in ("set_arms", "walk")], (
+            f"fresh release moved parked arm/base: {fresh_sent}"
+        )
+
+        # set_parked input validation fails closed on NaN/Inf/negative/bad-shape values
+        with pytest.raises(ValueError, match="not a finite number"):
+            daemon.call("set_parked", {"side": "left", "spot": [math.nan, 0.0, 0.1]})
+        with pytest.raises(ValueError, match="not a finite number"):
+            daemon.call("set_parked", {"side": "left", "spot": [0.2, 0.0, 0.1], "height": math.inf})
+        assert not daemon.call("set_parked", {"side": "left", "spot": [0.2, 0.0, 0.1], "width": -0.01})["ok"]
+        assert not daemon.call("set_parked", {"side": "left", "spot": [0.2, 0.0]})["ok"]
+        assert daemon.loop.set_parked("left", [math.nan, 0.0, 0.1]) is not None
+        assert daemon.loop.set_parked("left", [0.2, 0.0, 0.1], height=math.inf) is not None
+    finally:
+        daemon.stop()
+        sim.close()
+
+
+def test_r10_opus_r9_2_r9_3_neon_r9_4_fail_closed_unknown_dims_and_exact_straight_back() -> None:
+    """OPUS-R9-2 + OPUS-R9-3 + NEON-R9-4 (fast):
+    1. `_plan_retract_empty(..., height=None)` fails closed to `(MAX_WIDTH, MAX_HEIGHT)` and never returns
+       `can_tuck=True` with negative clearance against `(MAX_WIDTH, MAX_HEIGHT)`.
+    2. `_straight_back_clear()` with `height=None` or `width=None` equals worst-case `(MAX_WIDTH, MAX_HEIGHT)`
+       (False on the recipe parked pose), and `walk_to(-0.20)` refusal omits the dead-end `walk_to(-0.2)` hint.
+    3. MCP `pick` docstring accurately warns that omitting `height` fails closed to `MAX_HEIGHT` (0.50 m).
+    4. Exact analytical `_straight_back_clear()` eliminates all 50 mm grid tunneling cases from NEON-R9-4 and
+       matches a dense 61x21 swept check with zero false positives."""
+    import anyio
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from mcp_server import server as mcp_srv
+    from skills import kinematics
+    from skills.robot import (
+        MAX_HEIGHT,
+        MAX_WIDTH,
+        Robot,
+        _path_object_clearance,
+        _plan_retract_empty,
+        _reach_level,
+        _straight_back_clear,
+        _tuck_pose,
+        carry_pose,
+    )
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+
+    # 1. OPUS-R9-2: height=None retraction plans must clear (MAX_WIDTH, MAX_HEIGHT) on every leg
+    for w, xy in ((0.04, (0.28, 0.18)), (0.05, (0.24, 0.16))):
+        spot = np.array([xy[0], xy[1], 0.55 + 0.10 - wh])
+        held = kinematics.held(w)
+        down = _reach_level("left", spot + np.array([0.0, 0.0, 0.01]), carry_pose("left"), held)
+        assert down is not None
+        can_tuck, steps, via = _plan_retract_empty("left", down, spot, held, width=w, height=None)
+        if can_tuck:
+            # Verify every post-centering escape leg and fold to tuck clears (w, MAX_HEIGHT)
+            chain = [s for s, _ in (steps or [])]
+            if not chain:
+                chain = [down]
+            if via is not None:
+                chain.append(via)
+            chain.append(_tuck_pose("left"))
+            for a, b in zip(chain, chain[1:], strict=False):
+                sh, jw = _path_object_clearance("left", a, b, spot, w, MAX_HEIGHT)
+                assert sh >= 0.0 and jw >= 0.0, (xy, sh, jw)
+
+    # 2. OPUS-R9-3: _straight_back_clear fails closed when width or height is None + no dead-end hint on straight_back
+    spot_rec = np.array([0.22, 0.04, 0.55 + 0.45 / 2.0 - wh])
+    pose_rec = _reach_level("left", spot_rec + np.array([0.0, 0.06, 0.01]), carry_pose("left"), kinematics.aim(0.04))
+    assert pose_rec is not None
+    for sway in (0.015, 0.05):
+        worst = _straight_back_clear("left", pose_rec, spot_rec, MAX_WIDTH, MAX_HEIGHT, back_dist=0.20, sway_y=sway)
+        assert worst is False
+        assert _straight_back_clear("left", pose_rec, spot_rec, 0.04, 0.45, back_dist=0.20, sway_y=sway) is False
+        assert _straight_back_clear("left", pose_rec, spot_rec, 0.04, None, back_dist=0.20, sway_y=sway) is worst
+        assert _straight_back_clear("left", pose_rec, spot_rec, None, 0.45, back_dist=0.20, sway_y=sway) is worst
+        assert _straight_back_clear("left", pose_rec, spot_rec, None, None, back_dist=0.20, sway_y=sway) is worst
+
+    class _ParkedStub:
+        def __init__(self) -> None:
+            self.joints = {j.name: j.default for j in ARM_JOINTS} | pose_rec
+
+        def call(self, method: str, **params):
+            if method == "status":
+                return {
+                    "time": 1.0, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": {}, "held_heights": {},
+                    "dropped": [], "payload": {}, "yaw": 0.0, "servos": {"neck_pan": 0.0, "neck_tilt": 0.0},
+                    "joints": {k: {"angle": v} for k, v in self.joints.items()},
+                }  # fmt: skip
+            return {"ok": True, "reason": ""}
+
+        def pause(self, _s: float) -> None:
+            pass
+
+    rob = Robot(_ParkedStub())
+    rob._parked["left"] = (spot_rec.copy(), 0.04, 0.45)
+    ref_back = rob.walk_to(-0.20)
+    assert not ref_back.ok and ref_back.data and ref_back.data.get("parked") == ["left"], ref_back
+    assert "walk_to(-0.2)" not in ref_back.detail and "clear the spot first" in ref_back.detail, ref_back.detail
+    ref_fwd = rob.walk_to(0.15)
+    assert not ref_fwd.ok and "walk_to(-0.2)" in ref_fwd.detail, ref_fwd.detail
+
+    # 3. MCP pick docstring accurately documents fail-closed height=None behavior
+    tools = {tool.name: tool.description or "" for tool in anyio.run(mcp_srv.server.list_tools)}
+    assert "0.50 m" in tools["pick"] and "omit it to keep full stop margin" not in tools["pick"]
+
+    # 4. NEON-R9-4: analytical _straight_back_clear rejects all 4 tunneling repros and matches dense 61x21 grid
+    tunnel_cases = [
+        (0.25, 0.01, 0.04, 0.03, 0.04),
+        (0.25, 0.01, 0.14, 0.03, 0.04),
+        (0.45, 0.01, 0.04, 0.00, 0.04),
+        (0.45, 0.04, 0.04, -0.03, 0.07),
+    ]
+    for bh, w, y_obj, dx_off, dy_off in tunnel_cases:
+        sp = np.array([0.22, y_obj, 0.55 + bh / 2.0 - wh])
+        pose = _reach_level("left", sp + np.array([dx_off, dy_off, 0.0]), carry_pose("left"), kinematics.aim(w))
+        assert pose is not None, (bh, w, y_obj)
+        assert not _straight_back_clear("left", pose, sp, w, bh, back_dist=0.20, sway_y=0.05), (
+            f"tunnel case slipped past analytical _straight_back_clear: {(bh, w, y_obj, dx_off, dy_off)}"
+        )
+        # Dense 61x21 cross-check confirms analytical never returns True where any grid sample violates clearance
+        for dx_t in np.linspace(0.0, 0.20, 61):
+            for dy_t in np.linspace(-0.05, 0.05, 21):
+                shifted = np.array([sp[0] + dx_t, sp[1] + dy_t, sp[2]])
+                sh, jw = _path_object_clearance("left", pose, pose, shifted, w, bh, steps=1)
+                if sh < 0.004 or jw < 0.002:
+                    assert not _straight_back_clear("left", pose, sp, w, bh, back_dist=0.20, sway_y=0.05)
+                    break
+
+
+def test_r10_neon_r9_5_opus_r9_4_neon_r9_6_carbon_r9_3_and_bench_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NEON-R9-5 + OPUS-R9-4 + NEON-R9-6 + CARBON-R9-3 + sysid/bench NaN (fast):
+    1. NEON-R9-5: rolling wrist across [0, pi/2] in carry_pose keeps _carried_clearance/_carried_walk_margins
+       monotonically fail-closed with zero +9.9 cm jump across |u[2]| in [0.50, 0.74].
+    2. OPUS-R9-4: every can_tuck=True plan from _plan_retract_empty across 3 tables x 4 heights (including None)
+       and forced fallback/safe_park branches satisfies _torso_sag_safe on its end pose (and via).
+    3. NEON-R9-6: live post-via sag re-check in _retract_empty parks rather than folding through the object, and
+       place() drop-at-above with inward sag reports data['dropped'] == ['left'] (never swallowed as kind='refused').
+    4. CARBON-R9-3: _walk() interrupted during trailing stand(), safety != 'running', or loop_overloaded shifts
+       _parked by (position, yaw) before exiting and passes yaw to _halt().
+    5. sysid/bench.py: overheated(NaN) returns an error string rather than None."""
+    import math
+    import threading
+
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import (
+        GRIP_OPEN,
+        Robot,
+        _carried_clearance,
+        _carried_walk_margins,
+        _plan_retract_empty,
+        _reach_level,
+        _torso_sag_safe,
+        _tuck_pose,
+        carry_pose,
+    )
+    from spec.robot import DIMENSIONS
+    from sysid import bench
+
+    wh = DIMENSIONS.working_height
+
+    # 1. NEON-R9-5: smooth fail-closed clear_top across roll in [0, pi/2] (no +9.9 cm jump at |u[2]| = 0.5)
+    clears: list[float] = []
+    for roll in np.linspace(0.0, math.pi / 2.0, 19):
+        pose = carry_pose("left", float(roll))
+        st = {
+            "held": {"left": 0.04},
+            "held_heights": {"left": 0.50},
+            "joints": {k: {"angle": v} for k, v in pose.items()},
+        }
+        res = _carried_clearance(st)
+        assert res is not None
+        clears.append(res[0])
+        sm, ov = _carried_walk_margins(st)
+        assert sm >= 0.10 and ov >= 1.15
+    assert max(clears) - min(clears) < 0.025, f"discontinuous clear_top jump across wrist_roll sweep: {clears}"
+    assert max(clears) < 0.45, f"unleveled 0.50 m carry reported unsafe high clear_top: {max(clears)}"
+
+    # 2. OPUS-R9-4: probe_c1 grid + forced branches verify _torso_sag_safe on every can_tuck=True return
+    tuck_l = _tuck_pose("left")
+    checked = 0
+    for top in (0.50, 0.55, 0.60):
+        for bh in (None, 0.16, 0.25, 0.40):
+            for xy in ((0.25, 0.13), (0.28, 0.18), (0.24, 0.16)):
+                eff_h = 0.20 if bh is None else bh
+                spot = np.array([xy[0], xy[1], top + eff_h / 2.0 - wh])
+                held = kinematics.held(0.04)
+                down = _reach_level("left", spot + np.array([0.0, 0.0, 0.01]), carry_pose("left"), held)
+                if down is None:
+                    continue
+                can_tuck, steps, via = _plan_retract_empty("left", down, spot, held, width=0.04, height=bh)
+                if can_tuck:
+                    checked += 1
+                    end_pose = steps[-1][0] if steps else down
+                    assert _torso_sag_safe("left", end_pose, tuck_l), (top, bh, xy)
+                    if via is not None:
+                        assert _torso_sag_safe("left", via, tuck_l), (top, bh, xy)
+    assert checked >= 12
+    # Direct forced check: if _torso_sag_safe is False everywhere, _plan_retract_empty must never return can_tuck=True
+    spot0 = np.array([0.25, 0.13, 0.55 + 0.10 - wh])
+    down0 = _reach_level("left", spot0 + np.array([0.0, 0.0, 0.01]), carry_pose("left"), kinematics.held(0.04))
+    assert down0 is not None
+    with monkeypatch.context() as mp:
+        mp.setattr("skills.robot._torso_sag_safe", lambda *a, **k: False)
+        can_tuck_unsag, _, _ = _plan_retract_empty("left", down0, spot0, kinematics.held(0.04), width=0.04, height=0.20)
+        assert not can_tuck_unsag, "_plan_retract_empty returned can_tuck=True despite _torso_sag_safe == False"
+
+    # 3. NEON-R9-6: place() drop-at-above with inward sag preserves dropped data & opens gripper (not kind='refused')
+    class _DropAboveLink:
+        def __init__(self) -> None:
+            self.t = 1.0
+            self.joints = {j.name: j.default for j in ARM_JOINTS} | carry_pose("left")
+            self.held = {"left": 0.04}
+            self.dropped: list[str] = []
+            self.servos = {"left_gripper": 0.50, "right_gripper": GRIP_OPEN, "neck_pan": 0.0, "neck_tilt": 0.0}
+            self.opened = False
+            self._moves = 0
+
+        def call(self, method: str, **params):
+            if method == "status":
+                return {
+                    "time": self.t, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                    "held_heights": {"left": 0.25}, "dropped": list(self.dropped), "payload": {}, "yaw": 0.0,
+                    "joints": {k: {"angle": v} for k, v in self.joints.items()}, "servos": dict(self.servos),
+                }  # fmt: skip
+            if method == "set_arms":
+                self._moves += 1
+                self.joints.update(params["angles"])
+                # Drop on reaching `above` (first move from carry_pose)
+                if self._moves == 1:
+                    self.held.clear()
+                    self.dropped = ["left"]
+            if method == "set_servos":
+                self.servos.update(params["angles"])
+                if params["angles"].get("left_gripper") == GRIP_OPEN:
+                    self.opened = True
+            return {"ok": True, "reason": ""}
+
+        def pause(self, s: float) -> None:
+            self.t += s
+
+    dl = _DropAboveLink()
+    rob_d = Robot(dl)
+    with monkeypatch.context() as mp:
+        # Force inward sag during retraction so _transit_arm would raise Refused if called bare
+        orig_retract = rob_d._retract_empty
+        mp.setattr(rob_d, "_retract_empty", lambda *a, **k: False)
+        out_drop = rob_d.place(0.25, 0.13, 0.55 + 0.125 - wh)
+        assert not out_drop.ok and out_drop.kind != "refused", out_drop
+        assert dl.opened, "drop-at-above did not open gripper before abandoning"
+        assert out_drop.data and out_drop.data.get("dropped") == ["left"], out_drop
+        assert out_drop.data.get("parked") == ["left"], out_drop
+        mp.setattr(rob_d, "_retract_empty", orig_retract)
+
+    # 4. CARBON-R9-3 / NEON-R9-6: _walk() shifts _parked on cancel-at-stand, safety != running, and loop_overloaded
+    for mode in ("cancel_stand", "safety_trip", "overload"):
+        cancel_ev = threading.Event()
+
+        class _WalkStub:
+            def __init__(self, _mode: str = mode, _ev: threading.Event = cancel_ev) -> None:
+                self._mode = _mode
+                self._ev = _ev
+                self.t = 0.0
+                self.step_n = 0
+                self.yaw = 0.0
+                self.parked_pushes: list[dict] = []
+                self.joints = {j.name: j.default for j in ARM_JOINTS} | {
+                    "left_shoulder_pitch": -0.3, "left_shoulder_roll": 0.45,
+                    "left_arm_yaw": 0.0, "left_elbow": -1.0, "left_wrist_roll": 1.57,
+                }
+
+            def call(self, method: str, **params):
+                if method == "set_parked":
+                    self.parked_pushes.append(params)
+                    return {"ok": True, "parked": {}}
+                if method == "stand":
+                    if self._mode == "cancel_stand":
+                        self._ev.set()
+                    return {"ok": True, "reason": ""}
+                if method == "set_velocity":
+                    self.step_n += 1
+                    return {"ok": True, "reason": "", "applied": [params.get("forward", 0.0), 0.0, params.get("turn", 0.0)]}
+                if method == "status":
+                    safety = "damping" if (self._mode == "safety_trip" and self.step_n >= 2) else "running"
+                    overloaded = self._mode == "overload" and self.step_n >= 2
+                    return {
+                        "time": self.t, "stop_count": 0, "epoch": 1, "safety": safety,
+                        "behaviour": "walk" if self.step_n > 0 else "stand",
+                        "fault": "trip" if safety != "running" else "", "body": "legs",
+                        "max_speed": [0.3, 0.15, 0.6], "held": {}, "held_heights": {}, "dropped": [], "payload": {},
+                        "yaw": self.yaw, "loop_overloaded": overloaded, "loop_missed_periods": 5 if overloaded else 0,
+                        "servos": {"neck_pan": 0.0, "neck_tilt": 0.0},
+                        "joints": {k: {"angle": v} for k, v in self.joints.items()},
+                    }  # fmt: skip
+                return {"ok": True, "reason": ""}
+
+            def pause(self, seconds: float) -> None:
+                self.t += seconds
+
+        ws = _WalkStub()
+        rob_w = Robot(ws)
+        rob_w._parked["left"] = (np.array([0.22, 0.04, 0.28]), 0.04, 0.45)
+        with monkeypatch.context() as mp:
+            mp.setattr("skills.robot._straight_back_clear", lambda *a, **k: True)
+            with rob_w.cancel_on(cancel_ev):
+                rob_w.walk_to(-0.20)
+        assert rob_w._parked["left"][0][0] >= 0.249, (mode, rob_w._parked["left"][0])
+        assert ws.parked_pushes, (mode, "shifted _parked was not synced to daemon")
+
+    # 5. sysid/bench.py: overheated(NaN) fails closed
+    assert bench.overheated(math.nan) is not None
+    assert bench.overheated(math.inf) is not None
+
+
+@pytest.mark.slow
+def test_r10_opus_r9_1_and_carbon_r9_1_parked_pick_and_reconnect_mujoco() -> None:
+    """OPUS-R9-1 + CARBON-R9-1 (slow 3D MuJoCo): While left arm is parked beside a 0.45 m bottle at (0.22, 0.04)
+    on a TOE_MARGIN 0.55 m table, pick(0.28, 0.00) and pick(0.28, 0.04) plus a fresh Robot(SteppingLink(daemon))
+    reconnect calling walk_to(0.15) and pick(0.26, 0.06) must all refuse before arm motion, keeping the bottle
+    upright (up_cos >= 0.98, disp < 1 cm) and 'left' parked in daemon status."""
+    import mujoco
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills import kinematics
+    from skills.phone import SimPhone
+    from skills.robot import Robot, _reach_level
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("walking policy missing")
+    wh = DIMENSIONS.working_height
+    top, bh, w = 0.55, 0.45, 0.04
+    table = Prop("table", "box", (0.20, 0.35, top / 2), (0.129 + 0.20, 0.0, top / 2), 20.0, fixed=True)
+    bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (0.22, 0.04, top + bh / 2), 0.25)
+    can = Prop("can", "cylinder", (0.02, 0.08), (0.28, 0.00, top + 0.08), 0.10)
+    sim = SimRobot(props=(table, bottle, can))
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    try:
+        link = SteppingLink(daemon)
+        robot = Robot(link, phone=SimPhone(link))
+        assert robot.stand().ok
+        spot = np.array([0.22, 0.04, top + bh / 2.0 - wh])
+        b_jnt = sim.model.joint(sim.model.body("bottle").jntadr[0])
+        qadr, vadr = int(b_jnt.qposadr[0]), int(b_jnt.dofadr[0])
+        sim.data.qpos[qadr : qadr + 7] = [0.22, -0.25, top + bh / 2.0, 1.0, 0.0, 0.0, 0.0]
+        sim.data.qvel[vadr : vadr + 6] = 0.0
+        mujoco.mj_forward(sim.model, sim.data)
+        robot._tuck_from_below("left", kinematics.aim(w))
+        pose_side = _reach_level("left", spot + np.array([0.0, 0.06, 0.01]), robot._arm_angles("left"), kinematics.aim(w))
+        assert pose_side is not None
+        robot._transit_arm("left", pose_side, kinematics.aim(w))
+        sim.data.qpos[qadr : qadr + 7] = [0.22, 0.04, top + bh / 2.0, 1.0, 0.0, 0.0, 0.0]
+        sim.data.qvel[vadr : vadr + 6] = 0.0
+        mujoco.mj_forward(sim.model, sim.data)
+        daemon.step(50)
+        b_before = sim.prop_position("bottle")[:2].copy()
+        retracted = robot._retract_empty("left", spot, kinematics.aim(w), min_clear=bh / 2.0 + 0.03, width=w, height=bh)
+        assert not retracted and "left" in robot._parked
+
+        # Same-session picks on (0.28, 0.00) and (0.28, 0.04) must refuse without disturbing bottle
+        for tx, ty in ((0.28, 0.00), (0.28, 0.04)):
+            out = robot.pick(tx, ty, top + 0.08 - wh, width=0.04, height=0.16)
+            assert not out.ok and out.data and out.data.get("parked") == ["left"], out
+            assert float(sim.data.body("bottle").xmat[8]) >= 0.98
+            assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - b_before)) < 0.01
+
+        # Fresh reconnect reads daemon status['parked'] and refuses walk_to(0.15) & pick(0.26, 0.06)
+        link2 = SteppingLink(daemon)
+        robot2 = Robot(link2, phone=SimPhone(link2))
+        for out2 in (robot2.walk_to(0.15), robot2.pick(0.26, 0.06, top + 0.08 - wh, width=0.04, height=0.16)):
+            assert not out2.ok and out2.data and out2.data.get("parked") == ["left"], out2
+            assert float(sim.data.body("bottle").xmat[8]) >= 0.98
+            assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - b_before)) < 0.01
+        assert "left" in daemon.call("status", {})["parked"]
+        assert daemon.call("status", {})["safety"] == "running"
+    finally:
+        daemon.stop()
+        sim.close()
+
+
+@pytest.mark.slow
+def test_r10_opus_r9_2_height_omitted_pick_place_mujoco() -> None:
+    """OPUS-R9-2 (slow 3D MuJoCo): Replays both height-omitted pick->place repros (0.20 m x 0.04 m and
+    0.16 m x 0.05 m on 0.55 m table); each must refuse cleanly or end with up_z >= 0.95 and disp < 15 mm."""
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills.robot import Robot
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    top = 0.55
+    for bh, w, p_xy, q_xy in (
+        (0.20, 0.04, (0.25, 0.13), (0.28, 0.18)),
+        (0.16, 0.05, (0.30, 0.08), (0.24, 0.16)),
+    ):
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (*p_xy, top + bh / 2), 0.25)
+        sim = SimRobot(body=STAND, props=(table, bottle))
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            robot = Robot(SteppingLink(daemon))
+            assert robot.stand().ok
+            pk = robot.pick(*p_xy, top + bh / 2.0 - wh, width=w)  # height intentionally omitted
+            if not pk.ok:
+                assert float(sim.data.body("bottle").xmat[8]) >= 0.95
+                assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array(p_xy))) < 0.015
+            else:
+                pl = robot.place(*q_xy, top + bh / 2.0 - wh)
+                if pl.ok:
+                    assert float(sim.data.body("bottle").xmat[8]) >= 0.95, (bh, w, sim.data.body("bottle").xmat[8])
+                    assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array(q_xy))) < 0.015
+                else:
+                    assert daemon.call("status", {})["safety"] == "running"
+            assert daemon.call("status", {})["safety"] == "running"
+        finally:
+            daemon.stop()
+            sim.close()
+
+
+@pytest.mark.slow
+def test_r10_carbon_r9_2_place_drop_branches_open_jaw_and_abandon_mujoco() -> None:
+    """CARBON-R9-2 (slow 3D MuJoCo): All three mid-place drop branches (`after_above`, `after_down`, `after_back`)
+    on a 0.35 m x 0.04 m bottle must open the gripper to `GRIP_OPEN`, route through `_abandon_arm` with
+    `data['dropped'] == ['left']`, and leave the standing bottle upright (`up_cos >= 0.98`, `disp < 1.5 cm`)."""
+    import mujoco
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills.robot import GRIP_OPEN, GRIP_OPEN_TOLERANCE, Robot
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    top, bh, w = 0.55, 0.35, 0.04
+    p_xy = (0.30, 0.08)
+    q_xy = (0.25, 0.13)
+
+    def _run_drop_branch(branch: str) -> None:
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (*p_xy, top + bh / 2), 0.15)
+        sim = SimRobot(body=STAND, props=(table, bottle))
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            link = SteppingLink(daemon)
+            robot = Robot(link)
+            assert robot.stand().ok
+            assert robot.pick(*p_xy, top + bh / 2.0 - wh, width=w, height=bh).ok
+            robot._fold_held_arms(robot.status(), sides=("left",))
+
+            b_jnt = sim.model.joint(sim.model.body("bottle").jntadr[0])
+            qadr, vadr = int(b_jnt.qposadr[0]), int(b_jnt.dofadr[0])
+
+            def _place_bottle_standing() -> None:
+                sim.data.qpos[qadr : qadr + 7] = [q_xy[0], q_xy[1], top + bh / 2.0, 1.0, 0.0, 0.0, 0.0]
+                sim.data.qvel[vadr : vadr + 6] = 0.0
+                mujoco.mj_forward(sim.model, sim.data)
+                daemon.loop.targets.held.pop("left", None)
+                daemon.loop.targets.held_heights.pop("left", None)
+                daemon.loop.targets.payload.pop("left", None)
+                daemon.loop.dropped.add("left")
+
+            orig_transit = robot._transit_arm
+            orig_move = robot._move_arm
+            move_calls = [0]
+
+            def spy_transit(side, goal, *a, **k):
+                orig_transit(side, goal, *a, **k)
+                if branch == "after_above":
+                    _place_bottle_standing()
+
+            def spy_move(side, goal, *a, **k):
+                move_calls[0] += 1
+                if branch == "after_back" and move_calls[0] == 1:
+                    return  # leave arm at `above` so arrival check fails and triggers return to `above`
+                orig_move(side, goal, *a, **k)
+                if (branch == "after_down" and move_calls[0] == 1) or (branch == "after_back" and move_calls[0] == 2):
+                    _place_bottle_standing()
+
+            robot._transit_arm = spy_transit  # type: ignore[method-assign]
+            robot._move_arm = spy_move  # type: ignore[method-assign]
+
+            res = robot.place(*q_xy, top + bh / 2.0 - wh)
+            assert not res.ok and res.data and res.data.get("dropped") == ["left"], (branch, res)
+            assert abs(sim.servo_angles()["left_gripper"] - GRIP_OPEN) < GRIP_OPEN_TOLERANCE + 0.05, (
+                branch, sim.servo_angles()["left_gripper"]
+            )
+            assert float(sim.data.body("bottle").xmat[8]) >= 0.98, (branch, sim.data.body("bottle").xmat[8])
+            assert float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array(q_xy))) < 0.015, (
+                branch, sim.prop_position("bottle")[:2]
+            )
+            assert daemon.call("status", {})["safety"] == "running", branch
+        finally:
+            daemon.stop()
+            sim.close()
+
+    for branch in ("after_above", "after_down", "after_back"):
+        _run_drop_branch(branch)
+
+
+@pytest.mark.slow
+def test_r10_neon_r9_2_and_carbon_r9_3_tall_carry_walk_and_cancel_stand_mujoco() -> None:
+    """NEON-R9-2 + CARBON-R9-3 (slow 3D MuJoCo):
+    1. NEON-R9-2: 0.45 m (0.15 & 0.20 kg) and 0.50 m (0.20 kg) bottles picked from a 0.50 m table complete
+       2x turn(90), empty-floor walk_to(1.0) (> 0.85 m, bottle still held), and wall-stop walk_to(1.4)
+       (min_bw > 0 mm, bottle still held, safety == running).
+    2. CARBON-R9-3: Cancelling walk_to(-0.20) at the start of trailing stand() still shifts both robot._parked
+       and daemon status['parked'] by the travelled distance."""
+    import threading
+
+    import mujoco
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills import kinematics
+    from skills.phone import SimPhone
+    from skills.robot import Robot, _reach_level
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("walking policy missing")
+    wh = DIMENSIONS.working_height
+
+    # 1. NEON-R9-2: 0.45 m (0.15 & 0.20 kg) and 0.50 m (0.20 kg) empty-floor walk + wall stop
+    for bh, kg in ((0.45, 0.15), (0.45, 0.20), (0.50, 0.20)):
+        top, w, p_xy = 0.50, 0.04, (0.34, 0.24)
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (*p_xy, top + bh / 2), kg)
+        wall = Prop("wall", "box", (0.05, 1.5, 0.8), (-1.75, 0.0, 0.8), 100.0, fixed=True)
+        sim = SimRobot(props=(table, bottle, wall))
+        daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+        daemon.start(threaded=False)
+        try:
+            link = SteppingLink(daemon)
+            robot = Robot(link, cameras=LinkCameras(link), phone=SimPhone(link))
+            assert robot.stand().ok
+            assert robot.pick(*p_xy, top + bh / 2.0 - wh, width=w, height=bh).ok
+            assert robot.turn(90.0).ok
+            assert robot.turn(90.0).ok
+            p0 = sim.base_position()[:2].copy()
+            w1 = robot.walk_to(1.0)
+            moved = float(np.linalg.norm(sim.base_position()[:2] - p0))
+            st1 = daemon.call("status", {})
+            assert w1.ok and moved > 0.85 and "left" in st1["held"] and not st1["dropped"], (bh, kg, w1, moved, st1)
+            bg, wg = sim.model.geom("bottle").id, sim.model.geom("wall").id
+            min_bw = [999.0]
+            orig_step = daemon.step
+
+            def spy_step(n: int = 1, _o=orig_step, _mb=min_bw, _s=sim, _bg=bg, _wg=wg) -> None:
+                for _ in range(n):
+                    _o(1)
+                    _mb[0] = min(_mb[0], mujoco.mj_geomDistance(_s.model, _s.data, _bg, _wg, 2.0, None))
+
+            daemon.step = spy_step  # type: ignore[method-assign]
+            w2 = robot.walk_to(1.4)
+            st2 = daemon.call("status", {})
+            assert not w2.ok and min_bw[0] > 0.0 and "left" in st2["held"] and st2["safety"] == "running", (
+                bh, kg, w2, min_bw[0], st2
+            )
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 2. CARBON-R9-3: cancel walk_to(-0.20) at the start of trailing stand() -> _parked shifts accurately
+    top, bh, w = 0.55, 0.45, 0.04
+    table = Prop("table", "box", (0.20, 0.35, top / 2), (0.129 + 0.20, 0.0, top / 2), 20.0, fixed=True)
+    bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (0.22, 0.04, top + bh / 2), 0.25)
+    sim2 = SimRobot(props=(table, bottle))
+    daemon2 = Daemon(sim2, OnnxPolicy(DEFAULT_POLICY))
+    daemon2.start(threaded=False)
+    try:
+        link2 = SteppingLink(daemon2)
+        robot2 = Robot(link2, phone=SimPhone(link2))
+        assert robot2.stand().ok
+        spot2 = np.array([0.22, 0.04, top + bh / 2.0 - wh])
+        b_jnt = sim2.model.joint(sim2.model.body("bottle").jntadr[0])
+        qadr, vadr = int(b_jnt.qposadr[0]), int(b_jnt.dofadr[0])
+        sim2.data.qpos[qadr : qadr + 7] = [0.22, -0.25, top + bh / 2.0, 1.0, 0.0, 0.0, 0.0]
+        sim2.data.qvel[vadr : vadr + 6] = 0.0
+        mujoco.mj_forward(sim2.model, sim2.data)
+        robot2._tuck_from_below("left", kinematics.aim(w))
+        pose_wide = _reach_level("left", spot2 + np.array([0.0, 0.14, 0.01]), robot2._arm_angles("left"), kinematics.aim(w))
+        assert pose_wide is not None
+        robot2._transit_arm("left", pose_wide, kinematics.aim(w))
+        sim2.data.qpos[qadr : qadr + 7] = [0.22, 0.04, top + bh / 2.0, 1.0, 0.0, 0.0, 0.0]
+        sim2.data.qvel[vadr : vadr + 6] = 0.0
+        mujoco.mj_forward(sim2.model, sim2.data)
+        daemon2.step(50)
+        robot2._set_parked("left", spot2, w, bh)
+
+        cancel_ev = threading.Event()
+        orig_stand = robot2.stand
+
+        def cancel_on_trailing_stand():
+            cancel_ev.set()
+            return orig_stand()
+
+        robot2.stand = cancel_on_trailing_stand  # type: ignore[method-assign]
+        x_start = float(sim2.base_position()[0])
+        with robot2.cancel_on(cancel_ev):
+            out = robot2.walk_to(-0.20)
+        moved_x = float(sim2.base_position()[0]) - x_start
+        assert not out.ok and out.kind == "cancelled", out
+        assert moved_x < -0.10, moved_x
+        assert robot2._parked["left"][0][0] == pytest.approx(0.22 - moved_x, abs=0.025)
+        st_p = daemon2.call("status", {})["parked"]
+        assert st_p["left"]["spot"][0] == pytest.approx(0.22 - moved_x, abs=0.025)
+    finally:
+        daemon2.stop()
+        sim2.close()
 
 
