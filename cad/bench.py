@@ -102,15 +102,17 @@ LEVER_SPACER_TOL = 0.015 * 25.4
 LEVER_STACK_TOL = PLATE_TOL + LEVER_SPACER_TOL
 """Combined ±mm linear ASTM B209 thickness tolerance for the two-plate X14 + X15/X16 proof-load stack (CARBON-R7-1)."""
 BENCH_OUTPUT_TORQUE = 0.8
-"""N·m for M4 output screws clamping X02 to RS03 and RS02 (+X11) outputs during C4 stall holds: at K_STRIP=0.14, 1.43 kN
-preload stays <= 0.36x conservative 6061-T6 strip load (>= 3.93 kN) and keeps PA6-CF washer bearing stress at 29 MPa;
-at K_CLAMP=0.20, 1.00 kN preload holds 13.7 N·m friction on RS03 (> 13 N·m stall) and 10.8 N·m on RS02 (> 6 N·m stall;
-CARBON-R7-1, OPUS-R9-4, OPUS-R10-2)."""
+"""N·m for M4 output screws on DIN 125 washers clamping printed X02 to RS03, RS02 (+X11), and X12 (RS00) during C4
+stall holds: at K_STRIP=0.14, 1.43 kN preload stays <= 0.453x conservative 6061-T6 strip load (0.345x on RS03/X12,
+0.453x on sorted RS02+X11) and keeps PA6-CF washer bearing stress at 29.9 MPa (21.0 MPa dry at K_CLAMP=0.20, over the
+47.7 mm2 DIN 125 annulus around X02's 4.5 mm hole); at dry K_CLAMP=0.20, 1.00 kN preload holds 13.7 N·m friction on RS03
+(> 13 N·m stall), 10.8 N·m on RS02 (> 6 N·m stall), and 10.8 N·m on X12 (> 3.0x RS00 3.6 N·m stall and > 8.1 N·m series
+X12->RS00 M3 friction; CARBON-R7-1, OPUS-R9-4, OPUS-R10-2, NEON-R16-1, CARBON-R16-1, OPUS-R16-1)."""
 BENCH_RS06_OUTPUT_TORQUE = 0.65
-"""N·m for sorted M4x18 screws clamping X02+X10 to the RS06's shallow 4.7 mm STEP output during C4 stall hold: at
-K_STRIP=0.14, 1.16 kN preload stays at 0.47x <= 0.50x conservative strip load (2.45 kN under ISO 7089 ±0.10 mm washer
-tolerance) and 24 MPa PA6-CF bearing stress; at K_CLAMP=0.20, 813 N preload holds 8.8 N·m friction (> RS06 8 N·m stall;
-OPUS-R10-2)."""
+"""N·m for sorted M4x18 screws on DIN 125 washers clamping X02+X10 to the RS06's shallow 4.7 mm STEP output during C4
+stall hold: at K_STRIP=0.14, 1.16 kN preload stays at 0.473x <= 0.50x conservative strip load (2.45 kN under ISO 7089
+±0.10 mm washer tolerance) and 24.3 MPa PA6-CF bearing stress (17.0 MPa dry at K_CLAMP=0.20); at K_CLAMP=0.20, 813 N
+preload holds 8.8 N·m friction (> RS06 8 N·m stall; OPUS-R10-2, NEON-R16-1)."""
 BENCH_LEVER_TORQUE = 0.75
 """N·m for sorted M4x20/M4x25 screws clamping C4a proof-load lever X14+X15 (RS03) or X14+X16+X11 (RS02) outputs (pure
 bending, zero axial torque): at K_STRIP=0.14, 1.34 kN preload stays <= 0.48x conservative strip load (>= 2.79 kN); at
@@ -265,12 +267,15 @@ BOTTOM_CLEARANCE short of the RS00 output face under it."""
 X12_SCREW_ROOM = CONVERTER_T - 1.0
 """How deep X02's screws are sized into X12's through thread: a screw stops BOTTOM_CLEARANCE short of this, so at its
 longest, on an X02 printed 0.2 mm thin, its tip stays over 1 mm off the RS00 output face under the thread."""
-X12_TORQUE = 1.2
-"""N·m for X02's M4 screws into X12. Through-tapped, the M4x12 engages at least 5.25 mm at the short end of the
-tolerances with X02 printed 0.2 mm thick (6.40 mm floor), 3.85 mm of it full thread past its 2P point: about 5.40 kN to
-strip in 6061-T6. At conservative K_STRIP=0.14, 1.2 N·m preloads 2.14 kN (0.40x <= 0.50x strip); at dry K_CLAMP=0.20,
-1.50 kN preload grips 16.2 N·m by friction against the RS00's 14 N·m peak (Neon review 2026-12-02, M14; re-check
-tk1-hardware-3 R3-3; Deep-W2 MIN-2; OPUS-R10-2). docs/build.md section 4 states it."""
+X12_TORQUE = BENCH_OUTPUT_TORQUE
+"""N·m for X02's M4x12 screws on DIN 125 washers into through-tapped X12. Through-tapped, the washered M4x12 engages
+5.00 mm nominal (+2.20 mm clear of the RS00 output face at worst-case long/thin) and at least 4.35 mm at the short end
+of the tolerances with X02 printed 0.20 mm thick (6.40 mm) and a thick 0.90 mm washer, 2.95 mm (4.21P) of it full thread
+past its 2P point: 4.14 kN to strip in 6061-T6. At K_STRIP=0.14, 0.8 N·m preloads 1.43 kN (0.345x <= 0.50x strip) and
+keeps PA6-CF DIN 125 washer bearing stress at 29.9 MPa (21.0 MPa dry at K_CLAMP=0.20, matching RS03 and RS02+X11); at
+dry K_CLAMP=0.20, 1.00 kN preload grips 10.8 N·m by friction (3.0x RS00's 3.6 N·m C4 stall, 2.16x 5.0 N·m rated, and
+above the series X12->RS00 M3 joint's 8.1 N·m friction; NEON-R16-1, CARBON-R16-1, OPUS-R16-1). docs/build.md section 4
+states it."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -818,6 +823,7 @@ def build() -> Assembly:
                 sort_length=True,
                 torque_nm=BENCH_RS06_OUTPUT_TORQUE,
                 max_strip_ratio=0.50,
+                require_washer=True,
             ),
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
@@ -841,7 +847,7 @@ def build() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
-            b.socket_head("M4", under_bar, X12_SCREW_ROOM, stack_tol=PRINT_TOL),
+            b.socket_head("M4", under_bar, X12_SCREW_ROOM, stack_tol=PRINT_TOL, require_washer=True),
             len(RS02.geometry.output_bolts.points()),
             "X02 to X12",
             sided=False,
@@ -866,7 +872,12 @@ def build() -> Assembly:
         ),
         Fastener(
             b.output_screw(
-                RS03, under_bar, stack_tol=PRINT_TOL, torque_nm=BENCH_OUTPUT_TORQUE, max_strip_ratio=0.50
+                RS03,
+                under_bar,
+                stack_tol=PRINT_TOL,
+                torque_nm=BENCH_OUTPUT_TORQUE,
+                max_strip_ratio=0.50,
+                require_washer=True,
             ),
             len(RS03.geometry.output_bolts.points()),
             "X02 to the RS03 output",
@@ -875,12 +886,18 @@ def build() -> Assembly:
             threadlocker="none",
         ),
         Fastener(
+            # X02 (6.2) and X11 (4.85) are printed (2 * PRINT_TOL = 0.40 mm) plus ISO 7089 M4 washer (0.8 ± 0.10 mm);
+            # requiring a DIN 125 washer keeps PA6-CF bearing stress at 29.9 MPa (K=0.14) / 21.0 MPa (dry K=0.20), and
+            # sorting M4x16 to >= 16.0 mm keeps 3.21 P (2.25 mm) worst-case full thread (0.453x <= 0.50x strip) with
+            # +1.00 mm bottom gap in RS02's 6.0 mm STEP depth (NEON-R16-1, CARBON-R16-1, OPUS-R16-1).
             b.output_screw(
                 RS02,
                 under_bar + RS02_SPACER_T,
                 stack_tol=2 * PRINT_TOL,
+                sort_length=True,
                 torque_nm=BENCH_OUTPUT_TORQUE,
                 max_strip_ratio=0.50,
+                require_washer=True,
             ),
             len(RS02.geometry.output_bolts.points()),
             "X02 through X11 to the RS02 output",

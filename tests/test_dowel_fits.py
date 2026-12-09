@@ -18,10 +18,11 @@ from tools.bom import part_order
 pytestmark = pytest.mark.cad
 
 
-def _dowelled_parts() -> dict[str, float]:
+def _dowelled_parts(asm=None) -> dict[str, float]:
     """Part ID to dowel diameter, for every part across all orders that a dowel fastener names."""
+    source = assembly.everything() if asm is None else asm
     found: dict[str, float] = {}
-    for fastener in assembly.everything().fasteners:
+    for fastener in source.fasteners:
         pin = re.match(r"(?:ISO 2338|ISO 8734 hardened) dowel pin (\d+(?:\.\d+)?) m6", fastener.spec)
         if not pin:
             continue
@@ -42,72 +43,157 @@ def test_the_arm_dowel_parts_are_found() -> None:
     }
 
 
-def _brep_pin_circle_count(part, diameter: float) -> int:
-    """Count distinct actuator 3-pin circles of `diameter` cut into `part.solid` (ignoring standalone zero-pin holes)."""
+def _brep_pin_circle_counts(part, diameter: float) -> tuple[int, int]:
+    """Count distinct (located, three_pin) actuator pin circles of `diameter` cut into `part.solid`, using coaxial &
+    coplanar matching so mixed two-circle parts (L02, L06) and standalone H7 zero-pin holes (L01, L02) never collide."""
     import itertools
     import math
 
-    cyls = []
-    free_centers = []
+    import numpy as np
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    slot_nom = b.LOCATING_SLOT_WIDTH[diameter][0]
+    free_dia = diameter + b.FREE_PIN_OPEN
+    full_cyls: list[tuple[np.ndarray, np.ndarray]] = []
+    free_cyls: list[tuple[np.ndarray, np.ndarray]] = []
+    half_arcs: list[tuple[float, np.ndarray, np.ndarray]] = []
+
     for face in part.solid.Faces():
-        if face.geomType() != "CYLINDER":
+        surf = BRepAdaptor_Surface(face.wrapped)
+        if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
             continue
-        circles = [edge for edge in face.Edges() if edge.geomType() == "CIRCLE"]
-        if not circles:
+        span = abs(surf.LastUParameter() - surf.FirstUParameter())
+        cyl = surf.Cylinder()
+        dia = 2.0 * cyl.Radius()
+        v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+        loc = cyl.Axis().Location()
+        axis = cyl.Axis().Direction()
+        ax = np.array([axis.X(), axis.Y(), axis.Z()], dtype=float)
+        vm = 0.5 * (v0 + v1)
+        mid = np.array([loc.X() + ax[0] * vm, loc.Y() + ax[1] * vm, loc.Z() + ax[2] * vm], dtype=float)
+        height = abs(v1 - v0)
+        if span > 2.0 * math.pi - 1e-2:
+            if abs(dia - diameter) < 0.01:
+                full_cyls.append((mid, ax))
+            elif abs(dia - free_dia) < 0.01:
+                free_cyls.append((mid, ax))
+        elif abs(span - math.pi) < 0.1 and abs(dia - slot_nom) < 0.005:
+            half_arcs.append((height, mid, ax))
+
+    def _perp_dist(p: np.ndarray, q: np.ndarray, ax: np.ndarray) -> tuple[float, float]:
+        delta = q - p
+        axial = abs(float(delta @ ax))
+        perp = float(np.linalg.norm(delta - float(delta @ ax) * ax))
+        return perp, axial
+
+    used_arcs: set[int] = set()
+    slots: list[tuple[np.ndarray, np.ndarray]] = []
+    for i in range(len(half_arcs)):
+        if i in used_arcs:
             continue
-        dia = 2.0 * circles[0].radius()
-        c = face.Center()
-        pt = (c.x, c.y, c.z)
-        if abs(dia - diameter) < 0.05:
-            cyls.append(pt)
-        elif abs(dia - (diameter + b.FREE_PIN_OPEN)) < 0.05:
-            free_centers.append(pt)
-    if part.dowel_located:
-        # Each located circle has 1 round hole + 2 slot-end semicircular cylinders (3 faces at `diameter`) + 1 free hole.
-        assert len(free_centers) >= 1 and len(cyls) == 3 * len(free_centers), (
-            f"{part.id}: expected 3 faces at {diameter:g} mm per free hole, found {len(cyls)} and {len(free_centers)} free"
+        h_i, mid_i, ax_i = half_arcs[i]
+        for j in range(i + 1, len(half_arcs)):
+            if j in used_arcs:
+                continue
+            h_j, mid_j, ax_j = half_arcs[j]
+            if abs(float(ax_i @ ax_j)) < 0.999 or abs(h_i - h_j) > 0.05:
+                continue
+            perp, axial = _perp_dist(mid_i, mid_j, ax_i)
+            if axial <= 0.05 and abs(perp - b.LOCATING_SLOT) < 0.02:
+                used_arcs.update((i, j))
+                slots.append((0.5 * (mid_i + mid_j), ax_i))
+                break
+
+    used_full: set[int] = set()
+    used_free: set[int] = set()
+    located_found = 0
+    for s_mid, s_ax in slots:
+        matched = False
+        for fi, (f_mid, f_ax) in enumerate(free_cyls):
+            if fi in used_free or abs(float(s_ax @ f_ax)) < 0.999:
+                continue
+            d_sf, ax_sf = _perp_dist(s_mid, f_mid, s_ax)
+            if ax_sf > 1.0 or not (12.0 <= d_sf <= 60.0):
+                continue
+            for ci, (p_mid, p_ax) in enumerate(full_cyls):
+                if ci in used_full or abs(float(s_ax @ p_ax)) < 0.999:
+                    continue
+                d_ps, ax_ps = _perp_dist(p_mid, s_mid, s_ax)
+                d_pf, ax_pf = _perp_dist(p_mid, f_mid, s_ax)
+                if ax_ps <= 1.0 and ax_pf <= 1.0 and abs(d_ps - d_sf) < 0.35 and abs(d_pf - d_sf) < 0.35:
+                    used_free.add(fi)
+                    used_full.add(ci)
+                    located_found += 1
+                    matched = True
+                    break
+            if matched:
+                break
+        assert matched, f"{part.id}: locating slot at {s_mid} did not match a round+free pin pair"
+    assert len(used_arcs) == len(half_arcs), f"{part.id}: unpaired locating slot arcs ({len(half_arcs)})"
+    assert len(used_free) == len(free_cyls), f"{part.id}: unmatched free pin holes ({len(free_cyls)})"
+
+    three_pin_found = 0
+    avail = [idx for idx in range(len(full_cyls)) if idx not in used_full]
+    for i, j, k in itertools.combinations(avail, 3):
+        if i in used_full or j in used_full or k in used_full:
+            continue
+        m_i, a_i = full_cyls[i]
+        m_j, a_j = full_cyls[j]
+        m_k, a_k = full_cyls[k]
+        if abs(float(a_i @ a_j)) < 0.999 or abs(float(a_i @ a_k)) < 0.999:
+            continue
+        d1, ax1 = _perp_dist(m_i, m_j, a_i)
+        d2, ax2 = _perp_dist(m_j, m_k, a_i)
+        d3, ax3 = _perp_dist(m_k, m_i, a_i)
+        if ax1 <= 1.0 and ax2 <= 1.0 and ax3 <= 1.0 and 12.0 <= min(d1, d2, d3) <= 60.0 and max(d1, d2, d3) - min(d1, d2, d3) < 0.15:
+            used_full.update((i, j, k))
+            three_pin_found += 1
+
+    leftover = [idx for idx in range(len(full_cyls)) if idx not in used_full]
+    if leftover:
+        assert diameter in part.reamed, (
+            f"{part.id}: {len(leftover)} unmatched {diameter:g} mm bores not declared in part.reamed"
         )
-        return len(free_centers)
-    # Unlocated 3-pin circles form equilateral triangles (side = sqrt(3)*r, with actuator pin radius r in 8..30 mm).
-    used: set[int] = set()
-    circles_found = 0
-    for i, j, k in itertools.combinations(range(len(cyls)), 3):
-        if i in used or j in used or k in used:
-            continue
-        d1 = math.dist(cyls[i], cyls[j])
-        d2 = math.dist(cyls[j], cyls[k])
-        d3 = math.dist(cyls[k], cyls[i])
-        if 12.0 <= min(d1, d2, d3) and max(d1, d2, d3) - min(d1, d2, d3) < 0.15:
-            used.update((i, j, k))
-            circles_found += 1
-    return circles_found
+    return located_found, three_pin_found
+
+
+def _verify_dowelled_assembly(asm) -> None:
+    """Verify every dowelled part in `asm` has B-Rep circle counts and export._dowel_notes() matching its flags."""
+    from collections import Counter
+
+    parts = {part.id: part for part in asm.parts}
+    for part_id, diameter in _dowelled_parts(asm).items():
+        part = parts[part_id]
+        counts = Counter(part.dowel_fit)
+        assert diameter in counts, f"{part_id}: set dowel_fit with {diameter:g}"
+        flags = [loc for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == diameter]
+        want_loc = sum(1 for f in flags if f)
+        want_3pin = sum(1 for f in flags if not f)
+        brep_loc, brep_3pin = _brep_pin_circle_counts(part, diameter)
+        assert (brep_loc, brep_3pin) == (want_loc, want_3pin), (
+            f"{part_id}: B-Rep has (located={brep_loc}, 3pin={brep_3pin}) at {diameter:g} mm, "
+            f"but dowel_fit/dowel_located declares (located={want_loc}, 3pin={want_3pin})"
+        )
+        notes = export._dowel_notes(part)
+        assert len(notes) == len(Counter(zip(part.dowel_fit, part.dowel_located_flags, strict=True)))
+        if want_loc > 0:
+            assert any("slot" in n and "takes no dowel" in n for n in notes), (part_id, notes)
+        if want_3pin == 1:
+            assert any("all three dowel holes" in n and "slot" not in n for n in notes), (part_id, notes)
+        elif want_3pin == 2:
+            assert any(
+                "all six dowel holes" in n and "two actuator pin circles" in n and "slot" not in n for n in notes
+            ), (part_id, notes)
+    assert len(parts["L02"].dowel_fit) == 2
+    assert len(parts["L06"].dowel_fit) == 2
 
 
 def test_every_dowel_part_across_all_orders_carries_its_fit() -> None:
     """Audit 2026-12-07, tk1-spec-cad-9 / NEON-4: every dowelled part in orders 2, 3 and 4 declares one dowel_fit
     entry per actuator pin circle cut into its B-Rep, and multi-circle parts (L02, L06) call out all six holes."""
-    from collections import Counter
-
-    parts = {part.id: part for part in assembly.everything().parts}
-    for part_id, diameter in _dowelled_parts().items():
-        part = parts[part_id]
-        counts = Counter(part.dowel_fit)
-        assert diameter in counts, f"{part_id}: set dowel_fit with {diameter:g}"
-        brep_circles = _brep_pin_circle_count(part, diameter)
-        assert counts[diameter] == brep_circles, (
-            f"{part_id}: B-Rep has {brep_circles} pin circle(s) of {diameter:g} mm, but dowel_fit declares {counts[diameter]}"
-        )
-        note = b.dowel_fit_note(
-            diameter, located=part.dowel_located, circles=counts[diameter], match_ream=(part.process != "cnc")
-        )
-        if part.dowel_located:
-            assert "slot" in note and "takes no dowel" in note
-        elif counts[diameter] == 1:
-            assert "all three dowel holes" in note and "slot" not in note
-        else:
-            assert "all six dowel holes" in note and "two actuator pin circles" in note and "slot" not in note
-    assert len(parts["L02"].dowel_fit) == 2
-    assert len(parts["L06"].dowel_fit) == 2
+    _verify_dowelled_assembly(assembly.everything())
 
 
 def test_f7_over_m6_is_a_slip_fit() -> None:
@@ -503,3 +589,129 @@ def test_r16_4mm_leg_locate_fallback_and_multi_slot_pdf_callouts() -> None:
         fasteners=robot_asm.fasteners,
     )
     assert check.bolt_problems(assembly.place(swapped)) == []
+
+
+def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NEON-R16-2 / CARBON-R16-2 / OPUS-R16-2 / CARBON-R16-3: exercise ALL 4 (locate_hip_pitch, locate_knee)
+    combinations plus locate_rs00=True end-to-end through export.write_part_files(), tools.bom.build(),
+    _verify_dowelled_assembly(), test_part_files._verify_step_reamed_and_dowel_bores(), cad.check.bolt_problems(),
+    and verify L16 pricing, docs, and stale STEP/PNG pruning when toggling L16 back off."""
+    import yaml
+
+    from cad import arm, bench, check, head, leg, stand, torso, wheels
+    from tests.test_part_files import _verify_step_reamed_and_dowel_bores
+    from tools import bom
+
+    # Verify docs/build.md and bom/items.yaml document L16 and Order 4 JLCCNC ±0.02 mm upload.
+    items_data = yaml.safe_load(bom.ITEMS.read_text())
+    assert items_data["custom_parts"]["each"]["L16"] == items_data["custom_parts"]["each"]["L05"]
+    assert "L16" in items_data["custom_parts"]["vendors"]["cnc"]["note"]
+    build_md = (export.REPO / "docs" / "build.md").read_text()
+    for needle in ("L16", "L16.pdf", "locate_hip_pitch != locate_knee"):
+        assert needle in build_md, f"docs/build.md missing {needle!r}"
+
+    # Build static non-leg / non-wheel modules once so each combo mirrors assembly.everything() / robot() with zero drift.
+    non_leg_robot_sections = [assembly._ordered(mod.build(), mod) for mod in (torso, arm, head)]
+    bench_asm = assembly._ordered(bench.build(), bench)
+    stand_asm = assembly._ordered(stand.build(), stand)
+    default_wheels_asm = assembly._ordered(wheels.build(), wheels)
+    nominal_planned_sticker = bom.planned_cost(bom.build(), items_data).sticker
+
+    def _run_combo(
+        *,
+        out_dir,
+        locate_hip_pitch: bool,
+        locate_knee: bool,
+        locate_rs00: bool = False,
+        locate_ankle_pitch: bool = False,
+        seed_stale: bool = False,
+    ) -> tuple[dict[str, bom.Line], float]:
+        leg_asm = assembly._ordered(
+            leg.build(
+                locate_hip_pitch=locate_hip_pitch,
+                locate_knee=locate_knee,
+                locate_ankle_pitch=locate_ankle_pitch,
+                locate_rs00=locate_rs00,
+            ),
+            leg,
+        )
+        wheel_asm = assembly._ordered(wheels.build(locate_rs00=locate_rs00), wheels) if locate_rs00 else default_wheels_asm
+        robot_asm = assembly.Assembly()
+        robot_asm.extend(leg_asm)
+        for sec in non_leg_robot_sections:
+            robot_asm.extend(sec)
+        full_asm = assembly.Assembly()
+        full_asm.extend(robot_asm)
+        full_asm.extend(bench_asm)
+        full_asm.extend(stand_asm)
+        full_asm.extend(wheel_asm)
+
+        # 1. Verify B-Rep dowel circle counts and notes directly on the fallback assembly.
+        _verify_dowelled_assembly(full_asm)
+        assert check.bolt_problems(assembly.place(robot_asm)) == []
+
+        # 2. Export STEP/DXF/PDF/CSVs into isolated out_dir (optionally seeding stale L16 STEP/PNG first).
+        if seed_stale:
+            (out_dir / "step").mkdir(parents=True, exist_ok=True)
+            (out_dir / "drawings").mkdir(parents=True, exist_ok=True)
+            (out_dir / "step" / "L16_L.step").write_text("STALE_STEP")
+            (out_dir / "step" / "L16_R.step").write_text("STALE_STEP")
+            (out_dir / "drawings" / "L16.png").write_bytes(b"STALE_PNG")
+            (out_dir / "drawings" / "L16.pdf").write_bytes(b"STALE_PDF")
+
+        monkeypatch.setattr(export, "OUT", out_dir)
+        monkeypatch.setattr(assembly, "everything", lambda: full_asm)
+        monkeypatch.setattr(assembly, "robot", lambda: robot_asm)
+        monkeypatch.setattr(bom, "PARTS_CSV", out_dir / "parts.csv")
+        monkeypatch.setattr(bom, "COMPONENTS_CSV", out_dir / "components.csv")
+        monkeypatch.setattr(bom, "FASTENERS_CSV", out_dir / "fasteners.csv")
+
+        export.write_part_files(drawings=False)
+
+        # 3. Verify exported STEP/DXF reamed & dowel bores using the exact test_part_files verifier.
+        with (out_dir / "parts.csv").open() as fh:
+            csv_rows = {r["id"]: r for r in csv.DictReader(fh)}
+        part_rows = [(p, csv_rows[p.id]) for p, _ in export._unique_parts(full_asm.parts)]
+        _verify_step_reamed_and_dowel_bores(part_rows, out_dir)
+
+        # 4. Run tools.bom end-to-end and return custom-part lines keyed by part ID + planned sticker total.
+        bom_lines = bom.build()
+        planned_sticker = bom.planned_cost(bom_lines, items_data).sticker
+        return {line.name.split()[0]: line for line in bom_lines if line.category == "custom parts"}, planned_sticker
+
+    # Test all 4 (locate_hip_pitch, locate_knee) combinations in a shared directory to also test L16 pruning!
+    shared_out = tmp_path / "out"
+    for hp, kn, expect_l16 in (
+        (True, False, True),
+        (False, True, True),
+        (True, True, False),
+        (False, False, False),
+    ):
+        custom, planned_sticker = _run_combo(
+            out_dir=shared_out,
+            locate_hip_pitch=hp,
+            locate_knee=kn,
+            locate_ankle_pitch=(hp and not kn),
+            locate_rs00=(not hp and kn),
+            seed_stale=(not expect_l16),
+        )
+        if expect_l16:
+            assert "L16" in custom, (hp, kn)
+            assert custom["L16"].order == 4 and custom["L16"].vendor == "JLCCNC"
+            assert custom["L16"].unit == 11.0 and custom["L16"].qty == 2
+            assert custom["L05"].qty == 2
+            assert (shared_out / "step" / "L16_L.step").exists()
+            assert (shared_out / "step" / "L16_R.step").exists()
+            assert (shared_out / "drawings" / "L16.pdf").exists()
+        else:
+            assert "L16" not in custom, (hp, kn)
+            assert custom["L05"].qty == 4
+            if not hp and not kn:
+                assert planned_sticker == pytest.approx(nominal_planned_sticker, abs=1e-6)
+            # CARBON-R16-3: stale L16 STEP, PDF, and PNG must all be pruned!
+            assert not (shared_out / "step" / "L16_L.step").exists()
+            assert not (shared_out / "step" / "L16_R.step").exists()
+            assert not (shared_out / "drawings" / "L16.pdf").exists()
+            assert not (shared_out / "drawings" / "L16.png").exists()

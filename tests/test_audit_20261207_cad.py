@@ -4103,5 +4103,346 @@ def test_r15_no_loctite_243_on_printed_parts_and_r14_guards() -> None:
     assert any(j.name == "left_elbow" for j in ARM_JOINTS)
 
 
+def test_r17_printed_part_screw_bearing_stress_and_require_washer_guards() -> None:
+    """NEON-R16-1 / CARBON-R16-1 / OPUS-R16-1: mirror the plywood leg-hanger bearing rule across EVERY numeric-torque
+    screw stack bearing on printed PA6-CF / PETG / MJF PA12 across assembly.everything(), and verify `require_washer`
+    guards on screw_fit / socket_head / output_screw."""
+    import math
+
+    from cad import assembly, bench
+    from spec.actuators import RS02, RS03
+
+    # 1. General printed-part bearing-stress audit across assembly.everything().
+    everything = assembly.everything()
+    parts = {p.id: p for p in everything.parts}
+    iso4762_dk = {"M2": 3.8, "M2.5": 4.5, "M3": 5.5, "M4": 7.0, "M5": 8.5, "M6": 10.0, "M8": 13.0}
+    alu_head_seated_over_print = {
+        "flat bar to X02",
+        "X14 through X16 and X11 to the RS02 output",
+    }
+    checked_print_stacks: set[str] = set()
+    checked_mjf_stacks: set[str] = set()
+
+    for f in everything.fasteners:
+        if not isinstance(f.torque_nm, (int, float)):
+            continue
+        pids = set(assembly.PART_ID.findall(f.use))
+        if f.on:
+            pids.add(f.on)
+        plastic_parts = [parts[pid] for pid in sorted(pids) if pid in parts and parts[pid].process in ("print", "mjf")]
+        if not plastic_parts:
+            continue
+        assert isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "screw", (f.use, f.spec)
+        thread = f.spec.thread
+        d_m = b.thread_diameter(thread) / 1000.0
+        preload_strip = float(f.torque_nm) / (b.NUT_FACTOR_STRIP * d_m)
+        preload_dry = float(f.torque_nm) / (b.NUT_FACTOR_CLAMP * d_m)
+
+        if f.use in alu_head_seated_over_print:
+            if f.use == "X14 through X16 and X11 to the RS02 output":
+                # Aluminum X16 (Ø64 mm) distributes load across full printed X11 disc (Ø32.5 mm minus 6x Ø4.5 mm holes).
+                x11_od = bench.ADAPTERS["RS02"].output_od
+                x11_area = math.pi / 4.0 * (x11_od**2 - 6 * b.SCREWS["M4"].clearance**2)
+                assert (6 * preload_strip) / x11_area < 15.0
+            continue
+
+        hole_d = b.SCREWS[thread].clearance
+        outer_d = b.WASHER_OD[thread] if f.spec.washers >= 1 else (f.spec.head_dia or iso4762_dk[thread])
+        bearing_area = math.pi / 4.0 * (outer_d**2 - hole_d**2)
+        stress_strip_mpa = preload_strip / bearing_area
+        stress_dry_mpa = preload_dry / bearing_area
+
+        if any(p.process == "print" for p in plastic_parts):
+            checked_print_stacks.add(f.use)
+            assert f.spec.washers >= 1, (
+                f"{f.use}: numeric-torque screw bearing on printed plastic must sit on a DIN 125 washer ({f.spec})"
+            )
+            assert stress_strip_mpa <= 30.0, (
+                f"{f.use}: printed PA6-CF/PETG bearing stress {stress_strip_mpa:.1f} MPa > 30.0 MPa at K=0.14 ({f.spec})"
+            )
+            assert stress_dry_mpa <= 25.0, (
+                f"{f.use}: printed PA6-CF/PETG bearing stress {stress_dry_mpa:.1f} MPa > 25.0 MPa at K=0.20 ({f.spec})"
+            )
+            # Counterfactual: dropping the washer would push bearing stress well above the 30 MPa PA6-CF limit.
+            bare_area = math.pi / 4.0 * (iso4762_dk[thread] ** 2 - hole_d**2)
+            assert preload_strip / bare_area > 30.0, f"{f.use}: expected bare head to exceed 30 MPa"
+        else:
+            checked_mjf_stacks.add(f.use)
+            assert f.threadlocker == "none", f"{f.use}: MJF PA12 numeric-torque joint must be dry"
+            assert stress_dry_mpa <= 46.0, (
+                f"{f.use}: MJF PA12 dry bearing stress {stress_dry_mpa:.1f} MPa > 46.0 MPa ({f.spec})"
+            )
+
+    assert checked_print_stacks == {
+        "X02 to the RS03 output",
+        "X02 through X11 to the RS02 output",
+        "X02 through X10 to the RS06 output",
+        "X02 to X12",
+    }
+    assert checked_mjf_stacks == {"RealSense D435i to H02", "H04 to H02"}
+
+    # 2. Structural require_washer guards on screw_fit, socket_head, and output_screw.
+    # Bare M4x12 has +0.8 mm longer engagement on grip=6.2/depth=6.85, so require_washer=True must force washer=True.
+    bare_len, bare_w = b.screw_fit("M4", bench.OUTPUT_FLOOR, bench.X12_SCREW_ROOM, True, stack_tol=bench.PRINT_TOL)
+    req_len, req_w = b.screw_fit(
+        "M4", bench.OUTPUT_FLOOR, bench.X12_SCREW_ROOM, True, stack_tol=bench.PRINT_TOL, require_washer=True
+    )
+    assert bare_len == 12 and bare_w is False
+    assert req_len == 12 and req_w is True
+
+    spec_req = b.socket_head("M4", bench.OUTPUT_FLOOR, bench.X12_SCREW_ROOM, stack_tol=bench.PRINT_TOL, require_washer=True)
+    assert spec_req.washers == 1 and "DIN 125 washer" in spec_req
+
+    rs02_req = b.output_screw(
+        RS02,
+        bench.OUTPUT_FLOOR + bench.RS02_SPACER_T,
+        stack_tol=2 * bench.PRINT_TOL,
+        sort_length=True,
+        torque_nm=bench.BENCH_OUTPUT_TORQUE,
+        max_strip_ratio=0.50,
+        require_washer=True,
+    )
+    assert rs02_req.washers == 1 and rs02_req.length == 16 and "DIN 125 washer" in rs02_req
+
+    for bad_call in (
+        lambda: b.screw_fit("M4", 6.2, 6.85, False, require_washer=True),
+        lambda: b.screw_fit("M4", 6.2, 6.85, True, require_washer=1),  # type: ignore[arg-type]
+        lambda: b.screw_fit("M4", 6.2, 6.85, 1),  # type: ignore[arg-type]
+        lambda: b.screw_fit("M2.5", 3.0, 6.0, True, require_washer=True),
+        lambda: b.socket_head("M4", 6.2, 6.85, seat=7.6, require_washer=True),
+        lambda: b.socket_head("M4", 6.2, 6.85, require_washer="yes"),  # type: ignore[arg-type]
+        lambda: b.output_screw(RS03, 6.2, counterbore=True, require_washer=True),
+        lambda: b.output_screw(RS03, 6.2, require_washer=1),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(ValueError):
+            bad_call()
+
+
+def test_r17_render_callouts_part_fastener_validation_fab_solid_and_stale_prune(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NEON-R16-3 / CARBON-R16-3 / CARBON-R16-4:
+    1. render._extract_callout_rows() fails closed on missing slots, free holes, located pilots, 3-pin circles,
+       and declared H7 reamed pilots, and enforces coaxial + coplanar 3-pin matching (preventing orthogonal H7 hijacking).
+    2. Part.tolerance_tier and Fastener.(spec, use, sided, loose, order, on) enforce strict constructor validation.
+    3. Part.fab_solid verifies locating-slot and free-hole counts even when d in part.reamed (L01/L02).
+    4. export.write_part_files() prunes stale .step and .png files alongside .dxf and .pdf."""
+    import math
+    from dataclasses import replace
+
+    import cadquery as cq
+
+    from cad import assembly, export, leg
+    from cad.lib.part import Assembly, Fastener, Part
+    from cad.lib.render import _extract_callout_rows
+
+    box = b.box((-25.0, -25.0, 0.0), (25.0, 25.0, 10.0))
+
+    # 1a. _extract_callout_rows() must fail closed on missing located, 3-pin, and reamed features (never emit "(0x)").
+    for broken_part, pat in (
+        (Part("Z1", "Missing located slot", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=True), "locating slot"),
+        (Part("Z2", "Missing 3-pin circle", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False), "3-pin dowel circle"),
+        (Part("Z3", "Missing H7 bore", "base", box, "6061-T6", "cnc", reamed=(19.0,)), "19 H7 reamed bore"),
+    ):
+        with pytest.raises(ValueError, match=pat):
+            _extract_callout_rows(broken_part, box)
+
+    # Located solid with slot only (no free hole) -> fails closed on missing free hole.
+    slot_w = b.LOCATING_SLOT_WIDTH[4.0][0]
+    p0 = (12.0, 0.0)
+    p1 = (-6.0, 12.0 * math.sqrt(3.0) / 2.0)
+    p2 = (-6.0, -12.0 * math.sqrt(3.0) / 2.0)
+    slot_plane = cq.Plane(origin=(p1[0], p1[1], -0.5), xDir=(p0[0] - p1[0], p0[1] - p1[1], 0.0), normal=(0, 0, 1))
+    slot_cut = cq.Workplane(slot_plane).slot2D(b.LOCATING_SLOT + slot_w, slot_w).extrude(11.0).val()
+    with_slot_only = b.cut(box, [slot_cut, b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8)])
+    with pytest.raises(ValueError, match="free pin hole"):
+        _extract_callout_rows(
+            Part("Z4", "Missing free", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=True),
+            with_slot_only,
+        )
+    # Located solid with slot + free hole, missing round pilot -> fails closed on missing round pilot.
+    with_slot_and_free = b.cut(box, [slot_cut, b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0 + b.FREE_PIN_OPEN)])
+    with pytest.raises(ValueError, match="round dowel pilot"):
+        _extract_callout_rows(
+            Part("Z5", "Missing round pilot", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=True),
+            with_slot_and_free,
+        )
+    # Located solid with 2 locating slots when n_loc == 1 (1 round pilot, 1 free hole) -> fails closed on slot count!
+    extra_slot_plane = cq.Plane(origin=(0.0, 16.0, -0.5), xDir=(1.0, 0.0, 0.0), normal=(0, 0, 1))
+    extra_slot_cut = cq.Workplane(extra_slot_plane).slot2D(b.LOCATING_SLOT + slot_w, slot_w).extrude(11.0).val()
+    with_extra_slot = b.cut(
+        box,
+        [slot_cut, extra_slot_cut, b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8), b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0 + b.FREE_PIN_OPEN)],
+    )
+    with pytest.raises(ValueError, match="locating slot"):
+        _extract_callout_rows(
+            Part("Z5B", "Extra locating slot", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=True),
+            with_extra_slot,
+        )
+
+    # 1b. CARBON-R16-4: stepped block with vertical PCD 24.0 mm 3-pin pilots (z=0..10) + orthogonal horizontal 8 mm-deep
+    #     4 H7 zero-pin pilot at (-6, 0, 23) whose 3D Euclidean distance to p1 & p2 equals the 20.785 mm equilateral chord.
+    stepped = b.union([box, b.box((-10.0, -10.0, 10.0), (-2.0, 10.0, 28.0))])
+    # Cut orthogonal horizontal bore FIRST so it precedes p0 in B-Rep face iteration order!
+    stepped_fab = b.cut(
+        stepped,
+        [
+            b.cylinder((-10.5, 0.0, 23.0), (-1.5, 0.0, 23.0), 3.8),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8),
+        ],
+    )
+    stepped_part = Part(
+        "Z6",
+        "Stepped 3-pin plus orthogonal H7",
+        "base",
+        stepped,
+        "6061-T6",
+        "cnc",
+        reamed=(4.0,),
+        dowel_fit=(4.0,),
+        dowel_located=False,
+    )
+    rows = {r[0]: r for r in _extract_callout_rows(stepped_part, stepped_fab)}
+    assert "3-pin dowel pilots (3x)" in rows and "PCD 24.00 mm" in rows["3-pin dowel pilots (3x)"][1]
+    assert "4 H7 zero-pin pilot (1x)" in rows
+    assert "depth 8 mm" in rows["4 H7 zero-pin pilot (1x)"][1]
+    assert "(-6.0, 0.0, 23.0)" in rows["4 H7 zero-pin pilot (1x)"][2]
+
+    # Orthogonal-axis coplanar decoy (p1, p2 along Z at z=5 + horizontal X-axis bore centered at p0=(12, 0, 5)):
+    # 0.0 mm axial offset & 20.785 mm equilateral in XY -> ONLY the axis-parallelism guard catches it!
+    ortho_coplanar_solid = b.union([b.box((-15.0, -16.0, 0.0), (4.0, 16.0, 10.0)), b.box((8.0, -6.0, 0.0), (16.0, 6.0, 10.0))])
+    ortho_coplanar_fab = b.cut(
+        ortho_coplanar_solid,
+        [
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+            b.cylinder((7.5, 0.0, 5.0), (16.5, 0.0, 5.0), 3.8),
+        ],
+    )
+    with pytest.raises(ValueError, match="3-pin dowel circle"):
+        _extract_callout_rows(
+            Part("Z6B", "Orthogonal coplanar decoy", "base", ortho_coplanar_solid, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False),
+            ortho_coplanar_fab,
+        )
+
+    # Parallel-axis but non-coplanar decoy (p1, p2 along Z at z=5 + Z-axis bore at p0 XY=(12, 0) lifted to z=18..28):
+    # parallel axes & 20.785 mm equilateral in XY, 18.0 mm axial offset -> ONLY the coplanarity guard catches it!
+    lifted_step = b.union([box, b.box((6.0, -6.0, 10.0), (18.0, 6.0, 28.0))])
+    non_coplanar_fab = b.cut(
+        lifted_step,
+        [
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+            b.cylinder((*p0, 18.0), (*p0, 28.5), 3.8),
+        ],
+    )
+    with pytest.raises(ValueError, match="3-pin dowel circle"):
+        _extract_callout_rows(
+            Part("Z7", "Non-coplanar 3-pin", "base", lifted_step, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False),
+            non_coplanar_fab,
+        )
+
+    # Declared 4 H7 reamed bore missing among leftover pilots when 4.0 is also in dowel_fit -> raises ValueError.
+    only_3pin_fab = b.cut(
+        box,
+        [
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+        ],
+    )
+    with pytest.raises(ValueError, match="4 H7 reamed bore missing"):
+        _extract_callout_rows(stepped_part, only_3pin_fab)
+
+    # 2. Constructor validation on Part.tolerance_tier and Fastener.(spec, use, sided, loose, order, on).
+    for ok_tier in ("", "±0.02 mm", "±0.05 mm", "±0.10 mm"):
+        Part("Z8", "Valid tier", "base", box, "6061-T6", "cnc", tolerance_tier=ok_tier)
+    for bad_tier in ("bogus", "±0.50 mm", "0.02 mm", None, 0.02):
+        with pytest.raises(ValueError, match="tolerance_tier"):
+            Part("Z8", "Bad tier", "base", box, "6061-T6", "cnc", tolerance_tier=bad_tier)  # type: ignore[arg-type]
+
+    valid_screw = b.socket_head("M4", 5.0, 8.0)
+    for ok_order in (None, 1, 2, 3, 4):
+        Fastener(valid_screw, 1, "valid use", order=ok_order, torque_nm=1.3, threadlocker="Loctite 243")
+    for bad_fastener in (
+        lambda: Fastener("", 1, "valid use", torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener("   ", 1, "valid use", torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener(valid_screw, 1, "", torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener(valid_screw, 1, "   ", torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener(valid_screw, 1, 123, torque_nm=1.3, threadlocker="Loctite 243"),  # type: ignore[arg-type]
+        lambda: Fastener(valid_screw, 1, "valid", sided=1, torque_nm=1.3, threadlocker="Loctite 243"),  # type: ignore[arg-type]
+        lambda: Fastener(valid_screw, 1, "valid", loose=0, torque_nm=1.3, threadlocker="Loctite 243"),  # type: ignore[arg-type]
+        lambda: Fastener(valid_screw, 1, "valid", order=0, torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener(valid_screw, 1, "valid", order=5, torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener(valid_screw, 1, "valid", order=True, torque_nm=1.3, threadlocker="Loctite 243"),  # type: ignore[arg-type]
+        lambda: Fastener(valid_screw, 1, "valid", on="", torque_nm=1.3, threadlocker="Loctite 243"),
+        lambda: Fastener(valid_screw, 1, "valid", on="  ", torque_nm=1.3, threadlocker="Loctite 243"),
+    ):
+        with pytest.raises(ValueError):
+            bad_fastener()
+
+    # 3. CARBON-R16-4: Part.fab_solid checks locating slots & free holes even when d in part.reamed (L01/L02).
+    l01 = next(p for p in leg.hip_yaw_link().parts if p.id == "L01")
+    l02 = next(p for p in leg.hip_roll_link().parts if p.id == "L02")
+    with pytest.raises(ValueError, match="locating slot"):
+        _ = replace(l01, dowel_located=True).fab_solid
+    with pytest.raises(ValueError, match="locating slot"):
+        _ = replace(l02, dowel_located=(False, True)).fab_solid
+    l01_loc = next(p for p in leg.hip_yaw_link(locate_hip_yaw=True).parts if p.id == "L01")
+    assert l01_loc.fab_solid.isValid()
+    with pytest.raises(ValueError, match="expected at least 4 full-circle bores"):
+        _ = replace(l01_loc, dowel_located=False).fab_solid
+    # Solid with 4 round 4 mm bores (passes min_counts={4.0: 4}) plus a stray locating slot -> rejected when located=False.
+    four_round_plus_slot = b.cut(
+        box,
+        [
+            slot_cut,
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 4.0),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0),
+            b.cylinder((0.0, 0.0, -0.5), (0.0, 0.0, 10.5), 4.0),
+            b.cylinder((0.0, -18.0, -0.5), (0.0, -18.0, 10.5), 4.0),
+        ],
+    )
+    with pytest.raises(ValueError, match="expected 0 locating slot"):
+        _ = Part(
+            "Z9A", "Stray slot", "base", four_round_plus_slot, "6061-T6", "cnc", reamed=(4.0,), dowel_fit=(4.0,), dowel_located=False
+        ).fab_solid
+    # Solid with 1 round 4 mm + 1 locating slot but NO free 4.2 mm hole -> fails closed in fab_solid.
+    slot_no_free = b.cut(box, [slot_cut, b.cylinder((*p0, -0.5), (*p0, 10.5), 4.0)])
+    with pytest.raises(ValueError, match="free pin hole"):
+        _ = Part("Z9", "Slot no free", "base", slot_no_free, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=True).fab_solid
+
+    # 4. CARBON-R16-3: write_part_files() prunes stale .step, .png, .dxf, and .pdf files cleanly.
+    mini_out = tmp_path / "mini_out"
+    (mini_out / "step").mkdir(parents=True)
+    (mini_out / "dxf").mkdir(parents=True)
+    (mini_out / "drawings").mkdir(parents=True)
+    (mini_out / "step" / "L16_L.step").write_text("STALE")
+    (mini_out / "step" / "L16_R.step").write_text("STALE")
+    (mini_out / "dxf" / "L16_L.dxf").write_text("STALE")
+    (mini_out / "drawings" / "L16.pdf").write_bytes(b"STALE")
+    (mini_out / "drawings" / "L16.png").write_bytes(b"STALE")
+    (mini_out / "drawings" / "Z9.png").write_bytes(b"KEEP_ACTIVE")
+
+    mini_part = Part("Z9", "Mini part", "base", box, "6061-T6", "cnc", sided=False)
+    mini_asm = Assembly(parts=[mini_part])
+    monkeypatch.setattr(export, "OUT", mini_out)
+    monkeypatch.setattr(assembly, "everything", lambda: mini_asm)
+    monkeypatch.setattr(assembly, "robot", lambda: mini_asm)
+    export.write_part_files(drawings=False)
+
+    assert (mini_out / "step" / "Z9.step").exists()
+    assert not (mini_out / "step" / "L16_L.step").exists()
+    assert not (mini_out / "step" / "L16_R.step").exists()
+    assert not (mini_out / "dxf" / "L16_L.dxf").exists()
+    assert not (mini_out / "drawings" / "L16.pdf").exists()
+    assert not (mini_out / "drawings" / "L16.png").exists()
+    assert (mini_out / "drawings" / "Z9.png").read_bytes() == b"KEEP_ACTIVE"
+
+
+
+
 
 

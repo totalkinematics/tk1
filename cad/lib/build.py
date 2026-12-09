@@ -291,13 +291,25 @@ def screw_fit(
     stack_tol: float = 0.0,
     min_full_pitches: float | None = None,
     sort_length: bool = False,
+    require_washer: bool = False,
 ) -> tuple[int, bool]:
     """Longest standard screw, with or without a washer, that grips `grip`, stops BOTTOM_CLEARANCE short of a blind hole
     at nominal, cannot bottom at the longest js15 screw on the thinnest stack (`stack_tol`), and retains at least
-    `min_full_pitches` full thread pitches past ISO 4753's `POINT_PITCHES` chamfer on the thickest stack (CARBON-R7-1)."""
+    `min_full_pitches` full thread pitches past ISO 4753's `POINT_PITCHES` chamfer on the thickest stack (CARBON-R7-1).
+    Pass `require_washer=True` when the head bears on printed plastic or another low-bearing-strength surface so a DIN 125
+    washer cannot be silently dropped for extra thread engagement."""
     _check_thread(thread)
+    if not isinstance(washer_allowed, bool):
+        raise ValueError(f"washer_allowed must be bool, got {washer_allowed!r}")
     if not isinstance(sort_length, bool):
         raise ValueError(f"sort_length must be bool, got {sort_length!r}")
+    if not isinstance(require_washer, bool):
+        raise ValueError(f"require_washer must be bool, got {require_washer!r}")
+    if require_washer:
+        if not washer_allowed:
+            raise ValueError(f"{thread}: require_washer=True conflicts with washer_allowed=False")
+        if thread not in WASHER_THICKNESS:
+            raise ValueError(f"{thread}: no DIN 125 washer defined for require_washer=True")
     grip = _check_finite("grip", grip, non_negative=True)
     depth = _check_finite("depth", depth, positive=True)
     min_engagement_diameters = _check_finite(
@@ -312,7 +324,10 @@ def screw_fit(
     best: tuple[float, int, bool] | None = None
     nominal_hits: list[tuple[float, int, float]] = []
     bottom_ok: list[tuple[float, int, float, float]] = []
-    washer_options = (False, True) if (washer_allowed and thread in WASHER_THICKNESS) else (False,)
+    if require_washer:
+        washer_options: tuple[bool, ...] = (True,)
+    else:
+        washer_options = (False, True) if (washer_allowed and thread in WASHER_THICKNESS) else (False,)
     for washer in washer_options:
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
         tol = stack_tol + (WASHER_TOL[thread] if washer else 0.0)
@@ -494,10 +509,13 @@ def socket_head(
     head_dia: float | None = None,
     min_full_pitches: float | None = None,
     sort_length: bool = False,
+    require_washer: bool = False,
 ) -> FastenerSpec:
     """`seat` is the diameter the head sits in, a counterbore's, or None for an open face. A washer is offered only
-    where it fits the seat."""
+    where it fits the seat; pass `require_washer=True` when the head bears on printed plastic."""
     _check_thread(thread)
+    if not isinstance(require_washer, bool):
+        raise ValueError(f"require_washer must be bool, got {require_washer!r}")
     if seat is not None:
         seat = _check_finite("seat", seat, positive=True)
     if head_dia is not None:
@@ -511,6 +529,7 @@ def socket_head(
         stack_tol=stack_tol,
         min_full_pitches=min_full_pitches,
         sort_length=sort_length,
+        require_washer=require_washer,
     )
     if head_dia is not None:
         base = f"Small-head {thread}x{length} socket head, alloy steel (dk {head_dia:g} mm)"
@@ -1559,15 +1578,19 @@ def output_screw(
     sort_length: bool = False,
     torque_nm: float | None = None,
     max_strip_ratio: float | None = None,
+    require_washer: bool = False,
 ) -> FastenerSpec:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
-    Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. `depth` is the thread it is
+    Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. Pass `require_washer=True` when
+    the screw head bears on printed plastic (fails closed if combined with `counterbore=True`). `depth` is the thread it is
     sized to. By default that is the output bolts' `least_depth`, so the screw is legal at the vendor STEP's shallower
     thread as well as the drawing's, as spec.actuators asks; falling back to the deeper drawing depth requires an
     explicit `allow_drawing_depth=True` at the call site (Audit 2026-12-07, tk1-spec-cad-15). For EVERY actuator
     (`OUTPUT_TORQUE_DEFAULTS`), `torque_nm` and `max_strip_ratio` enforce worst-case full-thread engagement at
     `nut_factor("socket", "strip")` so preload stays <= `max_strip_ratio` of conservative 6061-T6 strip load
     (OPUS-R9-1, NEON-R10-1, CARBON-R10-2, OPUS-R10-2, OPUS-R11-2)."""
+    if not isinstance(require_washer, bool):
+        raise ValueError(f"require_washer must be bool, got {require_washer!r}")
     min_d, eff_stack_tol, eff_min_pitches, eff_sort_length = _output_strip_params(
         actuator,
         stack_tol=stack_tol,
@@ -1596,6 +1619,7 @@ def output_screw(
             head_dia=head_dia,
             min_full_pitches=eff_min_pitches,
             sort_length=eff_sort_length,
+            require_washer=require_washer,
         )
 
     if depth is not None:
@@ -1925,6 +1949,87 @@ def plug_bores(
             f"plug_bores: invalid result ({len(result.Solids())} solids, valid={result.isValid()})"
         )
     return result
+
+
+def verify_located_dowel_features(solid: cq.Shape, loc_counts: Mapping[float, int]) -> None:
+    """Verify `solid` contains exact locating-slot (paired 180° concave half-arcs at `LOCATING_SLOT_WIDTH[d][0]`
+    separated perpendicularly by `LOCATING_SLOT`) and opened free-hole (`d + FREE_PIN_OPEN`) counts for every
+    dowel diameter `d` with `loc_counts[d] > 0`, and zero locating slots for any `d` with `loc_counts[d] == 0`
+    (CARBON-R16-4)."""
+    if not loc_counts:
+        return
+    targets: dict[float, int] = {}
+    for k, v in loc_counts.items():
+        kf = _check_finite("loc_counts key", k, positive=True)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError(f"verify_located_dowel_features: count for {kf:g} mm must be a non-negative int, got {v!r}")
+        if kf not in LOCATING_SLOT_WIDTH:
+            raise ValueError(f"verify_located_dowel_features: no locating slot width defined for {kf:g} mm")
+        targets[kf] = v
+
+    free_counts: dict[float, int] = {t: 0 for t in targets}
+    slot_halves: dict[float, list[tuple[np.ndarray, np.ndarray, float]]] = {t: [] for t in targets}
+    for face in solid.Faces():
+        surf = BRepAdaptor_Surface(face.wrapped)
+        if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
+            continue
+        span = abs(surf.LastUParameter() - surf.FirstUParameter())
+        cyl = surf.Cylinder()
+        dia = 2.0 * cyl.Radius()
+        v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+        loc = cyl.Axis().Location()
+        axis = cyl.Axis().Direction()
+        origin = np.array([loc.X(), loc.Y(), loc.Z()], dtype=float)
+        direction = np.array([axis.X(), axis.Y(), axis.Z()], dtype=float)
+        p0 = origin + direction * v0
+        p1 = origin + direction * v1
+        if span >= 2.0 * math.pi - 1e-2:
+            free_hit = next((t for t in targets if abs(dia - (t + FREE_PIN_OPEN)) < 0.01), None)
+            if free_hit is not None:
+                free_counts[free_hit] += 1
+        elif abs(span - math.pi) < 0.1:
+            slot_hit = next((t for t in targets if abs(dia - LOCATING_SLOT_WIDTH[t][0]) < 0.005), None)
+            if slot_hit is not None:
+                mid = 0.5 * (p0 + p1)
+                height = float(np.linalg.norm(p1 - p0))
+                unit_axis = (p1 - p0) / height
+                slot_halves[slot_hit].append((mid, unit_axis, height))
+
+    for t, want in targets.items():
+        halves = slot_halves[t]
+        used: set[int] = set()
+        slot_count = 0
+        for i in range(len(halves)):
+            if i in used:
+                continue
+            mid_i, ax_i, h_i = halves[i]
+            for j in range(i + 1, len(halves)):
+                if j in used:
+                    continue
+                mid_j, ax_j, h_j = halves[j]
+                if abs(float(ax_i @ ax_j)) < 0.999 or abs(h_i - h_j) > 0.05:
+                    continue
+                delta = mid_j - mid_i
+                axial_off = float(delta @ ax_i)
+                if abs(axial_off) > 0.05:
+                    continue
+                perp = delta - axial_off * ax_i
+                sep = float(np.linalg.norm(perp))
+                if abs(sep - LOCATING_SLOT) < 0.02:
+                    used.update((i, j))
+                    slot_count += 1
+                    break
+        if slot_count != want or len(halves) != 2 * want:
+            raise ValueError(
+                f"verify_located_dowel_features: for {t:g} mm expected {want} locating slot(s) "
+                f"({2 * want} half-arcs at {LOCATING_SLOT_WIDTH[t][0]:.3f} mm), found {slot_count} slot(s) "
+                f"({len(halves)} half-arcs)"
+            )
+        if want > 0 and free_counts[t] != want:
+            raise ValueError(
+                f"verify_located_dowel_features: for {t:g} mm expected {want} free pin hole(s) "
+                f"at {t + FREE_PIN_OPEN:g} mm, found {free_counts[t]}"
+            )
 
 
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}

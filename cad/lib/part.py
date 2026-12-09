@@ -19,6 +19,7 @@ from cad.lib.build import (
     _check_finite,
     plug_bores,
     undersize_bores,
+    verify_located_dowel_features,
 )
 from cad.lib.fastener_mass import spec_kind
 from cad.lib.sheet import SheetSpec
@@ -38,6 +39,8 @@ DENSITY_KG_PER_MM3: dict[str, float] = {
 
 Process = Literal["cnc", "laser", "sheet", "mjf", "print", "stock"]
 _VALID_PROCESSES = ("cnc", "laser", "sheet", "mjf", "print", "stock")
+_VALID_TOLERANCE_TIERS = ("", "±0.02 mm", "±0.05 mm", "±0.10 mm")
+_VALID_ORDERS = (1, 2, 3, 4)
 TorquePolicy = float | Literal["snug", "finger", "n/a"]
 ThreadlockerPolicy = Literal["Loctite 243", "Loctite 222", "Loctite 603", "none"]
 _VALID_TORQUE_MODES = ("snug", "finger", "n/a")
@@ -139,6 +142,10 @@ class Part:
             for r in self.critical_callouts
         ):
             raise ValueError(f"{self.id}: Part.critical_callouts must be tuple[tuple[str, str, str], ...]")
+        if not isinstance(self.tolerance_tier, str) or self.tolerance_tier not in _VALID_TOLERANCE_TIERS:
+            raise ValueError(
+                f"{self.id}: Part.tolerance_tier must be one of {_VALID_TOLERANCE_TIERS}, got {self.tolerance_tier!r}"
+            )
         if isinstance(self.dowel_located, bool):
             flags = (self.dowel_located,) * len(self.dowel_fit)
         elif (
@@ -200,17 +207,23 @@ class Part:
         if not targets:
             return solid
         dowel_bores: Counter[float] = Counter()
+        loc_counts: dict[float, int] = {d: 0 for d in set(self.dowel_fit)}
         for d, loc in zip(self.dowel_fit, self.dowel_located_flags, strict=True):
             dowel_bores[d] += 1 if loc else 3
+            if loc:
+                loc_counts[d] += 1
         expected_counts = {d: n for d, n in dowel_bores.items() if d not in self.reamed}
         min_counts = {d: n + 1 for d, n in dowel_bores.items() if d in self.reamed}
-        return undersize_bores(
+        result = undersize_bores(
             solid,
             targets,
             REAM_STOCK,
             expected_counts=expected_counts or None,
             min_counts=min_counts or None,
         )
+        if loc_counts:
+            verify_located_dowel_features(solid, loc_counts)
+        return result
 
     @property
     def mass(self) -> float:
@@ -273,6 +286,20 @@ class Fastener:
     """Explicit threadlocker / retaining compound policy ('Loctite 243', 'Loctite 222', 'Loctite 603', or 'none'; OPUS-R12-2)."""
 
     def __post_init__(self) -> None:
+        if not isinstance(self.spec, str) or not self.spec.strip():
+            raise ValueError(f"Fastener.spec must be a non-empty str, got {self.spec!r}")
+        if not isinstance(self.use, str) or not self.use.strip():
+            raise ValueError(f"Fastener.use must be a non-empty str, got {self.use!r}")
+        if not isinstance(self.sided, bool):
+            raise ValueError(f"Fastener.sided must be bool, got {self.sided!r} ({self.use!r})")
+        if not isinstance(self.loose, bool):
+            raise ValueError(f"Fastener.loose must be bool, got {self.loose!r} ({self.use!r})")
+        if self.order is not None and (
+            isinstance(self.order, bool) or not isinstance(self.order, int) or self.order not in _VALID_ORDERS
+        ):
+            raise ValueError(f"Fastener.order must be None or one of {_VALID_ORDERS}, got {self.order!r} ({self.use!r})")
+        if self.on is not None and (not isinstance(self.on, str) or not self.on.strip()):
+            raise ValueError(f"Fastener.on must be None or a non-empty str, got {self.on!r} ({self.use!r})")
         if isinstance(self.count, bool) or not isinstance(self.count, int) or self.count <= 0:
             raise ValueError(f"Fastener.count must be a positive int, got {self.count!r} ({self.use!r})")
         if isinstance(self.torque_nm, bool):

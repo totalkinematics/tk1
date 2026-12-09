@@ -579,17 +579,36 @@ def _full_hole_diameters(solid) -> list[float]:
     return found
 
 
-def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
-    """NEON-R4-2 & CARBON-R4-1: every exported .step file for a part with H7 reamed or round F7 dowel holes must
-    carry the exact REAM_STOCK (-0.2 mm) undersize pilot diameters (3.8 / 2.8 / 18.8 mm) matching parts.csv and .dxf,
-    with zero un-undersized nominal H7/F7 round bores."""
+def _slot_arc_count(shape, slot_nom: float) -> int:
+    """Count concave ~180° cylindrical end-arcs of diameter `slot_nom` in `shape`."""
+    import math
+
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    count = 0
+    for face in shape.Faces():
+        surf = BRepAdaptor_Surface(face.wrapped)
+        if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
+            continue
+        span = abs(surf.LastUParameter() - surf.FirstUParameter())
+        if abs(span - math.pi) < 0.1 and abs(2.0 * surf.Cylinder().Radius() - slot_nom) < 0.005:
+            count += 1
+    return count
+
+
+def _verify_step_reamed_and_dowel_bores(part_rows, out_dir: Path) -> None:
+    """Verify every exported .step/.dxf file for reamed or dowelled parts matches `fab_solid` pilots, match-drill
+    omissions, and per-circle locating slots/free holes (handles both default and C3 `locate_*` fallback builds)."""
     import cadquery as cq
 
     from cad.lib import build as b
 
     checked_cnc = set()
     checked_match_drill = set()
-    for part, row in parts:
+    all_ids = {part.id for part, _ in part_rows}
+    for part, row in part_rows:
         targets = tuple(sorted(set((*part.reamed, *part.dowel_fit) if part.process == "cnc" else part.reamed)))
         omitted = () if part.process == "cnc" else tuple(sorted(set(part.dowel_fit)))
         if not targets and not omitted:
@@ -604,9 +623,22 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
         }
         assert all(count > 0 for count in expected_pilots.values()), f"{part.id}: missing nominal bores {expected_pilots}"
         for o in omitted:
-            assert sum(1 for d in orig_holes if abs(d - o) < 0.01) >= 3, (
-                f"{part.id}: assembled solid missing 3x nominal {o:g} mm dowel bores"
+            o_flags = [loc for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == o]
+            n_loc = sum(1 for f in o_flags if f)
+            n_3pin = sum(1 for f in o_flags if not f)
+            want_round = n_loc + 3 * n_3pin
+            assert sum(1 for d in orig_holes if abs(d - o) < 0.01) >= want_round, (
+                f"{part.id}: assembled solid missing {want_round}x nominal {o:g} mm dowel bores"
             )
+            if n_loc > 0:
+                slot_nom, _ = b.LOCATING_SLOT_WIDTH[o]
+                free_dia = round(o + b.FREE_PIN_OPEN, 3)
+                assert sum(1 for d in orig_holes if abs(d - free_dia) < 0.01) == n_loc, (
+                    f"{part.id}: assembled solid missing {n_loc}x {free_dia:g} mm free pin hole"
+                )
+                assert _slot_arc_count(part.solid, slot_nom) == 2 * n_loc, (
+                    f"{part.id}: assembled solid missing {2 * n_loc}x {slot_nom:.3f} mm slot arcs"
+                )
         # Check live fab_solid matches expected pilots and omits laser/sheet match-drilled dowel bores
         fab_holes = _full_hole_diameters(part.fab_solid)
         for t in targets:
@@ -620,11 +652,20 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
             assert sum(1 for d in fab_holes if abs(d - o) < 0.01 or abs(d - pilot) < 0.01) == 0, (
                 f"{part.id}: fab_solid must omit match-drilled {o:g} mm dowel bores (found {sorted(fab_holes)})"
             )
-        # Check every committed .step file matches fab_solid pilots/omissions and any sibling .dxf
+            if any(loc for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == o):
+                slot_nom, _ = b.LOCATING_SLOT_WIDTH[o]
+                free_dia = round(o + b.FREE_PIN_OPEN, 3)
+                assert sum(1 for d in fab_holes if abs(d - free_dia) < 0.01) == 0, (
+                    f"{part.id}: fab_solid leaked match-drilled {free_dia:g} mm free hole"
+                )
+                assert _slot_arc_count(part.fab_solid, slot_nom) == 0, (
+                    f"{part.id}: fab_solid leaked match-drilled {slot_nom:.3f} mm locating slot"
+                )
+        # Check every exported .step file matches fab_solid pilots/omissions and any sibling .dxf
         step_files = [n for n in row["files"].split() if n.endswith(".step")]
         assert step_files, f"{part.id}: no STEP files listed"
         for name in step_files:
-            imported = cq.importers.importStep(str(export.OUT / "step" / name)).val()
+            imported = cq.importers.importStep(str(out_dir / "step" / name)).val()
             step_holes = _full_hole_diameters(imported)
             for t in targets:
                 pilot = round(t - REAM_STOCK, 3)
@@ -639,27 +680,36 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
                 assert sum(1 for d in step_holes if abs(d - o) < 0.01 or abs(d - pilot) < 0.01) == 0, (
                     f"{name}: STEP must omit match-drilled {o:g} mm dowel bores (found {sorted(step_holes)})"
                 )
-            # Located parts must preserve their finished locating slot width and opened free hole in STEP.
-            if part.dowel_fit and part.dowel_located:
-                for dia in set(part.dowel_fit):
+                if any(loc for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == o):
+                    slot_nom, _ = b.LOCATING_SLOT_WIDTH[o]
+                    free_dia = round(o + b.FREE_PIN_OPEN, 3)
+                    assert sum(1 for d in step_holes if abs(d - free_dia) < 0.01) == 0, (
+                        f"{name}: STEP leaked match-drilled {free_dia:g} mm free hole"
+                    )
+                    assert _slot_arc_count(imported, slot_nom) == 0, (
+                        f"{name}: STEP leaked match-drilled {slot_nom:.3f} mm locating slot"
+                    )
+            # Located CNC circles must preserve exact free-hole and locating-slot arc counts in STEP.
+            if part.process == "cnc" and part.dowel_fit:
+                for dia in sorted(set(part.dowel_fit)):
+                    n_loc = sum(
+                        1 for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == dia and loc
+                    )
+                    if n_loc == 0:
+                        continue
                     slot_nom, _ = b.LOCATING_SLOT_WIDTH[dia]
                     free_dia = round(dia + b.FREE_PIN_OPEN, 3)
-                    assert any(abs(d - free_dia) < 0.01 for d in step_holes), f"{name}: missing {free_dia} mm free hole"
-                    slot_arcs = []
-                    from OCP.BRepAdaptor import BRepAdaptor_Surface
-                    from OCP.GeomAbs import GeomAbs_Cylinder
-
-                    for face in imported.Faces():
-                        surf = BRepAdaptor_Surface(face.wrapped)
-                        if surf.GetType() == GeomAbs_Cylinder:
-                            r_dia = round(2.0 * surf.Cylinder().Radius(), 3)
-                            if abs(r_dia - slot_nom) < 0.005:
-                                slot_arcs.append(r_dia)
-                    assert len(slot_arcs) >= 2, f"{name}: missing {slot_nom:.3f} mm locating slot arcs in STEP"
+                    assert sum(1 for d in step_holes if abs(d - free_dia) < 0.01) == n_loc, (
+                        f"{name}: expected {n_loc}x {free_dia:g} mm free hole(s), found {sorted(step_holes)}"
+                    )
+                    slot_arcs = _slot_arc_count(imported, slot_nom)
+                    assert slot_arcs == 2 * n_loc, (
+                        f"{name}: expected {2 * n_loc}x {slot_nom:.3f} mm locating slot arcs in STEP, found {slot_arcs}"
+                    )
             # Sibling DXF (if present) must agree identically on pilot counts and omitted dowel holes.
             dxf_name = name.removesuffix(".step") + ".dxf"
             if dxf_name in row["files"].split():
-                space = ezdxf.readfile(export.OUT / "dxf" / dxf_name).modelspace()
+                space = ezdxf.readfile(out_dir / "dxf" / dxf_name).modelspace()
                 dxf_dias = [round(2.0 * c.dxf.radius, 3) for c in space.query("CIRCLE")]
                 for t in targets:
                     pilot = round(t - REAM_STOCK, 3)
@@ -671,8 +721,23 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
                     assert sum(1 for d in dxf_dias if abs(d - o) < 0.02 or abs(d - pilot) < 0.02) == 0, (
                         f"{dxf_name}: DXF must omit match-drilled {o:g} mm dowel bores (found {sorted(dxf_dias)})"
                     )
-    assert checked_cnc == {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L07", "L11", "L12", "L13"}
+                    if any(loc for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True) if d == o):
+                        free_dia = round(o + b.FREE_PIN_OPEN, 3)
+                        assert sum(1 for d in dxf_dias if abs(d - free_dia) < 0.02) == 0, (
+                            f"{dxf_name}: DXF leaked match-drilled {free_dia:g} mm free hole"
+                        )
+    expected_cnc = {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L07", "L11", "L12", "L13"}
+    if "L16" in all_ids:
+        expected_cnc.add("L16")
+    assert checked_cnc == expected_cnc
     assert checked_match_drill == {"L14", "W03", "W04", "W07"}
+
+
+def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
+    """NEON-R4-2 & CARBON-R4-1: every exported .step file for a part with H7 reamed or round F7 dowel holes must
+    carry the exact REAM_STOCK (-0.2 mm) undersize pilot diameters (3.8 / 2.8 / 18.8 mm) matching parts.csv and .dxf,
+    with zero un-undersized nominal H7/F7 round bores."""
+    _verify_step_reamed_and_dowel_bores(parts, export.OUT)
 
 
 def test_every_laser_hole_meets_vendor_minimum(parts) -> None:

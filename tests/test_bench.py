@@ -403,17 +403,16 @@ def test_x02_full_3d_brep_assembly_clearance_across_all_four_actuators() -> None
     m4_wash_d = b.WASHER_OD["M4"]  # 9.0 mm
     m4_wash_t = b.WASHER_THICKNESS["M4"]  # 0.8 mm
     for label, pts, spec in stacks:
-        has_washer = spec.washers > 0
-        wash_h = m4_wash_t if has_washer else 0.0
+        assert spec.washers == 1, f"{label}: printed X02 output screw must sit on a DIN 125 washer ({spec})"
+        wash_h = m4_wash_t
         for px, pz in pts:
             shank = b.cylinder((px, y_under + 0.02, pz), (px, y_output_seat - 0.02, pz), 4.0)
             assert x02.intersect(shank).Volume() < 1e-6, f"{label} shank at ({px:.2f}, {pz:.2f}) clashes with X02"
-            if has_washer:
-                washer = b.cylinder((px, y_output_seat + 0.01, pz), (px, y_output_seat + wash_h, pz), m4_wash_d)
-                assert x02.intersect(washer).Volume() < 1e-6, f"{label} washer at ({px:.2f}, {pz:.2f}) clashes with X02"
-                assert bar_drilled.intersect(washer).Volume() < 1e-6, (
-                    f"{label} washer at ({px:.2f}, {pz:.2f}) clashes with bar"
-                )
+            washer = b.cylinder((px, y_output_seat + 0.01, pz), (px, y_output_seat + wash_h, pz), m4_wash_d)
+            assert x02.intersect(washer).Volume() < 1e-6, f"{label} washer at ({px:.2f}, {pz:.2f}) clashes with X02"
+            assert bar_drilled.intersect(washer).Volume() < 1e-6, (
+                f"{label} washer at ({px:.2f}, {pz:.2f}) clashes with bar"
+            )
             head = b.cylinder(
                 (px, y_output_seat + wash_h + 0.01, pz), (px, y_output_seat + wash_h + m4_head_h, pz), m4_head_d
             )
@@ -422,14 +421,14 @@ def test_x02_full_3d_brep_assembly_clearance_across_all_four_actuators() -> None
                 f"{label} M4 head at ({px:.2f}, {pz:.2f}) clashes with seated bar"
             )
             # Straight-up insertion/driver corridor from y_output_seat past y_top (zero blind caps, full radial washer margin).
-            corridor_d = (m4_wash_d if has_washer else m4_head_d) + 0.6
+            corridor_d = m4_wash_d + 0.6
             corridor = b.cylinder((px, y_output_seat + 0.02, pz), (px, y_top + 10.0, pz), corridor_d)
             assert x02.intersect(corridor).Volume() < 1e-6, (
                 f"{label} vertical bolt/washer access corridor at ({px:.2f}, {pz:.2f}) blocked by X02"
             )
         # Positive nominal (>= 0.70 mm) and worst-case (>= 0.50 mm under +0.10 washer tol & -PRINT_TOL) bar-to-head gap.
         nom_gap = y_bar_seat - (y_output_seat + wash_h + m4_head_h)
-        worst_gap = nom_gap - (b.WASHER_TOL["M4"] if has_washer else 0.0) - x.PRINT_TOL
+        worst_gap = nom_gap - b.WASHER_TOL["M4"] - x.PRINT_TOL
         assert nom_gap >= 0.70 and worst_gap >= 0.50, (label, nom_gap, worst_gap)
 
     # Verify M5 brass inserts sit cleanly in 7.0 mm blind pockets with >= 3.0 mm radial wall & >= 4.0 mm solid floor,

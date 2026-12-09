@@ -281,33 +281,45 @@ def test_components_csv_bills_each_actuator_to_its_own_group() -> None:
 
 
 def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
-    """M14 (blind threads): X12's M4x10 has 2.26 mm of full thread at worst, and section 4 named no torque for it, so a
-    builder took the list's 2.8 N·m, a 3.5 kN preload against about 3.2 kN to strip."""
+    """M14 (blind threads) + NEON-R16-1/CARBON-R16-1/OPUS-R16-1: X02->X12 seats on a DIN 125 M4 washer into through-
+    tapped X12 at 0.8 N·m, keeping strip <= 0.50x, PA6-CF bearing stress <= 30 MPa at K_STRIP (<= 25 MPa dry), and
+    friction above both RS00 stall/rated torque and the series X12->RS00 M3 output joint."""
     import math
     import re
     from pathlib import Path
 
     from cad import bench
     from cad.lib import build as b
+    from spec.actuators import RS00
 
     x12 = next(f for f in bench.build().fasteners if f.use == "X02 to X12")
+    assert x12.spec.washers == 1 and "DIN 125 washer" in x12.spec
     length = x12.spec.length
     under = bench.OUTPUT_FLOOR
-    washer = b.WASHER_THICKNESS["M4"] if "washer" in x12.spec else 0.0
-    # X02 is printed: 0.2 mm, not the machined STACK_TOLERANCE (re-check tk1-hardware-3 R3-3); X12 is tapped through
-    engaged_total = min(length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE), bench.CONVERTER_T)
-    engaged = engaged_total - b.POINT_PITCHES * b.PITCH["M4"]
-    assert engaged_total == pytest.approx(5.25, abs=0.05) and engaged == pytest.approx(3.85, abs=0.05)
-    strip = 0.6 * math.pi * 4.0 * engaged * b.AL_THREAD_SHEAR_MPA
-    assert bench.X12_TORQUE / (b.NUT_FACTOR_STRIP * 0.004) <= 0.5 * strip, (
-        f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
+    washer = b.WASHER_THICKNESS["M4"]
+    washer_tol = b.WASHER_TOL["M4"]
+    # X02 is printed (±0.20 mm) plus ISO 7089 M4 washer (±0.10 mm); X12 is tapped through.
+    engaged_total = min(
+        length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE + washer_tol),
+        bench.CONVERTER_T,
     )
+    engaged = engaged_total - b.POINT_PITCHES * b.PITCH["M4"]
+    assert engaged_total == pytest.approx(4.35, abs=0.05) and engaged == pytest.approx(2.95, abs=0.05)
+    strip = 0.6 * math.pi * 4.0 * engaged * b.AL_THREAD_SHEAR_MPA
+    strip_preload = bench.X12_TORQUE / (b.NUT_FACTOR_STRIP * 0.004)
+    assert strip_preload <= 0.5 * strip, f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
+    washer_area = math.pi / 4.0 * (b.WASHER_OD["M4"] ** 2 - b.SCREWS["M4"].clearance ** 2)
+    assert strip_preload / washer_area <= 30.0, f"X02->X12 bearing stress {strip_preload / washer_area:.1f} MPa > 30 MPa"
     clamp_preload = bench.X12_TORQUE / (b.NUT_FACTOR_CLAMP * 0.004)
-    assert 6 * 0.15 * clamp_preload * 0.012 > 14.0, "X02->X12 friction must exceed RS00 14 N·m peak at K_CLAMP"
+    x02_x12_fric = 6 * 0.15 * clamp_preload * 0.012
+    rs00_series_fric = 6 * 0.15 * (b.RS00_OUTPUT_TORQUE / (b.NUT_FACTOR_CLAMP * 0.003)) * (RS00.geometry.output_bolts.pcd / 2000.0)
+    assert x02_x12_fric >= 2.5 * RS00.stall_torque and x02_x12_fric > RS00.rated_torque and x02_x12_fric > rs00_series_fric, (
+        f"X02->X12 friction {x02_x12_fric:.1f} N·m must beat stall/rated and series X12->RS00 ({rs00_series_fric:.1f} N·m)"
+    )
     text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text().split())
     stated = re.search(r"M4 into X12 ([\d.]+) N·m", text)
     assert stated and float(stated.group(1)) == pytest.approx(bench.X12_TORQUE), "section 4 must give X12's torque"
-    assert "5.25 mm" in text and "3.85 mm" in text
+    assert "4.35 mm" in text and "2.95 mm" in text
     assert "8 M3 x 12 flat heads" not in text
 
 

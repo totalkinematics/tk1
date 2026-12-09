@@ -213,9 +213,24 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
                             break
                     if matched_pilot is not None:
                         break
+            if len(slots) != n_loc:
+                raise ValueError(
+                    f"{part.id}: expected {n_loc} locating slot(s) of width {slot_nom:.3f} mm in fab_solid, "
+                    f"found {len(slots)}"
+                )
+            if len(free_items) != n_loc:
+                raise ValueError(
+                    f"{part.id}: expected {n_loc} free pin hole(s) of Ø{free_dia:.2f} mm in fab_solid, "
+                    f"found {len(free_items)}"
+                )
+            if len(loc_pilots) != n_loc:
+                raise ValueError(
+                    f"{part.id}: expected {n_loc} located round dowel pilot(s) of Ø{pilot:.2f} mm paired with "
+                    f"slot/free holes in fab_solid, found {len(loc_pilots)}"
+                )
             slot_ctrs = sorted(c for _, _, c in slots)
-            slot_loc = f"Centre {slot_ctrs[0]}" if len(slot_ctrs) == 1 else (
-                "Centres " + ", ".join(str(c) for c in slot_ctrs) if slot_ctrs else "Centre ()"
+            slot_loc = (
+                f"Centre {slot_ctrs[0]}" if len(slot_ctrs) == 1 else "Centres " + ", ".join(str(c) for c in slot_ctrs)
             )
             rows.append(
                 (
@@ -248,14 +263,30 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
             for i, j, k in itertools.combinations(avail, 3):
                 if i in used_3pin or j in used_3pin or k in used_3pin:
                     continue
-                d1 = math.dist(cands[i][4], cands[j][4])
-                d2 = math.dist(cands[j][4], cands[k][4])
-                d3 = math.dist(cands[k][4], cands[i][4])
-                if 12.0 <= min(d1, d2, d3) and max(d1, d2, d3) - min(d1, d2, d3) < 0.15:
+                _, _, mid_i, ax_i, _ = cands[i]
+                _, _, mid_j, ax_j, _ = cands[j]
+                _, _, mid_k, ax_k, _ = cands[k]
+                if abs(float(ax_i @ ax_j)) < 0.999 or abs(float(ax_i @ ax_k)) < 0.999:
+                    continue
+                d1, ax1 = _perp_dist(mid_i, mid_j, ax_i)
+                d2, ax2 = _perp_dist(mid_j, mid_k, ax_i)
+                d3, ax3 = _perp_dist(mid_k, mid_i, ax_i)
+                if (
+                    ax1 <= 1.0
+                    and ax2 <= 1.0
+                    and ax3 <= 1.0
+                    and 12.0 <= min(d1, d2, d3) <= 60.0
+                    and max(d1, d2, d3) - min(d1, d2, d3) < 0.15
+                ):
                     used_3pin.update((i, j, k))
                     used_pilots.update((i, j, k))
                     pcds.append(round((d1 + d2 + d3) / 3.0 / math.sqrt(3.0) * 2.0, 2))
-            pcd_text = ", ".join(f"PCD {p:.2f} mm" for p in sorted(pcds)) if pcds else "pin circle"
+            if len(pcds) != n_3pin or len(used_3pin) != 3 * n_3pin:
+                raise ValueError(
+                    f"{part.id}: expected {n_3pin} 3-pin dowel circle(s) ({3 * n_3pin} Ø{pilot:.2f} mm pilots) in "
+                    f"fab_solid, found {len(pcds)} circle(s) ({len(used_3pin)} pilots)"
+                )
+            pcd_text = ", ".join(f"PCD {p:.2f} mm" for p in sorted(pcds))
             rows.append(
                 (
                     f"3-pin dowel pilots ({len(used_3pin)}x)",
@@ -266,7 +297,11 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
             )
 
         leftover = [(d, depth, ctr) for idx, (d, depth, _, _, ctr) in enumerate(cands) if idx not in used_pilots]
-        if leftover and dia in part.reamed:
+        if dia in part.reamed:
+            if not leftover:
+                raise ValueError(
+                    f"{part.id}: declared {dia:g} H7 reamed bore missing among leftover Ø{pilot:.2f} mm pilots in fab_solid"
+                )
             depths = sorted({depth for _, depth, _ in leftover})
             rows.append(
                 (
@@ -282,14 +317,17 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
             continue
         pilot = round(dia - b.REAM_STOCK, 3)
         matched = [(depth, ctr) for d, depth, _, _, ctr in full_holes if abs(d - pilot) < 0.01]
-        if matched:
-            rows.append(
-                (
-                    f"{dia:g} H7 bore pilot ({len(matched)}x)",
-                    f"Ø{pilot:.2f} mm PILOT (cut as modeled; buyer reams {dia:g} H7); ISO 2768-m",
-                    ", ".join(str(c) for _, c in sorted(matched)),
-                )
+        if not matched:
+            raise ValueError(
+                f"{part.id}: declared {dia:g} H7 reamed bore pilot Ø{pilot:.2f} mm not found in fab_solid"
             )
+        rows.append(
+            (
+                f"{dia:g} H7 bore pilot ({len(matched)}x)",
+                f"Ø{pilot:.2f} mm PILOT (cut as modeled; buyer reams {dia:g} H7); ISO 2768-m",
+                ", ".join(str(c) for _, c in sorted(matched)),
+            )
+        )
     rows.extend(part.critical_callouts)
     return rows
 

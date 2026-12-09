@@ -239,8 +239,10 @@ def write_part_files(drawings: bool = True) -> int:
     for precision or CNC-tapped parts, and a preview contact sheet each."""
     written = 0
     rows = []
+    exported_steps: set[str] = set()
     exported_dxfs: set[str] = set()
     exported_pdfs: set[str] = set()
+    expected_pngs: set[str] = set()
     for part, quantity in _unique_parts():
         handed = part.sided
         fab = part.fab_solid
@@ -251,6 +253,7 @@ def write_part_files(drawings: bool = True) -> int:
             target.parent.mkdir(parents=True, exist_ok=True)
             cq.exporters.export(cq.Workplane(obj=solid), str(target))
             files.append(target.name)
+            exported_steps.add(target.name)
             written += 1
         dxf_sheet = part.sheet if _exports_dxf(part) else None
         bends = 0
@@ -272,6 +275,7 @@ def write_part_files(drawings: bool = True) -> int:
             files.append(pdf_target.name)
             exported_pdfs.add(pdf_target.name)
             written += 1
+        expected_pngs.add(f"{part.id}.png")
         if drawings:
             contact_sheet(fab, OUT / "drawings" / f"{part.id}.png", ("iso", "front", "left", "top"), 460)
             written += 1
@@ -294,12 +298,18 @@ def write_part_files(drawings: bool = True) -> int:
                 "notes": " ".join(all_notes),
             }
         )
+    for stale_step in (OUT / "step").glob("*.step"):
+        if stale_step.name not in exported_steps:
+            stale_step.unlink()
     for stale_dxf in (OUT / "dxf").glob("*.dxf"):
         if stale_dxf.name not in exported_dxfs:
             stale_dxf.unlink()
     for stale_pdf in (OUT / "drawings").glob("*.pdf"):
         if stale_pdf.name not in exported_pdfs:
             stale_pdf.unlink()
+    for stale_png in (OUT / "drawings").glob("*.png"):
+        if stale_png.name not in expected_pngs:
+            stale_png.unlink()
     with (OUT / "parts.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
