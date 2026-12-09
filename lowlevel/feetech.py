@@ -13,6 +13,19 @@ import threading
 import time
 from dataclasses import dataclass
 
+from lowlevel.serial_port import open_exclusive
+
+try:
+    import termios
+
+    _TERMIOS_ERRORS: tuple[type[BaseException], ...] = (termios.error,)
+except ImportError:  # non-POSIX platforms without termios
+    _TERMIOS_ERRORS = ()
+
+_SERIAL_ERRORS: tuple[type[BaseException], ...] = (OSError, *_TERMIOS_ERRORS)
+"""Serial/tty exceptions raised on USB-serial hangup (Linux `tcflush` raises `termios.error`, which is not an OSError,
+OPUS-R5-2)."""
+
 WRITE, READ = 0x03, 0x02
 ADDR_TORQUE_ENABLE = 40
 ADDR_GOAL_POSITION = 42
@@ -91,7 +104,10 @@ def transact(port, data: bytes, length: int, servo_id: int) -> tuple[int, bytes]
     packet sent while a reply is still coming collides with it: the writes' replies went unread, so back-to-back goals
     and torque enables were lost (Neon review 2026-12-02, M6). (error byte, parameters), or None without a clean
     reply."""
-    port.reset_input_buffer()
+    try:
+        port.reset_input_buffer()
+    except _TERMIOS_ERRORS as error:
+        raise OSError(*error.args) from error
     port.write(data)
     return parse_status(port.read(6 + length), length, servo_id)
 
@@ -165,33 +181,60 @@ GRIPPER_WORKING_LIMITS = ((ADDR_TORQUE_LIMIT, GRIPPER_MAX_TORQUE, 2),)
 whether or not the servo copies the EEPROM cap at once."""
 
 
-def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01) -> str | None:
+OPEN_ATTEMPTS = 3
+"""Attempts per servo check step at port open so one dropped half-duplex reply never faults a healthy servo."""
+
+
+def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01, attempts: int = OPEN_ATTEMPTS) -> str | None:
     """Make a gripper's limits match GRIPPER_LIMITS, writing EEPROM only where a value differs so restarts cost no
     EEPROM wear, and leave EEPROM locked; then the working limit in RAM, GRIPPER_WORKING_LIMITS. Returns None when every
-    limit reads back right and the lock reads set, otherwise what is wrong. A servo that answers none of the first reads
-    is sent nothing: unlocking and writing EEPROM blind to a dead or missing servo (M6 minor)."""
-    held = [read_register(port, servo_id, a, n) for a, _, n in GRIPPER_LIMITS]
+    limit reads back right and the lock reads set, otherwise what is wrong.
+
+    Retries each half-duplex register read/write up to `attempts` times so a single dropped reply never faults a healthy
+    gripper or needlessly unlocks EEPROM; if any initial EEPROM read still fails after retries, returns unanswered
+    without unlocking or writing EEPROM (M6 minor, NEON-R3-4, CARBON-R3-1)."""
+    tries = max(1, attempts)
+
+    def read_retry(address: int, size: int) -> int | None:
+        for _ in range(tries):
+            value = read_register(port, servo_id, address, size)
+            if value is not None:
+                return value
+        return None
+
+    def write_retry(address: int, value: int, size: int) -> bool:
+        for _ in range(tries):
+            if write_register(port, servo_id, address, value, size, settle) is not None:
+                return True
+            if read_register(port, servo_id, address, size) == value:
+                return True
+        return False
+
+    held = [read_retry(a, n) for a, _, n in GRIPPER_LIMITS]
     if all(value is None for value in held):
         return f"servo {servo_id}: did not answer, nothing written"
+    missing = [a for (a, _, _), now in zip(GRIPPER_LIMITS, held, strict=True) if now is None]
+    if missing:
+        return f"servo {servo_id}: address {', '.join(map(str, missing))} did not answer, nothing written"
     wrong = [(a, v, n) for (a, v, n), now in zip(GRIPPER_LIMITS, held, strict=True) if now != v]
     if wrong:
         try:
-            write_register(port, servo_id, ADDR_LOCK, 0, 1, settle)
+            write_retry(ADDR_LOCK, 0, 1)
             for address, value, size in wrong:
-                write_register(port, servo_id, address, value, size, settle)
+                write_retry(address, value, size)
         finally:
-            write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
-    if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
-        write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
+            write_retry(ADDR_LOCK, 1, 1)
+    if read_retry(ADDR_LOCK, 1) != 1:
+        write_retry(ADDR_LOCK, 1, 1)
     for address, value, size in GRIPPER_WORKING_LIMITS:
-        if read_register(port, servo_id, address, size) != value:
-            write_register(port, servo_id, address, value, size, settle)
+        if read_retry(address, size) != value:
+            write_retry(address, value, size)
     problems = [
         f"address {a} did not read back {v}"
         for a, v, n in GRIPPER_LIMITS + GRIPPER_WORKING_LIMITS
-        if read_register(port, servo_id, a, n) != v
+        if read_retry(a, n) != v
     ]
-    if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
+    if read_retry(ADDR_LOCK, 1) != 1:
         problems.append("EEPROM did not relock")
     return f"servo {servo_id}: {', '.join(problems)}" if problems else None
 
@@ -252,10 +295,12 @@ class ServoBus:
         """Servos that will not move, with the reason: left with torque off because their limits could not be verified,
         or every servo while the adapter's port is gone (BUS_DOWN). Replaced whole, never edited, so a reader on
         another thread sees one state or the other."""
-        self._open()
+        self._port_lock = threading.Lock()
+        """Held while opening or closing the serial port, so close() and reconnect never race."""
         self._running = True
         self._stopped = threading.Event()
         """Set by close, so a reopen wait ends at once."""
+        self._open()
         self._thread = threading.Thread(target=self._run, name="servos", daemon=True)
         self._thread.start()
 
@@ -263,14 +308,23 @@ class ServoBus:
         """Open the port, check the grippers' limits, switch torque on and take a first reading. At start, and again
         after the adapter came back. A failure part way closes the port, so the next pass fails and opens it again: left
         open, the passes ran on it and every servo stayed BUS_DOWN for good (Neon review 2026-12-02, M6)."""
-        import serial
+        with self._port_lock:
+            if not self._running:
+                return
+            self._serial = open_exclusive(self._port, 1_000_000, timeout=0.005)
+            try:
+                self._check()
+            except BaseException:
+                self._serial.close()
+                raise
 
-        self._serial = serial.Serial(self._port, 1_000_000, timeout=0.005)
-        try:
-            self._check()
-        except BaseException:
-            self._serial.close()
-            raise
+    def _disable_torque(self, servo_id: int) -> bool:
+        """Switch a faulted servo's torque off and confirm read-back == 0 so 'limp' is truthful (C10, OPUS-R2-6)."""
+        for _ in range(OPEN_ATTEMPTS):
+            write_register(self._serial, servo_id, ADDR_TORQUE_ENABLE, 0, 1)
+            if read_register(self._serial, servo_id, ADDR_TORQUE_ENABLE, 1) == 0:
+                return True
+        return False
 
     def _check(self) -> None:
         self.errors = {}  # a servo that stays silent after a reopen kept its old error for good (R4-5)
@@ -284,28 +338,55 @@ class ServoBus:
                     faults[name] = problem
         for name, mount in self.mounts.items():
             if name in faults:  # one left on by an earlier run would stay on at an unverified torque (C10)
-                write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 0, 1)
-                if read_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1) != 0:
+                if not self._disable_torque(mount.servo_id):
                     faults[name] += "; its torque did not read back off"
             else:
-                write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
+                enabled = False
+                for _ in range(OPEN_ATTEMPTS):
+                    error = write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
+                    if error is not None:
+                        self._note(name, error)
+                        enabled = True
+                        break
+                    status = transact(
+                        self._serial, read_packet(mount.servo_id, ADDR_TORQUE_ENABLE, 1), 1, mount.servo_id
+                    )
+                    if status is not None and status[1][0] == 1:
+                        self._note(name, status[0])
+                        enabled = True
+                        break
+                if not enabled:
+                    faults[name] = f"servo {mount.servo_id}: did not answer torque enable"
+                    if not self._disable_torque(mount.servo_id):
+                        faults[name] += "; its torque did not read back off"
         for name, mount in self.mounts.items():  # a real reading before anyone can ask for one
-            counts = self._read(name, ADDR_PRESENT_POSITION)
+            attempts = 1 if name in faults else OPEN_ATTEMPTS
+            counts = None
+            for _ in range(attempts):
+                counts = self._read(name, ADDR_PRESENT_POSITION)
+                if counts is not None:
+                    break
             if counts is not None:
                 with self._lock:
                     self._angles[name] = mount.angle(counts)
                     self._read_at[name] = time.monotonic()
+            elif name not in faults:
+                faults[name] = f"servo {mount.servo_id}: did not answer initial position read"
+                if not self._disable_torque(mount.servo_id):
+                    faults[name] += "; its torque did not read back off"
         self.faults = faults
 
     def set_angle(self, name: str, angle: float) -> None:
         if name not in self.mounts:  # raised in the servo thread, it would end the thread
             raise KeyError(f"no servo named {name!r} on this bus")
+        if isinstance(angle, bool) or not isinstance(angle, (int, float)):
+            raise ValueError(f"servo {name!r} angle must be a finite number, not {angle!r}")
         try:
             value = float(angle)
         except OverflowError as error:
-            raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}") from error
+            raise ValueError(f"servo {name!r} angle must be a finite number, not {angle!r}") from error
         if not math.isfinite(value):
-            raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}")
+            raise ValueError(f"servo {name!r} angle must be a finite number, not {angle!r}")
         self.mounts[name].counts(value)  # validate finite counts up front so _run never dies on round(nan/inf)
         with self._lock:
             self._targets[name] = value
@@ -341,32 +422,60 @@ class ServoBus:
         elif name in self.errors:
             self.errors = {key: value for key, value in self.errors.items() if key != name}
 
+    @property
+    def alive(self) -> bool:
+        """Whether the background servo bus thread is still running."""
+        return self._thread.is_alive()
+
+    def _recover_bus(self, error: BaseException) -> bool:
+        """Mark every mount BUS_DOWN and try reopening the port after REOPEN_SECONDS. Returns False if closing."""
+        if not self._running:
+            return False
+        self.faults = dict.fromkeys(
+            self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable"
+        )
+        self.errors = {}  # nothing is known of a servo on a bus that is down (tk1-control-4 R4-5)
+        if self._stopped.wait(REOPEN_SECONDS):
+            return False  # closed while waiting
+        with self._port_lock:
+            if not self._running:
+                return False
+            try:
+                self._serial.close()
+            except Exception:
+                pass  # a port that will not close is still replaced: the open must be tried (R4-5)
+        try:
+            self._open()
+        except _SERIAL_ERRORS:
+            pass  # still gone: the next pass fails on the closed port and this runs again
+        except Exception:
+            pass
+        return True
+
     def _run(self) -> None:
         if not self.mounts:
             return  # nothing to drive: cycle() of nothing raised StopIteration in the thread (M6 minor)
         names = itertools.cycle(self.mounts)
-        while self._running:
-            try:
-                self._pass(next(names))
-            except OSError as error:  # pyserial's SerialException is one: the adapter was unplugged or reset
-                # Until now this ended the thread in silence: readings expired, no fault was reported and set_servos
-                # kept answering ok while nothing moved (Fable R4 R4-SW-8)
-                self.faults = dict.fromkeys(
-                    self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable"
-                )
-                self.errors = {}  # nothing is known of a servo on a bus that is down (tk1-control-4 R4-5)
-                if self._stopped.wait(REOPEN_SECONDS):
-                    return  # closed while waiting
+        try:
+            while self._running:
                 try:
-                    self._serial.close()
-                except OSError:
-                    pass  # a port that will not close is still replaced: the open must be tried (R4-5)
-                try:
-                    self._open()
-                except OSError:
-                    pass  # still gone: the next pass fails on the closed port and this runs again
-                continue
-            time.sleep(self._period)
+                    self._pass(next(names))
+                except _SERIAL_ERRORS as error:  # pyserial SerialException (OSError) or POSIX termios.error on hangup
+                    # Until now this ended the thread in silence: readings expired, no fault was reported and set_servos
+                    # kept answering ok while nothing moved (Fable R4 R4-SW-8, OPUS-R5-2)
+                    if not self._recover_bus(error):
+                        return
+                    continue
+                except Exception as error:
+                    # Last-resort guard so no unexpected driver error can end the servo thread in silence (OPUS-R5-2)
+                    if not self._recover_bus(error):
+                        return
+                    continue
+                time.sleep(self._period)
+        finally:
+            if self._running:
+                self.faults = dict.fromkeys(self.mounts, f"{BUS_DOWN}: servo thread stopped")
+                self.errors = {}
 
     def _pass(self, name: str) -> None:
         """Write the goals that changed, then read one servo. A faulted servo is sent no goal: on an STS3215 a goal may
@@ -398,7 +507,9 @@ class ServoBus:
                 self._load_at[name] = time.monotonic()
 
     def close(self) -> None:
-        self._running = False
+        with self._port_lock:
+            self._running = False
         self._stopped.set()
-        self._thread.join(timeout=1.0)
-        self._serial.close()
+        self._thread.join(timeout=REOPEN_SECONDS + 1.0)
+        with self._port_lock:
+            self._serial.close()

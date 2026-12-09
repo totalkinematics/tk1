@@ -602,9 +602,9 @@ def test_torque_check_and_timing_check_match_live_carry_retrain_policy() -> None
     9.5/7.7 N·m carrying RMS or 205 s ankle-pitch overload claims that contradict walk_eval and build.md."""
     torque_src = (REPO / "tools" / "torque_check.py").read_text()
     assert "(knee 9.5 and ankle pitch 7.7 N·m carrying 0.5 kg)" not in torque_src
-    assert "6.7 N·m" in torque_src and "7.5 N·m" in torque_src
-    assert "3.2 to 4.4 N·m" in torque_src and "0.00" in torque_src
-    assert "9.5 / 7.7 N·m" in torque_src and "7.6 / 4.5 N·m" in torque_src
+    assert "6.7 N·m" in torque_src and "7.4 N·m" in torque_src
+    assert "3.4 to 4.5 N·m" in torque_src and "0.00" in torque_src
+    assert "9.5 / 7.7 N·m" in torque_src and "7.5 / 4.6 N·m" in torque_src
 
     timing_src = (REPO / "tools" / "timing_check.py").read_text()
     assert "uses up the ankle pitch's overload allowance in 205 simulated seconds" not in timing_src
@@ -855,9 +855,9 @@ def test_c2_inspects_raw_29bit_can_id_hex_in_c1_raw_csv() -> None:
 
 def test_c4b_reconciles_ankle_pitch_rms_with_section_9_and_plan() -> None:
     """tk1-power-bom-docs-11 / OPUS-5 / NEON-3: C4b must quote live walk_eval per-joint RMS
-    (knee 6.7 continuous / 7.5 carrying; ankle pitch 3.5 right / 4.1 left continuous and 3.2 to 4.4 carrying,
-    0.00 overload), set both retry thresholds strictly above simulated peak carrying RMS (7.6 N·m on L03,
-    4.5 N·m on L08), sync docs/plan.md, and docs/build.md must not claim forward walking uses up the ankle
+    (knee 6.7 continuous / 7.4 carrying; ankle pitch 3.5 right / 4.1 left continuous and 3.4 to 4.5 carrying,
+    0.00 overload), set both retry thresholds strictly above simulated peak carrying RMS (7.5 N·m on L03,
+    4.6 N·m on L08), sync docs/plan.md, and docs/build.md must not claim forward walking uses up the ankle
     pitch's overload allowance in three minutes."""
     build = " ".join(BUILD.read_text().split())
     assert "uses up the ankle pitch's overload allowance" not in build
@@ -868,13 +868,13 @@ def test_c4b_reconciles_ankle_pitch_rms_with_section_9_and_plan() -> None:
     assert "knee 6.6 N·m" not in c4b and "failing 6.6 N·m" not in c4b
     assert "roughly 1.5x to 2x" not in c4b and "roughly 1.3x to 2x" in c4b
     assert "pre-retrain policy" in c4b
-    assert "knee 6.7 N·m" in c4b and "7.5 N·m carrying 0.5 kg" in c4b
-    assert "3.5 N·m right / 4.1 N·m left" in c4b and "3.2 to 4.4 N·m carrying 0.5 kg" in c4b and "0.00" in c4b
-    assert "repeat at 7.6 N·m" in c4b and "repeat at 4.5 N·m" in c4b
+    assert "knee 6.7 N·m" in c4b and "7.4 N·m carrying 0.5 kg" in c4b
+    assert "3.5 N·m right / 4.1 N·m left" in c4b and "3.4 to 4.5 N·m carrying 0.5 kg" in c4b and "0.00" in c4b
+    assert "repeat at 7.5 N·m" in c4b and "repeat at 4.6 N·m" in c4b
 
     plan = (REPO / "docs" / "plan.md").read_text()
     assert "3.4 to 4.4 N·m RMS" not in plan
-    assert "3.5 N·m (right) to 4.1 N·m (left) RMS" in plan and "3.2 to 4.4 N·m RMS carrying 0.5 kg" in plan
+    assert "3.5 N·m (right) to 4.1 N·m (left) RMS" in plan and "3.4 to 4.5 N·m RMS carrying 0.5 kg" in plan
 
 
 # --- tk1-power-bom-docs-9: Order 1 RC Y-splitter, 5 V servo plugs, and explicit wire lengths

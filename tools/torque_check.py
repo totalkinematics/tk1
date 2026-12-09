@@ -50,6 +50,16 @@ def _carry() -> dict[str, float]:
     return carry_pose("left", 0.0)
 
 
+def _carry_tall() -> dict[str, float]:
+    import math
+
+    from skills.robot import MAX_HEIGHT, MAX_WIDTH, _carry_pose_for_held
+
+    pose = _carry_pose_for_held("left", math.pi / 2.0, MAX_WIDTH, MAX_HEIGHT)
+    assert pose is not None
+    return pose
+
+
 def _crouch(knee: float) -> dict[str, float]:
     ankle_low = JOINT_BY_NAME["left_ankle_pitch"].lower
     ankle = max(ankle_low, -knee / 2)
@@ -102,6 +112,17 @@ SCENARIOS: tuple[Scenario, ...] = (
             f"walk, single support on the {stance} leg, knee 0.4, 0.5 kg carried in the left hand",
             0.5,
             _crouch(0.4) | _carry(),
+            (stance,),
+            balance_on=stance,
+            payload_kg=0.5,
+        )
+        for stance in ("left", "right")
+    ),
+    *(
+        Scenario(
+            f"walk, single support on the {stance} leg, knee 0.4, 0.5 kg tall (0.50 m) carried in the left hand",
+            0.5,
+            _crouch(0.4) | _carry_tall(),
             (stance,),
             balance_on=stance,
             payload_kg=0.5,
@@ -324,9 +345,9 @@ def run(use_estimate: bool, scenarios: tuple[Scenario, ...] | None = None) -> in
     print(
         "cyclic: a static single-support pose at the gait's duty, not the walk. It reads the ankles near zero because the"
         " pose keeps the centre of mass over them; in simulation the shipped carry-retrain policy runs at knee 6.7 N·m"
-        " (up to 7.5 N·m carrying 0.5 kg) and ankle pitch 3.5 right / 4.1 left N·m (3.2 to 4.4 N·m carrying 0.5 kg) RMS"
+        " (up to 7.4 N·m carrying 0.5 kg) and ankle pitch 3.5 right / 4.1 left N·m (3.4 to 4.5 N·m carrying 0.5 kg) RMS"
         " with 0.00 overload allowance, while C4b holds the conservative pre-retrain 9.5 / 7.7 N·m stress loads (retrying"
-        " at 7.6 / 4.5 N·m) on the legs' plates."
+        " at 7.5 / 4.6 N·m) on the legs' plates."
     )
     print(f"{STANDING.name}, for C9 (size of the torque `status` reports; the right leg mirrors the left):")
     print(f"{'joint':<22}{'model':<6}{'standing':>9}{'from':>7}{'to':>7}")

@@ -431,7 +431,9 @@ class SimRobot:
         if self.diverged:
             raise RuntimeError("simulation diverged: restart the daemon")
         (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
-        renderer.update_scene(self.data, camera=name)
+        opt = mujoco.MjvOption()
+        opt.sitegroup[:] = 0
+        renderer.update_scene(self.data, camera=name, scene_option=opt)
         image = renderer.render()
         fovy = float(self.model.cam_fovy[self.model.camera(name).id])
         return {

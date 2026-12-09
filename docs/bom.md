@@ -154,7 +154,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Compact USB speakerphone, at most 100 x 100 x 35 mm and 150 g | 1 | $40.00 | $40.00 | estimate | Amazon |
 | ELP-USB960P2CAM-V90 synchronized colour stereo camera | 1 | $134.99 | $134.99 | listed | [Newegg](https://www.newegg.com/p/3C6-02AV-014S0) |
 | Intel RealSense D435i | 1 | $345.00 | $345.00 | listed | [RealSense reseller](https://global.channelonline.com/acme/ccs/Products/overview/M020096715) |
-| Gate props: a 4 cm red block and a green pad (felt or card, about 15 cm square), a 0.5 kg bottle 6 to 7 cm across, a table 0.5 to 0.6 m high (a coffee table or a child's table), three paper crosses and tape, a 2 m tape measure and a square | 1 | $30.00 | $30.00 | estimate | Amazon |
+| Gate props: a 4 cm red block and a green pad (felt or card, about 15 cm square), a 0.5 kg bottle 4 to 5 cm across, a table 0.5 to 0.6 m high (a coffee table or a child's table), three paper crosses and tape, a 2 m tape measure and a square | 1 | $30.00 | $30.00 | estimate | Amazon |
 | Thermal test plates: one more L03_L (thigh plate) and one more L08_L (ankle drive plate), from cad/out/dxf (both parts are handed; either hand serves the test), 0.160 in 6061-T6 | 1 | $48.00 | $48.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
 | Workshop hoist: rolling 2x4 frame, casters, pulleys, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md) | 1 | $306.26 | $306.26 | estimate | Home Depot |
 

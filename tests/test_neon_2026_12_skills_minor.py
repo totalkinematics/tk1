@@ -36,10 +36,21 @@ def test_say_does_without_piper_when_aplay_is_missing(monkeypatch: pytest.Monkey
     speaking with espeak-ng."""
     voice = tmp_path / "voice.onnx"
     voice.write_bytes(b"")
+    (tmp_path / "voice.onnx.json").write_text("{}")
     monkeypatch.setattr(speech, "PIPER_VOICE", voice)
     monkeypatch.setattr(speech.shutil, "which", lambda name: None if name == "aplay" else f"/usr/bin/{name}")
     ran: list[str] = []
-    monkeypatch.setattr(speech.subprocess, "run", lambda command, **_: ran.append(command[0]))
+
+    class _FakePopen:
+        def __init__(self, command, **_):
+            ran.append(command[0])
+            self.pid = 999999
+            self.returncode = 0
+
+        def communicate(self, input=None, timeout=None):
+            return (b"", b"")
+
+    monkeypatch.setattr(speech.subprocess, "Popen", _FakePopen)
     assert speech.say("hello") == "espeak-ng"
     assert "aplay" not in ran and "piper" not in ran
 

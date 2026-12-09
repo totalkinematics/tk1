@@ -25,7 +25,7 @@ from enum import Enum, IntEnum
 from pathlib import Path
 
 from lowlevel.bus import Bus, BusError, Frame
-from lowlevel.safety import LIMITS
+from lowlevel.safety import BOARD_TRIP_FAULTS, LIMITS
 from spec.robot import Body
 
 POWER_ID = 0xAA
@@ -43,6 +43,12 @@ right in both, so nothing showed the guess was wrong, and on a pack a high-first
 narrow bands: 38.6 V read as 41 to 69 V, which clears the battery cut latch (Fable R4 R4-PW-3)."""
 VOLTS_RANGE = (LIMITS.battery_min, LIMITS.battery_max)
 """No input the board runs on reads outside this. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V."""
+CURRENT_SLICE: tuple[int, int] = (8, 0xFFFF)
+"""(bit_shift, bit_mask) of the Type 03 status frame's current field (0.01 A per count) inside the 29-bit CAN ID.
+Set from C2's inspection of logs/power/c1_raw.csv:
+  - 0x03____AA / 0x03____FD (POWER_ID in bits 0..7): (8, 0xFFFF) — bits 8..23 (default)
+  - 0x03AA____ (POWER_ID in bits 16..23, manual V1.3 p. 10 header): (0, 0xFFFF) — bits 0..15
+  - 0x03__FEAA (8-bit field in bits 16..23): (16, 0xFF)"""
 POWER_CHANNEL = "can4"
 """Default SocketCAN interface for the power board (`config/robot.yaml`)."""
 
@@ -96,6 +102,10 @@ the bus above the dump's stop point, and the resistor would dump for as long as 
 
 PACK_LOW = LIMITS.battery_low
 """Below this `clear_faults` leaves motor power off. The limit itself lives in lowlevel.safety."""
+PACK_HIGH = LIMITS.battery_overvoltage
+"""Above this `power_on` leaves motor power off (actuators are rated to 60 V). The limit lives in lowlevel.safety."""
+THERMAL_FAULTS = frozenset({"board overtemperature", "power chip overtemperature"})
+"""Live board thermal faults that clearing faults cannot cool: motor power stays off until the board cools."""
 
 
 class PowerSetupRefused(RuntimeError):
@@ -653,7 +663,11 @@ class ResistorHot(StopActive):
         )
 
 
-class PackLow(RuntimeError):
+class PowerRefused(RuntimeError):
+    """The board's live voltage or fault state makes switching motor power on unsafe; nothing was sent."""
+
+
+class PackLow(PowerRefused):
     """The pack reads too low to stand on, so motor power was not asked for."""
 
 
@@ -682,26 +696,45 @@ def power_on(
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     before = read_status(bus, now, sleep)
-    if before is not None and not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
-        # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5),
-        # while byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001) indicate a telemetry/link fault.
-        if _volts_order_explains(before.battery_voltage):
+    if before is not None:
+        if not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
+            # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5),
+            # while byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001) indicate a telemetry/link fault.
+            if _volts_order_explains(before.battery_voltage):
+                raise PackLow(
+                    f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
+                    "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+                )
             raise PackLow(
                 f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-                "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+                f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{_power_raw_hint(channel)}`). "
+                "Motor power stays off"
             )
-        raise PackLow(
-            f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-            f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{_power_raw_hint(channel)}`). "
-            "Motor power stays off"
-        )
-    if before is not None and before.battery_voltage < PACK_LOW:
-        # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
-        # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
-        raise PackLow(
-            f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
-            "XT90-S key and charge both packs (docs/build.md section 11)"
-        )
+        if before.battery_voltage < PACK_LOW:
+            # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
+            # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
+            raise PackLow(
+                f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
+                "XT90-S key and charge both packs (docs/build.md section 11)"
+            )
+        if before.battery_voltage > PACK_HIGH:
+            # Above regen dump onset and below the 60 V actuator rating: never energize motor power into overvoltage (NEON-R1-7).
+            raise PowerRefused(
+                f"the input reads {before.battery_voltage:.1f} V, above the {PACK_HIGH:.1f} V overvoltage limit "
+                "(actuators are rated to 60 V): motor power stays off. Check the bench supply or pack"
+            )
+        hot_faults = [fault for fault in before.faults if fault in THERMAL_FAULTS]
+        if hot_faults:
+            raise PowerRefused(
+                f"the power board reports {', '.join(hot_faults)}: motor power stays off until the board cools"
+            )
+        if not clear_faults:
+            trip_faults = [fault for fault in before.faults if fault in BOARD_TRIP_FAULTS]
+            if trip_faults:
+                raise PowerRefused(
+                    f"the power board has active fault(s) ({', '.join(trip_faults)}): motor power stays off. "
+                    "Resolve the fault and use power-clear if safe"
+                )
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     bus.send(control(motor_power=True, clear_faults=clear_faults, restart=restart))
@@ -2191,6 +2224,10 @@ class Monitor:
             )
         self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
 
+    def now(self) -> float:
+        """Current time on the monitor's clock."""
+        return self._now()
+
     def poll(self) -> Report | None:
         now = self._now()
         for frame in self.bus.receive():
@@ -2833,10 +2870,11 @@ def parse_status(frame: Frame) -> Status | None:
         return None
     data = frame.data
     fault_bits = int.from_bytes(data[5:8], "little")
+    shift, mask = CURRENT_SLICE
     return Status(
         battery_voltage=struct.unpack_from(VOLTS_ORDER, data, 0)[0] / 100.0,
         motor_voltage=struct.unpack_from(VOLTS_ORDER, data, 2)[0] / 100.0,
-        current=((frame.can_id >> 8) & 0xFFFF) / 100.0,
+        current=((frame.can_id >> shift) & mask) / 100.0,
         temperature=float(data[4]),
         motor_power_on=bool(fault_bits & (1 << 22)),
         faults=tuple(name for bit, name in enumerate(FAULTS) if fault_bits & (1 << bit)),
@@ -2850,5 +2888,7 @@ def status_frame(status: Status) -> Frame:
     )
     data = struct.pack(VOLTS_ORDER + "H", round(status.battery_voltage * 100), round(status.motor_voltage * 100))
     data += bytes([round(status.temperature)]) + fault_bits.to_bytes(3, "little")
-    current = round(status.current * 100) & 0xFFFF
-    return Frame((Type.STATUS << 24) | (current << 8) | HOST_ID, data)
+    shift, mask = CURRENT_SLICE
+    current = round(status.current * 100) & mask
+    header = (POWER_ID << 16) | current if shift == 0 else (current << shift) | HOST_ID
+    return Frame((Type.STATUS << 24) | header, data)

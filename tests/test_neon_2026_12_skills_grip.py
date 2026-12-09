@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from lowlevel.control import ARM_JOINTS
 from skills import kinematics
-from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose
+from skills.robot import GRIP_CLOSED, GRIP_OPEN, TUCK, TUCK_BACK_PITCH, Robot, carry_pose
 from tests.test_review_2026_12_skills_grip import _Hand
 
 
@@ -31,8 +33,11 @@ def test_a_pick_that_closes_on_air_says_so_opens_the_jaws_and_does_not_lift() ->
     assert not outcome.ok and "nothing between the jaws" in outcome.detail, outcome.detail
     assert not [p for m, p in link.calls if m == "set_held" and "width" in p], "no hold recorded for an empty hand"
     closed = max(i for i, (m, p) in enumerate(link.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED)
-    assert not [m for m, _ in link.calls[closed:] if m == "set_arms"], "the empty hand is not lifted"
+    opened = next(i for i, (m, p) in enumerate(link.calls[closed:], start=closed) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN)
+    assert not [m for m, _ in link.calls[closed:opened] if m == "set_arms"], "the empty hand is not lifted with closed jaws"
+    assert not [m for m, _ in link.calls[closed:] if m == "set_payload"], "no payload weigh on empty jaws"
     assert link.target == GRIP_OPEN
+    assert all(abs(link.joints[k] - v) < 1e-4 for k, v in carry_pose("left").items()), "empty arm retracts to tuck"
 
 
 class _Edge(_Hand):
@@ -53,7 +58,10 @@ def test_a_hold_the_daemon_refuses_at_the_edge_opens_the_jaws() -> None:
     assert not outcome.ok and "would not count the hand as holding" in outcome.detail, outcome.detail
     assert link.target == GRIP_OPEN
     closed = max(i for i, (m, p) in enumerate(link.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED)
-    assert not [m for m, _ in link.calls[closed:] if m == "set_arms"], "the empty hand is not lifted"
+    opened = next(i for i, (m, p) in enumerate(link.calls[closed:], start=closed) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN)
+    assert not [m for m, _ in link.calls[closed:opened] if m == "set_arms"], "the empty hand is not lifted with closed jaws"
+    assert not [m for m, _ in link.calls[closed:] if m == "set_payload"], "no payload weigh on empty jaws"
+    assert all(abs(link.joints[k] - v) < 1e-4 for k, v in carry_pose("left").items()), "empty arm retracts to tuck"
 
 
 class _SlipsOnLift(_Hand):
@@ -72,12 +80,12 @@ def test_a_pick_whose_object_slips_out_in_the_lift_forgets_its_grip_target() -> 
     robot = Robot(link)  # type: ignore[arg-type]
     outcome = robot.pick(0.25, 0.13, 0.105, width=0.04)
     assert not outcome.ok and "holds nothing" in outcome.detail, outcome.detail
-    assert "left" not in robot._grip_targets and "left" not in link.held
+    assert not hasattr(robot, "_grip_targets") and "left" not in link.held
 
 
 def test_place_with_both_hands_full_uses_the_hand_on_the_side_of_the_spot() -> None:
     """place always took the left hand when both held something, and a spot on the right was out of its reach."""
-    link = _Hand(held={"left": 0.04, "right": 0.04})
+    link = _Hand(held={"left": 0.04, "right": 0.04}, held_heights={"left": 0.08, "right": 0.08})
     link.joints.update(carry_pose("left") | carry_pose("right"))  # as a walk leaves them
     outcome = Robot(link).place(0.25, -0.13, 0.105)  # type: ignore[arg-type]
     assert outcome.ok and "right" in outcome.detail, outcome.detail
@@ -89,11 +97,24 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     """A hand left hanging (a stop during a pick keeps the daemon's record of what it holds) went straight out to above
     the spot from below the table's top, sweeping what it held through the table's edge on the way, as pick's empty
     hand would without its tuck. The simulation has no contact at the arms, so this checks the order of the moves."""
-    link = _Hand(held={"left": 0.04})
+    import numpy as np
+
+    from skills.robot import grasp_plan
+
+    gp = grasp_plan("left", np.array([0.25, 0.13, 0.105]), 0.04, carry_pose("left"))
+    assert gp is not None
+    u = (kinematics._arm_poses("left", gp[-2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])).tolist()
+    wr = gp[-2]["left_wrist_roll"]
+    link = _Hand(held={"left": 0.04}, held_up={"left": u})
+    link.joints["left_wrist_roll"] = wr
     assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
     Robot(link).place(0.25, 0.13, 0.105)  # type: ignore[arg-type]
-    first = next(p["angles"] for m, p in link.calls if m == "set_arms")
-    assert first == carry_pose("left"), first
+    arm_moves = [p["angles"] for m, p in link.calls if m == "set_arms"]
+    assert arm_moves[0]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
+    assert arm_moves[0]["left_elbow"] == 0.0
+    assert arm_moves[1]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
+    assert arm_moves[1]["left_elbow"] == pytest.approx(TUCK["elbow"])
+    assert arm_moves[2] == carry_pose("left", wr), arm_moves[:3]
 
 
 class _Carrying:

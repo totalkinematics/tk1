@@ -457,7 +457,9 @@ def test_lower_stand_with_motor_power_on_refuses_to_start_if_legs_answer() -> No
     legs = _buses(LEGS.joints)
     with pytest.raises(RuntimeError, match="lower: stand, but the legs answer \\(LL1, RL1\\)"):
         choose_body(legs, "stand", True, _no_wait)
-    assert [len(legs[bus].sent) for bus in (1, 2, 3, 4)] == [1, 1, 0, 0], "one frame per leg bus, none elsewhere"
+    assert [len(legs[bus].sent) for bus in (1, 2, 3, 4)] == [2, 2, 0, 0], (
+        "one leg + one wheel probe per leg bus (tk1-ctrl-15), none elsewhere"
+    )
     assert choose_body(_buses(ARM_JOINTS), "stand", True, _no_wait) == STAND
     quiet = _buses(LEGS.joints)
     for bus in quiet.values():
@@ -465,3 +467,39 @@ def test_lower_stand_with_motor_power_on_refuses_to_start_if_legs_answer() -> No
     assert choose_body(quiet, "stand", True, _no_wait) == STAND
     off = _buses(LEGS.joints)
     assert choose_body(off, "stand", False, _no_wait) == STAND and not any(bus.sent for bus in off.values())
+
+
+def test_slow_loris_chunked_rpc_line_times_out_on_total_line_deadline() -> None:
+    """NEON-R1-8: _Handler._next_line() must enforce a single monotonic deadline per line rather than resetting
+    line_timeout on every byte chunk."""
+    import socket
+    import threading
+
+    from lowlevel.daemon import _Handler
+
+    server_sock, client_sock = socket.socketpair()
+    handler = object.__new__(_Handler)
+    handler.connection = server_sock
+    handler.max_line = 4096
+    handler.line_timeout = 0.2
+
+    def drip() -> None:
+        try:
+            for ch in (b"h", b"e", b"l", b"l", b"o", b"\n"):
+                client_sock.sendall(ch)
+                time.sleep(0.10)
+        except OSError:
+            pass
+
+    sender = threading.Thread(target=drip, daemon=True)
+    sender.start()
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            handler._next_line(bytearray())
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.45, f"line timeout took {elapsed:.2f}s for 0.2s limit"
+    finally:
+        server_sock.close()
+        client_sock.close()
+        sender.join(timeout=2.0)

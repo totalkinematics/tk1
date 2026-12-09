@@ -30,9 +30,6 @@ SERVO_STALL_TORQUE = 3.0
 """STS3215-C018 12 V stall torque, N·m."""
 GRIPPER_TORQUE_LIMIT = SERVO_STALL_TORQUE * GRIPPER_MAX_TORQUE / 1000.0
 """Simulated gripper squeeze cap, N·m: matches lowlevel.feetech.GRIPPER_MAX_TORQUE (50% of stall, 1.5 N·m)."""
-IMU_POS = (-0.012, -0.100, 0.143832)
-"""BNO085 breakout centre on T07 in the base frame, metres (cad/torso.py: IMU_BOARD_CENTRE = (-12, -100) mm,
-IMU_CARRIER_TOP + IMU_BOARD[2]/2 = 143.032 + 0.8 = 143.832 mm)."""
 
 ACTUATOR_MODELS_JSON = REPO / "assets" / "actuator_models.json"
 ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}

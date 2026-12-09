@@ -118,7 +118,7 @@ class SocketCanBus:
         message = self._can.Message(arbitration_id=frame.can_id, data=frame.data, is_extended_id=True)
         try:
             self._bus.send(message)
-        except (self._can.CanError, OSError) as error:
+        except (self._can.CanError, OSError, ValueError) as error:
             raise BusError(f"{self.channel}: {error}") from error
 
     def receive(self) -> list[Frame]:
@@ -128,7 +128,7 @@ class SocketCanBus:
         for _ in range(RECEIVE_MAX):
             try:
                 message = self._bus.recv(timeout=0.0)
-            except (self._can.CanError, OSError) as error:  # one error type for callers, as send has (RL-1)
+            except (self._can.CanError, OSError, ValueError) as error:  # one error type for callers, as send has (RL-1, Deep W2 m1)
                 raise BusError(f"{self.channel}: {error}") from error
             if message is None:
                 self.more = False

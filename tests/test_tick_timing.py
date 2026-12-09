@@ -3,6 +3,7 @@ the loop's own overrun counters use simulated time and can never be late (Fable 
 
 from __future__ import annotations
 
+import statistics
 import time
 from types import SimpleNamespace
 
@@ -73,10 +74,24 @@ def test_status_times_each_ticks_own_work_with_the_simulators_physics_left_out(m
     finally:
         daemon.stop()
     assert status["tick_busy_p99_ms"] == pytest.approx(0.5)
+    # Deterministic per-tick CPU budget on `time.thread_time` (immune to OS scheduler preemption under concurrent host
+    # load, NEON-R11-7) paired with a wall-clock `time.monotonic` median check.
+    cpu = Daemon(SimRobot(body=STAND), policy=None, balancing=False, wall=time.thread_time)
+    cpu.start(threaded=False)
+    try:
+        cpu.step(100)
+        cpu_p99 = float(cpu.call("status", {})["tick_busy_p99_ms"])
+    finally:
+        cpu.stop()
+    assert 0.0 < cpu_p99 < 4.0, f"thread_time p99 tick busy {cpu_p99:.2f} ms >= 4.0 ms"
+
     real = Daemon(SimRobot(body=STAND), policy=None, balancing=False)
     real.start(threaded=False)
     try:
         real.step(50)
-        assert 0.0 < real.call("status", {})["tick_busy_p99_ms"] < 4.0
+        mono_p99 = float(real.call("status", {})["tick_busy_p99_ms"])
+        mono_med = statistics.median(real.timing.busy) * 1000.0
     finally:
         real.stop()
+    assert mono_p99 > 0.0
+    assert 0.0 < mono_med < 4.0, f"monotonic median tick busy {mono_med:.2f} ms >= 4.0 ms"

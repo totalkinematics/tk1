@@ -17,6 +17,14 @@ from collections import deque
 from dataclasses import dataclass
 
 from lowlevel.safety import LIMITS
+from lowlevel.serial_port import open_exclusive
+
+try:
+    import termios
+
+    _TERMIOS_ERRORS: tuple[type[BaseException], ...] = (termios.error,)
+except ImportError:  # non-POSIX platforms without termios
+    _TERMIOS_ERRORS = ()
 
 HEADER = b"\xaa\x55"
 BODY = struct.Struct("<BB4f3f")
@@ -220,7 +228,7 @@ def _flush(port) -> None:
 
     try:
         port.reset_input_buffer()
-    except (AttributeError, serial.SerialException, OSError):
+    except (AttributeError, serial.SerialException, OSError, *_TERMIOS_ERRORS):
         pass
 
 
@@ -228,10 +236,8 @@ class SerialReader:
     """Background reader of the bridge's serial port. `latest` is the newest good packet and when it arrived."""
 
     def __init__(self, port: str, clock) -> None:
-        import serial
-
         self._port = port
-        self._serial = serial.Serial(port, 921600, timeout=SERIAL_TIMEOUT)
+        self._serial = open_exclusive(port, 921600, timeout=SERIAL_TIMEOUT)
         _flush(self._serial)
         self.reopens = 0
         """Serial errors survived by reopening the port."""
@@ -261,10 +267,14 @@ class SerialReader:
 
         while self._running:
             try:
+                # A failed _reopen leaves the closed port; pyserial 3.5's in_waiting calls fcntl.ioctl(None) without
+                # checking is_open and raises TypeError, which would kill the reader thread (Deep W2 A1).
+                if not getattr(self._serial, "is_open", True):
+                    raise serial.SerialException("port closed: reopening")
                 # what is waiting, or one byte under the short timeout: never block for a fixed count (Fable R1 S7).
                 # in_waiting is inside the try: an unplugged port raises there too
                 data = self._serial.read(max(1, self._serial.in_waiting))
-            except (serial.SerialException, OSError):
+            except (serial.SerialException, OSError, *_TERMIOS_ERRORS):
                 # unplugged or reset: the bridge reads as silent, so the robot damps, until the port opens again
                 if self._stopped.wait(REOPEN_SECONDS):
                     return  # closed while waiting
@@ -333,12 +343,12 @@ class SerialReader:
                 return  # close() won: never open the port after it
             try:
                 self._serial.close()
-            except (serial.SerialException, OSError):
+            except (serial.SerialException, OSError, *_TERMIOS_ERRORS):
                 pass
             try:
-                self._serial = serial.Serial(self._port, 921600, timeout=SERIAL_TIMEOUT)
-            except (serial.SerialException, OSError):
-                return  # still gone: the next read fails on the closed port and this runs again
+                self._serial = open_exclusive(self._port, 921600, timeout=SERIAL_TIMEOUT)
+            except (serial.SerialException, OSError, *_TERMIOS_ERRORS):
+                return  # still gone: the closed port fails the is_open check next pass and this runs again
             _flush(self._serial)
             with self._lock:
                 self.reopens += 1  # only a reopen that worked is an error survived (GE-DRI-3)
@@ -369,9 +379,9 @@ class SerialReader:
 
         The count filters noise only once a closed packet has been seen since the port opened or reopened: before
         that, the newest packet's flag is the reading, so a fresh reader cannot call an open cutoff cool for 45 ms and
-        let power-clear switch motor power on into a hot resistor. The bridge starts the flag hot and clears it after
-        three closed samples, so a cool resistor reads cool within 15 ms of the bridge's boot (Neon review 2026-12-02,
-        C6)."""
+        let power-clear switch motor power on into a hot resistor. The bridge holds packets until three debounced
+        samples are taken (10 ms), so packet 0 carries the real contact state (Neon review 2026-12-02, C6;
+        CARBON-R2-1)."""
         with self._lock:
             if self._latest is None or self._clock() - self._latest[0] > QUIET:
                 return False

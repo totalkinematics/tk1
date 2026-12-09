@@ -64,8 +64,10 @@ class Bus:
 @pytest.mark.parametrize(
     "reply, released",
     [
-        ({"emergency_stop": False}, True),
-        ({"emergency_stop": True}, False),
+        ({"emergency_stop": False, "resistor_hot": False}, True),
+        ({"emergency_stop": False, "resistor_hot": None}, False),
+        ({"emergency_stop": False}, False),
+        ({"emergency_stop": True, "resistor_hot": False}, False),
         ({}, False),
         (DaemonNotAnswering("down"), False),
         (RuntimeError("error reply"), False),
@@ -121,3 +123,52 @@ def test_without_a_daemon_or_a_bridge_it_refuses(monkeypatch) -> None:
     monkeypatch.setattr(client, "TcpLink", _no_daemon)
     with pytest.raises(SystemExit, match="nothing sent"):
         bench.stop_check("/nonexistent/tk1-imu", no_bridge=False)
+
+
+class _StatusBus(Bus):
+    """A power-board bus answering status queries with fixed input voltage and fault tuple."""
+
+    def __init__(self, volts: float, faults: tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self.volts = volts
+        self.faults = faults
+
+    def receive(self) -> list[pb.Frame]:
+        if not self.sent:
+            return []
+        return [pb.status_frame(pb.Status(self.volts, 0.0, 0.0, 35.0, False, self.faults))]
+
+    def controls(self) -> list[pb.Frame]:
+        return [frame for frame in self.sent if frame.can_id >> 24 == pb.Type.CONTROL]
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_power_on_refuses_overvoltage_above_safety_limit_without_sending_control(clear: bool) -> None:
+    """NEON-R1-7: power_on() must refuse > LIMITS.battery_overvoltage (58 V, e.g. 62 V > 60 V actuator rating)."""
+    bus, clock = _StatusBus(62.0), Clock()
+    with pytest.raises(pb.PowerRefused, match="58\\.0 V|overvoltage"):
+        pb.power_on(bus, clock.now, clock.sleep, stops_released=lambda: True, clear_faults=clear)
+    assert bus.controls() == []
+
+
+@pytest.mark.parametrize("fault", ["board overtemperature", "power chip overtemperature"])
+@pytest.mark.parametrize("clear", [False, True])
+def test_power_on_refuses_active_thermal_faults_even_with_clear_faults(fault: str, clear: bool) -> None:
+    """NEON-R1-7: live board/chip overtemperature is not cooled by clearing faults; motor power stays off."""
+    bus, clock = _StatusBus(48.0, (fault,)), Clock()
+    with pytest.raises(pb.PowerRefused, match="overtemperature"):
+        pb.power_on(bus, clock.now, clock.sleep, stops_released=lambda: True, clear_faults=clear)
+    assert bus.controls() == []
+
+
+def test_power_on_without_clear_refuses_active_board_trip_faults_while_clear_faults_allows_latched_recovery() -> None:
+    """NEON-R1-7: power-vmbus on (clear_faults=False) refuses active BOARD_TRIP_FAULTS; power-clear may clear non-thermal
+    latched faults once voltage and temperature are safe."""
+    bus_vmbus, clock = _StatusBus(48.0, ("branch overcurrent",)), Clock()
+    with pytest.raises(pb.PowerRefused, match="branch overcurrent"):
+        pb.power_on(bus_vmbus, clock.now, clock.sleep, stops_released=lambda: True, clear_faults=False)
+    assert bus_vmbus.controls() == []
+
+    bus_clear, clock2 = _StatusBus(48.0, ("branch overcurrent",)), Clock()
+    pb.clear_faults(bus_clear, clock2.now, clock2.sleep, stops_released=lambda: True)
+    assert len(bus_clear.controls()) == 1 and bus_clear.controls()[0].data[1] == pb.ON

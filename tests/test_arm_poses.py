@@ -71,15 +71,15 @@ def test_the_stored_torques_match_live_inertias_and_worst_compares_unrounded() -
 def test_the_stored_poses_are_what_the_skills_plan_today() -> None:
     replanned: dict[tuple, dict[str, dict]] = {}
     for joint, entry in _stored()["worst"].items():
-        target = tuple(entry["target"])
-        if target not in replanned:
-            replanned[target] = {record["step"]: record for record in arm_poses.plan_target(target)}
-        again = replanned[target].get(entry["step"])
-        assert again is not None, f"{joint}: {entry['step']} at {target} is no longer planned: rerun tools.arm_poses"
+        key = (*entry["target"], entry.get("height"))
+        if key not in replanned:
+            replanned[key] = {record["step"]: record for record in arm_poses.plan_target(key)}
+        again = replanned[key].get(entry["step"])
+        assert again is not None, f"{joint}: {entry['step']} at {key} is no longer planned: rerun tools.arm_poses"
         assert again["held"] == entry["held"]
         for name, angle in entry["pose"].items():
             assert again["pose"][name] == pytest.approx(angle, abs=1e-6), (
-                f"{joint}: {entry['step']} at {target} now plans {name} differently: rerun tools.arm_poses"
+                f"{joint}: {entry['step']} at {key} now plans {name} differently: rerun tools.arm_poses"
             )
 
 

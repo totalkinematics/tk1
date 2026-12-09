@@ -28,12 +28,22 @@ from pydantic import Field, ValidationError
 from lowlevel.client import DaemonNotAnswering, TcpLink
 from skills import speech
 from skills.phone import CAPTION_MAX, EXPRESSIONS
-from skills.robot import MAX_TURN, MAX_WALK_DISTANCE, MAX_WIDTH, MIN_WIDTH, Outcome, Robot
+from skills.robot import (
+    MAX_HEIGHT,
+    MAX_TURN,
+    MAX_WALK_DISTANCE,
+    MAX_WIDTH,
+    MIN_HEIGHT,
+    MIN_WIDTH,
+    Outcome,
+    Robot,
+)
 
 LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 """Every number a tool takes. A plain float accepts 'nan' and 'Infinity', and NaN slips past every limit check."""
 Stride = Annotated[float, Field(allow_inf_nan=False, ge=-MAX_WALK_DISTANCE, le=MAX_WALK_DISTANCE)]
+Heading = Annotated[float, Field(allow_inf_nan=False, ge=-math.degrees(MAX_TURN), le=math.degrees(MAX_TURN))]
 SAY_MAX = speech.SAY_MAX
 # The schemas carry the choices and limits the skills enforce, from the skills' own constants, so a model sees them
 # before a call fails (Neon review 2026-12-02, M12). None is tighter than the skill: point_head and listen clamp what
@@ -60,8 +70,15 @@ server = _Server(
         "You direct the tk1, a 1 m humanoid whose top half rides on legs, on wheels or on a fixed stand "
         "(get_status says which). Choose goals, a few seconds apart; the robot's own software balances and steers it. "
         "Typical sequence: stand, point_head down at the table, look (the depth camera's photo by default), locate a "
-        "pixel of that photo on the object, walk_to within reach if it can move, look and locate again, pick. "
+        "pixel of that photo on the object, walk_to within reach if it can move, look and locate again, pick (pass the "
+        "object's height when known for exact approach, retraction, and table clearances; omitting height bounds "
+        "approach height from the 0.50 m work-table floor up to the 0.50 m maximum and keeps full 0.50 m retraction "
+        "and walk margins). "
         "Positions are in metres in the robot's frame: x ahead, y to its left, z above its hips. "
+        "If an empty arm is listed in `parked` in get_status, it is held raised beside an object it cannot fold past; "
+        "pick, release, turn, and non-clear walk_to refuse until you back straight away (on wheels/legs), pick the "
+        "obstacle with the other hand (when within the opposite arm's reach near the midline), or physically clear the "
+        "spot and call release (depth verifies it is empty). "
         "On legs, walk_to and turn are refused until an operator at the robot arms walking with the robot hanging in "
         "the workshop hoist; no tool can do it, so ask a person. "
         "stop makes the robot go limp, so keep it for preventing harm."
@@ -99,6 +116,31 @@ def robot() -> Robot:
                 phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
             _robot = Robot(link, cameras, phone)
         return _robot
+
+
+def _close_robot_resources(current: Robot) -> None:
+    """Close `current`'s cameras, phone, and daemon link, isolating failures so each resource still closes."""
+    try:
+        if current.cameras is not None and hasattr(current.cameras, "close"):
+            current.cameras.close()
+    finally:
+        try:
+            if current.phone is not None and hasattr(current.phone, "close"):
+                current.phone.close()
+        finally:
+            if current.link is not None and hasattr(current.link, "close"):
+                current.link.close()
+
+
+def close_robot() -> Robot | None:
+    """Close the shared robot's cameras, phone, and daemon link on server shutdown (OPUS-R2-9, NEON-R3-6, CARBON-R3-5)."""
+    global _robot
+    with _robot_lock:
+        current = _robot
+        _robot = None
+    if current is not None:
+        _close_robot_resources(current)
+    return current
 
 
 _log_error: str | None = None
@@ -255,14 +297,17 @@ def _walk_arming(status: dict[str, Any]) -> dict[str, Any]:
 @guarded_tool
 def get_status() -> str:
     """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
-    cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
-    metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault,
-    whether a simulated robot has diverged (simulation_diverged: restart the daemon to recover), and
-    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). On legs, whether
-    walking is armed (walk_armed: walk_to and turn are refused while it is false, and only a person at the robot can arm
-    it) and for how many more minutes (walk_armed_minutes). Each gripper servo that reported an error, with the
-    error's names, when the daemon reads them (servo_errors; a servo with none is not listed): tell the operator. If this server cannot write
-    its call log, call_log_error says why: tell the operator."""
+    cannot move), what it is doing, any fault, tilt, heading (yaw_degrees, null if IMU heading is missing), the hottest
+    joint, pack volts, dump resistor cutoff state (resistor_hot), any telemetry_error, servo angles (servos), what each
+    hand holds (held, width in metres; held_heights, optional height in metres), any empty arms parked beside an
+    obstacle (parked), recently dropped hands (dropped) and the weight the arm carries (payload, kg),
+    any limp servo (servo_faults), any stop-wiring fault, whether a simulated robot has diverged (simulation_diverged:
+    restart the daemon to recover), and whether the control loop keeps its time (loop_overloaded:
+    walking is refused while it is true). On legs, whether walking is armed (walk_armed: walk_to and turn are refused
+    while it is false, and only a person at the robot can arm it) and for how many more minutes (walk_armed_minutes).
+    Each gripper servo that reported an error, with the error's names, when the daemon reads them (servo_errors; a
+    servo with none is not listed): tell the operator. If this server cannot write its call log, call_log_error says
+    why: tell the operator."""
     status = robot().status()
     keys = ("body", "behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
     summary = {k: status[k] for k in keys}
@@ -270,13 +315,26 @@ def get_status() -> str:
         "battery_volts",
         "payload",
         "held",
+        "held_heights",
+        "parked",
+        "dropped",
+        "servos",
         "servo_faults",
         "wiring_fault",
+        "telemetry_error",
+        "resistor_hot",
         "loop_overloaded",
         "loop_overruns",
         "loop_missed_periods",
     )
     summary.update({k: status.get(k) for k in optional})  # R3-SN-12: the module and what the model needs to plan
+    if "yaw" in status:
+        yaw = status["yaw"]
+        summary["yaw_degrees"] = (
+            round(math.degrees(float(yaw)), 1)
+            if isinstance(yaw, (int, float)) and not isinstance(yaw, bool) and math.isfinite(float(yaw))
+            else None
+        )
     summary.update(_walk_arming(status))
     if "simulation_diverged" in status:
         summary["simulation_diverged"] = bool(status["simulation_diverged"])
@@ -332,7 +390,7 @@ def locate(u: Finite, v: Finite) -> str:
 
 
 @guarded_tool
-async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Finite = 0.0) -> str:
+async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Heading = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
     At most 2 m per call, at 0.3 m/s. It counts as there within 3 cm of the goal by its own reckoning, so look again
@@ -340,8 +398,12 @@ async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Finite =
     0.15 m ahead of the hips, 4 cm past the toes.
 
     Walking forward it stops by itself 0.4 m short of anything 3 cm to 1.15 m tall within 0.25 m either side of its
-    middle, except what lies more than 0.1 m past where its toes will end; for a table 0.45 to 0.6 m high and empty
-    hands, more than 2 cm, so it can walk up to the work table. Never set a goal that ends a walk nearer than 0.1 m
+    middle, except what lies more than 0.1 m past where its toes will end; empty-handed for a table 0.45 to 0.6 m high,
+    more than 2 cm, so it can walk up to the work table. While carrying, it keeps full stop margin unless `pick` was
+    given the object's `height` and its folded carry pose raises its bottom clear of the table top with margin (taller
+    objects are folded higher so their bottoms clear 0.6 m tables while their forward protrusion expands the wall stop
+    margin and overhead band past 0.1 m and 1.15 m, and tabletop objects in front of a carried hand still stop the
+    walk). Never set a goal that ends a walk nearer than 0.1 m
     to something low (a box, a kerb, a foot): a walk can end a few centimetres long. Never walk up to a surface higher
     than 0.6 m: as a walk stops, its torso leans up to 4 cm past its toes and its head up to 8.5 cm. What is
     0.63 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts;
@@ -378,25 +440,43 @@ async def turn(
 
 @guarded_tool
 async def pick(
-    x: Finite, y: Finite, z: Finite, width: Annotated[float, Field(allow_inf_nan=False, ge=MIN_WIDTH, le=MAX_WIDTH)] = 0.05
+    x: Finite,
+    y: Finite,
+    z: Finite,
+    width: Annotated[float, Field(allow_inf_nan=False, ge=MIN_WIDTH, le=MAX_WIDTH)] = 0.05,
+    height: Annotated[float, Field(allow_inf_nan=False, ge=MIN_HEIGHT, le=MAX_HEIGHT)] | None = None,
 ) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
-    its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
+    its width in metres, 0.01 to 0.05. Optional `height` (0.01 to 0.50 m) is the object's total height: pass it when
+    known for exact tight clearances during pick approach, post-place retraction, and carried-bottom table approaches;
+    omitting `height` conservatively bounds approach height from the 0.50 m work-table floor up to `MAX_HEIGHT`
+    (0.50 m), widens horizontal back-in clearance by 12% for unknown cross-sections, and fails closed to 0.50 m across
+    post-place retraction, parked straight-back checks, and `walk_to` stop margins (expanded for carried forward
+    protrusion and overhead reach up to 0.50 m).
+    Refuses if the arm on that side is parked beside an obstacle (`parked` in `get_status`) until stowed or cleared.
+    Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
     A hand whose jaws close all the way onto the grip they were set to counts as empty, so something that squeezes about
     6 mm thinner (a sponge, a paper cup) reads as dropped."""
-    return await _move("pick", {"x": x, "y": y, "z": z, "width": width}, lambda r: r.pick(x, y, z, width))
+    args: dict[str, Any] = {"x": x, "y": y, "z": z, "width": width}
+    if height is not None:
+        args["height"] = height
+    return await _move("pick", args, lambda r: r.pick(x, y, z, width, height=height))
 
 
 @guarded_tool
 async def place(x: Finite, y: Finite, z: Finite) -> str:
-    """Set the held object down at a position from `locate`. Standing still only."""
+    """Set the held object down with its middle at (x, y, z), let go, lift clear, and fold the empty arm back.
+    For a surface spot from `locate`, pass (x, y, z_surface + height / 2), at least 0.04 m above the surface so the
+    held object and jaws clear the table (`place` adds 0.01 m release clearance). Standing still only."""
     return await _move("place", {"x": x, "y": y, "z": z}, lambda r: r.place(x, y, z))
 
 
 @guarded_tool
 async def release(hand: Literal["left", "right"]) -> str:
     """Open the 'left' or 'right' gripper where the hand is now and forget what it held. Whatever it holds drops, so
-    prefer place; use release when a pick ended early with the hand still closed, or place cannot reach a spot."""
+    prefer place; use release only when a pick ended early with the hand still closed or the spot is genuinely
+    unreachable. Do not use release to work around a place tilt or tipping-angle refusal (that drops a tilted object;
+    place it back near where it was picked or re-grasp it level instead)."""
     return await _move("release", {"hand": hand}, lambda r: r.release(hand))
 
 
@@ -444,5 +524,13 @@ def stop() -> str:
     return _report("stop", {}, robot().stop())
 
 
+def main() -> None:
+    """Run the MCP server and always release robot resources (cameras, phone, daemon link) on exit."""
+    try:
+        server.run()
+    finally:
+        close_robot()
+
+
 if __name__ == "__main__":
-    server.run()
+    main()

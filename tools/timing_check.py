@@ -6,12 +6,13 @@ limits (config/tk1-timing.service is config/tk1-daemon.service with `--sim --bod
     sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
     sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up
     sudo systemctl start tk1-timing
-    stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
+    stress-ng --cpu 3 --taskset 0-2 --timeout 600s &
     uv run --frozen python -m tools.timing_check
     sudo systemctl stop tk1-timing
 
 A daemon typed into a shell cannot be the check: a login shell's real-time priority limit is 0, so the kernel refuses
-SCHED_FIFO there and `--sim` runs on without it (Fable R3 R3-SW-3, R3-SN-1).
+SCHED_FIFO there and `--sim` runs on without it (Fable R3 R3-SW-3, R3-SN-1). Keep stress-ng's timeout at 600 s (matching
+`--seconds`) so it exits before `vcan_cost()` measures CAN overhead at normal scheduling priority.
 
 It times the real control tick. It stands the robot, then makes it step for ten minutes, so the walking policy infers
 at 50 Hz and every joint is commanded at 250 Hz, while this process polls `status` 50 times a second as a skill does.

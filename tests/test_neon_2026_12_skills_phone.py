@@ -895,17 +895,23 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
             with pytest.raises(ValueError):
                 rear_points(bad_depth, intr, {})  # type: ignore[arg-type]
 
-        # Non-positive, non-finite, bool, or string intrinsics are rejected without divide-by-zero warning.
-        for bad_intr in (
-            Intrinsics(2, 2, 0.0, 10.0, 1.0, 1.0),
-            Intrinsics(2, 2, 10.0, 0.0, 1.0, 1.0),
-            Intrinsics(2, 2, -10.0, 10.0, 1.0, 1.0),
-            Intrinsics(2, 2, 10.0, -10.0, 1.0, 1.0),
-            Intrinsics(2, 2, float("nan"), 10.0, 1.0, 1.0),
-            Intrinsics(2, 2, 10.0, float("inf"), 1.0, 1.0),
-            Intrinsics(2, 2, 10.0, 10.0, float("nan"), 1.0),
-            Intrinsics(2, 2, True, 10.0, 1.0, 1.0),  # type: ignore[arg-type]
+        # Non-positive, non-finite, bool, or string intrinsics are rejected both by Intrinsics.__post_init__
+        # and by rear_points() if bypassed (without divide-by-zero warning).
+        for bad_args in (
+            (2, 2, 0.0, 10.0, 1.0, 1.0),
+            (2, 2, 10.0, 0.0, 1.0, 1.0),
+            (2, 2, -10.0, 10.0, 1.0, 1.0),
+            (2, 2, 10.0, -10.0, 1.0, 1.0),
+            (2, 2, float("nan"), 10.0, 1.0, 1.0),
+            (2, 2, 10.0, float("inf"), 1.0, 1.0),
+            (2, 2, 10.0, 10.0, float("nan"), 1.0),
+            (2, 2, True, 10.0, 1.0, 1.0),
         ):
+            with pytest.raises(ValueError):
+                Intrinsics(*bad_args)  # type: ignore[arg-type]
+            bad_intr = object.__new__(Intrinsics)
+            for field_name, val in zip(("width", "height", "fx", "fy", "cx", "cy"), bad_args, strict=True):
+                object.__setattr__(bad_intr, field_name, val)
             with pytest.raises(ValueError):
                 rear_points(depth, bad_intr, {})
 

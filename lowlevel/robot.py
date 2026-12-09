@@ -107,15 +107,16 @@ class RobotIO:
         self.read()
 
     def _paced(self, joints: Iterable[Joint]) -> Iterable[list[Joint]]:
-        """`joints` in rounds of one joint per bus. After each round the buses are read and ARM_PACE passes, so no bus
-        is ever handed more than one joint's frames at once (Fable R3 R3-SN-5)."""
+        """`joints` in rounds of one joint per bus. After each round ARM_PACE passes before the buses are read, so no
+        bus is ever handed more than one joint's frames at once and every round's replies (including the final round)
+        have time to arrive and be drained (Fable R3 R3-SN-5, Audit 2026-12-07 tk1-ctrl-3)."""
         queues: dict[int, list[Joint]] = {}
         for joint in joints:
             queues.setdefault(joint.can_bus, []).append(joint)
         for index in range(max((len(queue) for queue in queues.values()), default=0)):
             yield [queue[index] for queue in queues.values() if index < len(queue)]
-            self.read()
             pace_arm(self.hardware)
+            self.read()
 
     def _arm(self, joint: Joint, can_timeout: float) -> None:
         bus = self.hardware.buses[joint.can_bus]
@@ -154,6 +155,7 @@ class RobotIO:
         try:
             report = rs.parse_fault_frame(frame)
         except (ValueError, struct.error):
+            self.bad_frames += 1
             return
         joint = self._by_address.get((bus_index, report.motor_id))
         if joint is None:
@@ -177,7 +179,10 @@ class RobotIO:
     def _param_reply(self, bus_index: int, frame: Frame) -> None:
         try:
             motor_id, param, value = rs.parse_param(frame)
+        except rs.ReadFailed:
+            return
         except (ValueError, struct.error):
+            self.bad_frames += 1
             return
         joint = self._by_address.get((bus_index, motor_id))
         if joint is not None and param == rs.Param.CAN_TIMEOUT:

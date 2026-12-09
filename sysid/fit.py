@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -40,6 +41,7 @@ from sim.model import (
     JOINT_DAMPING,
     TRAINED_ON_JSON,
     TRAINING_TIMESTEP,
+    trained_model_drift,
 )
 from spec.actuators import ACTUATORS
 from spec.robot import ARM_JOINTS, CONTROL_RATE_HZ, GAINS, LEG_JOINTS
@@ -94,6 +96,10 @@ def fit(time: np.ndarray, torque: np.ndarray, velocity: np.ndarray, extra_inerti
     """
     if len(time) == 0:
         raise ValueError("the log has no samples")
+    if not (np.all(np.isfinite(time)) and np.all(np.isfinite(torque)) and np.all(np.isfinite(velocity))):
+        raise ValueError("the log contains non-finite samples")
+    if not math.isfinite(extra_inertia):
+        raise ValueError("extra_inertia must be finite")
     keep = np.append(np.diff(time) > 1.0e-4, True)
     time, torque, velocity = time[keep], torque[keep], velocity[keep]
     if len(time) < max(SMOOTH, 2):  # np.gradient and the smoothing window raised shape errors (tk1-control-3 R3-6)
@@ -291,6 +297,11 @@ def main(argv: list[str] | None = None, models_json: Path | None = None, record:
         print(delay)
     for line in noted:
         print(f"note: {line}")
+    drift = trained_model_drift() if record == TRAINED_ON_JSON else []
+    if drift:
+        print("trained model drift (shipped policy vs current model):")
+        for line in drift:
+            print(f"  - {line}")
     if unexplained(result) is not None:
         raise SystemExit(f"not saved: {failed[0]}. Rerun the step test with the output free and nothing touching it.")
     save(args.model, result, models_json)

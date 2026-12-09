@@ -2,92 +2,97 @@
  "side": "left",
  "width": 0.04,
  "payload_kg": 0.5,
- "targets": 540,
- "reached": 132,
- "poses": 792,
+ "targets": 1170,
+ "reached": 500,
+ "poses": 2880,
  "worst": {
   "left_shoulder_pitch": {
    "target": [
-    0.34,
+    0.38,
     0.28,
-    0.155
+    0.305
    ],
-   "step": "place 1",
-   "held": true,
-   "pose": {
-    "left_shoulder_pitch": -0.6013845471897727,
-    "left_shoulder_roll": 0.09318551071246256,
-    "left_arm_yaw": 0.3551862647197209,
-    "left_elbow": -0.6774973395346506,
-    "left_wrist_roll": 1.4310638121934798
-   },
-   "torque": 3.367
-  },
-  "left_shoulder_roll": {
-   "target": [
-    0.18,
-    0.36,
-    0.055
-   ],
-   "step": "place 1",
-   "held": true,
-   "pose": {
-    "left_shoulder_pitch": -0.19780783141598815,
-    "left_shoulder_roll": 0.11878580059491516,
-    "left_arm_yaw": 0.8315526961244218,
-    "left_elbow": -0.7490522440513182,
-    "left_wrist_roll": 1.4849303478050717
-   },
-   "torque": 1.576
-  },
-  "left_arm_yaw": {
-   "target": [
-    0.18,
-    0.0,
-    0.155
-   ],
+   "height": 0.5,
    "step": "grasp 3",
    "held": true,
    "pose": {
-    "left_shoulder_pitch": -0.150570051411936,
-    "left_shoulder_roll": 0.24047792090253614,
-    "left_arm_yaw": -1.027403057915705,
-    "left_elbow": -1.7277730509982,
-    "left_wrist_roll": 1.8237248114735043
+    "left_shoulder_pitch": -1.0061852267448808,
+    "left_shoulder_roll": -0.020000000000000004,
+    "left_arm_yaw": 0.4482388585122004,
+    "left_elbow": -0.9534959016810942,
+    "left_wrist_roll": 1.1717368569900437
    },
-   "torque": 0.526
+   "torque": 4.063
+  },
+  "left_shoulder_roll": {
+   "target": [
+    0.14,
+    0.36,
+    0.075
+   ],
+   "height": null,
+   "step": "place 1",
+   "held": true,
+   "pose": {
+    "left_shoulder_pitch": 0.1605399958475863,
+    "left_shoulder_roll": 0.09705918645003077,
+    "left_arm_yaw": 0.6569250685790124,
+    "left_elbow": -1.170959467537516,
+    "left_wrist_roll": 1.7656475958881823
+   },
+   "torque": 1.561
+  },
+  "left_arm_yaw": {
+   "target": [
+    0.3,
+    0.24,
+    0.28
+   ],
+   "height": 0.45,
+   "step": "place 1",
+   "held": true,
+   "pose": {
+    "left_shoulder_pitch": -0.26877810882088654,
+    "left_shoulder_roll": 0.3907542698233311,
+    "left_arm_yaw": -0.05356658666993735,
+    "left_elbow": -1.5950407625111513,
+    "left_wrist_roll": 1.9771434721311645
+   },
+   "torque": 0.763
   },
   "left_elbow": {
    "target": [
     0.22,
     0.2,
-    0.155
+    0.135
    ],
+   "height": 0.16,
    "step": "place 0",
    "held": true,
    "pose": {
-    "left_shoulder_pitch": 0.24801837618860423,
+    "left_shoulder_pitch": 0.25007071485174803,
     "left_shoulder_roll": -0.020000000000000004,
-    "left_arm_yaw": 0.06375913810281104,
-    "left_elbow": -1.8560312957368963,
-    "left_wrist_roll": 1.5609905169536462
+    "left_arm_yaw": 0.06504397782040854,
+    "left_elbow": -1.820285237487656,
+    "left_wrist_roll": 1.5598068785824735
    },
-   "torque": 2.07
+   "torque": 2.072
   },
   "left_wrist_roll": {
    "target": [
-    0.3,
-    0.32,
-    0.155
+    0.22,
+    0.2,
+    0.135
    ],
-   "step": "grasp 3",
+   "height": 0.16,
+   "step": "place 0",
    "held": true,
    "pose": {
-    "left_shoulder_pitch": -0.4058479760627289,
-    "left_shoulder_roll": 0.06205674863609458,
-    "left_arm_yaw": 0.4655014637363254,
-    "left_elbow": -1.1778651052961226,
-    "left_wrist_roll": 1.4441610038642425
+    "left_shoulder_pitch": 0.25007071485174803,
+    "left_shoulder_roll": -0.020000000000000004,
+    "left_arm_yaw": 0.06504397782040854,
+    "left_elbow": -1.820285237487656,
+    "left_wrist_roll": 1.5598068785824735
    },
    "torque": 0.061
   }

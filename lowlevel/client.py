@@ -9,6 +9,7 @@ It is also the operator's command line against the running daemon (Fable R2 BP2-
     uv run --frozen python -m lowlevel.client walk --forward 0.2 --seconds 5
     uv run --frozen python -m lowlevel.client arm-walk --minutes 30
     uv run --frozen python -m lowlevel.client level-imu --seconds 5
+    uv run --frozen python -m lowlevel.client clear-parked --side left
 
 arm-walk is the operator's alone, at the robot with it hanging in the hoist. It writes the arming as root through sudo,
 which asks for the password at this terminal; the daemon takes no arming over its RPC, and the MCP server has no tool for
@@ -30,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
+from lowlevel.control import MIN_COMMAND
 from lowlevel.daemon import HOST, PORT, WALK_ARMING
 from lowlevel.imu import level_trim
 from lowlevel.safety import LIMITS, WAKING
@@ -106,6 +108,11 @@ class _Channel:
             except (OSError, ValueError) as error:
                 self.drop()
                 raise DaemonNotAnswering(f"the daemon is not answering: {error}") from error
+            except BaseException:
+                # An interrupt (e.g. KeyboardInterrupt) between request write and reply read may leave a reply queued
+                # on the socket; drop() closes the file/socket so the next call reconnects cleanly (Audit CLI-1).
+                self.drop()
+                raise
             if not _well_formed(reply, request_id):
                 self.drop()
                 raise DaemonNotAnswering(f"a malformed reply to request {request_id}, so the link was reset")
@@ -212,6 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
         "level-imu", help="with the torso set level, average the IMU's gravity and print the imu_trim line to paste"
     )
     level.add_argument("--seconds", type=float, default=5.0)
+    clear_parked = commands.add_parser(
+        "clear-parked",
+        help="clear a parked-arm obstacle record after confirming the spot beside that arm is physically empty",
+    )
+    clear_parked.add_argument("--side", choices=("left", "right"), required=True, help="arm side to clear")
     return parser
 
 
@@ -221,15 +233,34 @@ LEVEL_PASS = 0.5
 
 def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     """Average status gravity for --seconds with the torso set level and print the imu_trim that levels it (TKS-6)."""
+    if not (math.isfinite(args.seconds) and args.seconds > 0.0):
+        print("refused: --seconds must be a finite number above 0", file=out)
+        return 1
     samples, trim = [], (0.0, 0.0)
     end = time.monotonic() + args.seconds
     while not samples or time.monotonic() < end:
         status = link.call("status")
-        trim = tuple(status.get("imu_trim") or (0.0, 0.0))
-        if status.get("gravity") is not None:
+        if "imu_age_ms" in status:
+            age = status["imu_age_ms"]
+            age_ok = (
+                isinstance(age, (int, float))
+                and not isinstance(age, bool)
+                and math.isfinite(age)
+                and 0.0 <= age <= LIMITS.imu_timeout * 1000.0
+            )
+        else:
+            age_ok = True
+        fresh = status.get("gravity") is not None and age_ok
+        if fresh:
+            trim = tuple(status.get("imu_trim") or (0.0, 0.0))
             samples.append(status["gravity"])
         elif time.monotonic() >= end:
-            print("refused: no IMU reading in status. Check the bridge (imu_hz in status)", file=out)
+            if samples:
+                break
+            print(
+                "refused: no fresh IMU reading in status. Check the bridge (imu_hz and imu_age_ms in status)",
+                file=out,
+            )
             return 1
         link.pause(POLL_PAUSE)
     mean = tuple(sum(axis) / len(samples) for axis in zip(*samples, strict=True))
@@ -250,6 +281,9 @@ def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    if not (math.isfinite(args.interval) and args.interval >= 0.0):
+        print("refused: --interval must be a finite number >= 0", file=out)
+        return 1
     keys = None if args.keys is None else [k.strip() for k in args.keys.split(",") if k.strip()]
     reads = 0
     while True:
@@ -269,11 +303,26 @@ def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    for flag, value in (
+        ("--forward", args.forward),
+        ("--sideways", args.sideways),
+        ("--turn", args.turn),
+        ("--seconds", args.seconds),
+    ):
+        if not math.isfinite(value):
+            print(f"refused: {flag} must be a finite number", file=out)
+            return 1
+    if args.seconds < 0.0:
+        print("refused: --seconds must be >= 0", file=out)
+        return 1
+    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
+    if args.seconds > 0.0 and any(velocity.values()) and math.hypot(*velocity.values()) < MIN_COMMAND:
+        print(f"refused: velocity magnitude must be at least {MIN_COMMAND:g} (m/s or rad/s) to step", file=out)
+        return 1
     reply = link.call("walk")
     if not reply["ok"]:
         print(f"refused: {reply['reason']}", file=out)
         return 1
-    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
     if args.seconds <= 0.0 or not any(velocity.values()):
         print(
             "walking with no velocity: it takes the stand hold again after 1 s. Give --forward, --sideways or --turn "
@@ -284,12 +333,15 @@ def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     applied: dict[str, Any] = {}
     end = time.monotonic() + args.seconds
     try:
-        while time.monotonic() < end:
+        while not applied or time.monotonic() < end:
             applied = link.call("set_velocity", **velocity)
             if not applied["ok"]:
                 print(f"stopped: {applied['reason']}", file=out)
                 return 1
-            time.sleep(min(WALK_REFRESH, max(0.0, end - time.monotonic())))
+            remaining = end - time.monotonic()
+            if remaining <= 0.0:
+                break
+            time.sleep(min(WALK_REFRESH, remaining))
     finally:
         try:
             link.call("set_velocity")  # zero: the loop takes the stand hold once both feet are down
@@ -340,6 +392,14 @@ def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
         return _level(link, args, out)
     if args.command == "arm-walk":
         return _arm_walk(link, args, out)
+    if args.command == "clear-parked":
+        reply = link.call("set_parked", side=args.side, spot=None)
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            reason = reply.get("reason") if isinstance(reply, dict) else reply
+            print(f"refused: {reason}", file=out)
+            return 1
+        print(f"cleared parked record for the {args.side} arm", file=out)
+        return 0
     if args.command == "stand":
         reply = link.call("stand")
         if not reply["ok"] and reply["reason"].startswith(WAKING):

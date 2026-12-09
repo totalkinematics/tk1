@@ -13,14 +13,17 @@ import yaml
 
 from lowlevel import powerboard
 from lowlevel.bus import Bus, BusError, SocketCanBus, claim_actuators, release_actuators
-from lowlevel.feetech import ServoBus, ServoMount
+from lowlevel.feetech import BUS_DOWN, COUNTS_PER_RADIAN, ServoBus, ServoMount
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector, trimmed
 from lowlevel.robot import detect_body, scan
 from lowlevel.safety import LIMITS
-from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, Body
+from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, WHEELS, Body, Joint
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
+SERVO_WRAP_MARGIN = 64
+"""Encoder counts (~0.098 rad) of margin kept from 0 and 4095 at both ends of every servo joint's range so
+overtravel or a limp horn can never wrap across 0/4095 and alias by 2*pi (Deep W2 M2)."""
 
 
 class ConfigError(ValueError):
@@ -46,6 +49,8 @@ class RealConfig:
     """Degrees of pitch (nose down positive) and roll the IMU reads with the torso set level: the board's error in its
     carrier, measured at C6 with `lowlevel.client level-imu`. A first stand on legs falls with 4 degrees of it
     (review 2026-12-01, TKS-6)."""
+    gait_forward: float = 1.07
+    """Forward stride scale calibrated at C9 (measured distance divided by commanded distance)."""
     servos: dict[str, ServoMount] = field(
         default_factory=lambda: {s.name: ServoMount(s.servo_id) for s in SERVO_JOINTS}
     )
@@ -84,6 +89,15 @@ class RealConfig:
                 raise ConfigError(f"{path}: servos.{name}.direction is {direction!r}. Use 1 or -1")
             if isinstance(zero, bool) or not isinstance(zero, int) or not 0 <= zero <= 4095:
                 raise ConfigError(f"{path}: servos.{name}.zero_counts is {zero!r}. Use a whole count from 0 to 4095")
+            joint = next(s for s in SERVO_JOINTS if s.name == name)
+            ends = [zero + direction * a * COUNTS_PER_RADIAN for a in (joint.lower, joint.upper)]
+            if not all(SERVO_WRAP_MARGIN <= end <= 4095 - SERVO_WRAP_MARGIN for end in ends):
+                raise ConfigError(
+                    f"{path}: servos.{name}.zero_counts {zero} puts {name}'s range at counts {min(ends):.0f} to "
+                    f"{max(ends):.0f}, outside [{SERVO_WRAP_MARGIN}, {4095 - SERVO_WRAP_MARGIN}] (across or too close "
+                    "to the encoder's 0/4095 wrap). Centre the servo at 2048 before fitting its horn (docs/build.md C5) "
+                    "and measure zero_counts again"
+                )
             servos[name] = ServoMount(servos[name].servo_id, float(direction), zero)
         source = raw.get("power_source", defaults.power_source.value)
         try:
@@ -117,6 +131,12 @@ class RealConfig:
             if bus not in channels:
                 raise ConfigError(f"{path}: can_channels has bus {key!r}. Buses are {', '.join(map(str, channels))}")
             channels[bus] = str(channel)
+        power_channel = str(raw.get("power_channel", defaults.power_channel))
+        if len({*channels.values(), power_channel}) != len(channels) + 1:
+            raise ConfigError(
+                f"{path}: duplicate CAN interface across can_channels ({channels}) and power_channel ({power_channel!r}); "
+                "each bus must use its own SocketCAN channel"
+            )
         mount = raw.get("imu_mount", defaults.imu_mount)
         if (
             not isinstance(mount, (list, tuple))
@@ -125,15 +145,26 @@ class RealConfig:
             or abs(math.hypot(*mount) - 1.0) > 0.01
         ):
             raise ConfigError(f"{path}: imu_mount is {mount!r}. Give the mount's quaternion [w, x, y, z], of norm 1")
+        gait_forward = raw.get("gait_forward", defaults.gait_forward)
+        if (
+            isinstance(gait_forward, bool)
+            or not isinstance(gait_forward, (int, float))
+            or not math.isfinite(gait_forward)
+            or not 0.5 <= float(gait_forward) <= 1.5
+        ):
+            raise ConfigError(
+                f"{path}: gait_forward is {gait_forward!r}. Give a finite scale from 0.5 to 1.5 (calibrated at C9)"
+            )
         return RealConfig(
             can_channels=channels,
-            power_channel=str(raw.get("power_channel", defaults.power_channel)),
+            power_channel=power_channel,
             power_source=power_source,
             lower=lower,
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
             imu_mount=trimmed(tuple(float(v) for v in mount), trim),
             imu_trim=trim,
+            gait_forward=float(gait_forward),
             servos=servos,
         )
 
@@ -155,9 +186,10 @@ def choose_body(
     because frames nobody acknowledges stay in the interface's 10-frame transmit queue from one daemon start to the
     next until it refuses them all (Fable R3 R3-SW-1): on the stand, where nothing is wired to the leg buses, and
     with motor power off. Then the config names the module, and without it the daemon refuses to guess: unpowered
-    legs would otherwise read as the stand and never be enabled. On the stand with motor power on, one GET_ID goes to
-    one leg actuator per leg bus, two frames that fit that queue, and an answer refuses the start: fitted, powered legs
-    would otherwise hang limp and unreported (review 2026-12-01, TKC-10).
+    legs would otherwise read as the stand and never be enabled. On the stand with motor power on, two GET_ID frames
+    go out per leg bus (first leg actuator plus first wheel actuator, four frames total across both buses, well inside
+    that queue), and an answer refuses the start: fitted, powered legs or wheels would otherwise hang limp and
+    unreported (review 2026-12-01, TKC-10; Audit 2026-12-07, tk1-ctrl-15 / OPUS-8.5).
     """
     if expected == STAND.lower:
         # Unless motor power is known to be off: with no status from the board, powered legs went unasked and hung
@@ -165,9 +197,12 @@ def choose_body(
         if motor_power is not False:
             fitted = _legs_answering(buses, sleep)
             if fitted:
+                module_name, codes = fitted
+                trunk_kind = "wheel" if module_name == "wheels" else "leg"
                 raise RuntimeError(
-                    f"config/robot.yaml says lower: stand, but the legs answer ({', '.join(fitted)}). Set lower: legs "
-                    "(docs/build.md section 6), or switch motor power off and unplug the leg trunks"
+                    f"config/robot.yaml says lower: stand, but the {module_name} answer ({', '.join(codes)}). "
+                    f"Set lower: {module_name} (docs/build.md section 6), or switch motor power off and unplug the "
+                    f"{trunk_kind} trunks"
                 )
         return STAND
     if motor_power is False and expected is not None:
@@ -189,22 +224,39 @@ def choose_body(
     )
 
 
-def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) -> list[str]:
-    """The codes of the leg actuators that answer one GET_ID each, the first leg joint on each leg bus."""
-    answered = []
-    for bus in sorted({joint.can_bus for joint in LEGS.lower_joints}):
-        joint = next(j for j in LEGS.lower_joints if j.can_bus == bus)
+def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) -> tuple[str, list[str]] | None:
+    """Probe the first leg and wheel actuator on each leg bus (2 frames/bus), returning (module, codes) if any answers."""
+    probes: dict[int, list[tuple[str, Joint]]] = {}
+    for module_name, lower in (("legs", LEGS.lower_joints), ("wheels", WHEELS.lower_joints)):
+        seen: set[int] = set()
+        for joint in lower:
+            if joint.can_bus not in seen:
+                seen.add(joint.can_bus)
+                probes.setdefault(joint.can_bus, []).append((module_name, joint))
+    by_module: dict[str, list[str]] = {}
+    for bus in sorted(probes):
+        if bus not in buses:
+            continue
+        entries = probes[bus]
         try:
-            if bus in buses and scan(buses[bus], sleep, [joint.can_id]):
-                answered.append(joint.code)
+            found = set(scan(buses[bus], sleep, [joint.can_id for _, joint in entries]))
         except BusError:
-            continue  # nothing acknowledges: no legs on this bus
-    return answered
+            continue  # nothing acknowledges: no legs or wheels on this bus
+        for module_name, joint in entries:
+            if joint.can_id in found:
+                by_module.setdefault(module_name, []).append(joint.code)
+    if not by_module:
+        return None
+    module_name, codes = next(iter(by_module.items()))
+    return module_name, codes
 
 
 class RealHardware:
+    _last_board_poll: float = -math.inf
+
     def __init__(self, config: RealConfig | None = None) -> None:
         self._lock = claim_actuators()  # before any CAN socket: nothing may touch a running robot's actuators (SW7)
+        self._last_board_poll = -math.inf
         self._opened = ExitStack()
         """Everything _open opened, closed in reverse. A start that failed part way left its CAN sockets and the IMU
         reader's thread open, and a close that raised skipped the rest (Neon review 2026-12-02, M7)."""
@@ -216,7 +268,9 @@ class RealHardware:
             except Exception:
                 pass  # best effort: the start's own error is the one to report
             finally:
-                release_actuators(self._lock)
+                lock, self._lock = self._lock, None
+                if lock is not None:
+                    release_actuators(lock)
             raise
 
     def _open(self, config: RealConfig | None) -> None:
@@ -301,6 +355,11 @@ class RealHardware:
         """The level trim in config/robot.yaml, degrees of pitch and roll, for status (TKS-6)."""
         return list(self.config.imu_trim)
 
+    @property
+    def gait_forward(self) -> float:
+        """The calibrated forward stride scale in config/robot.yaml, for status (CROSS-15)."""
+        return self.config.gait_forward
+
     def estop_pressed(self) -> bool:
         return self._imu.estop()
 
@@ -310,12 +369,21 @@ class RealHardware:
     def resistor_hot(self) -> bool:
         return self._imu.resistor_hot()
 
-    def battery(self) -> BatteryReading | None:
+    def _poll_board(self) -> powerboard.Report | None:
+        """Poll can4 at most once per millisecond so motor_power() and battery() share one syscall per 4 ms tick."""
+        now = self._board.now()
+        if now - self._last_board_poll < 0.001:
+            return self._board.latest
         report = self._board.poll()
+        self._last_board_poll = now
+        return report
+
+    def battery(self) -> BatteryReading | None:
+        report = self._poll_board()
         return None if report is None else BatteryReading(report.status.battery_voltage, report.time)
 
     def motor_power(self) -> MotorPowerReading | None:
-        report = self._board.poll()
+        report = self._poll_board()
         return None if report is None else MotorPowerReading(report.status.motor_power_on, report.time)
 
     def cut_motor_power(self) -> None:
@@ -335,6 +403,8 @@ class RealHardware:
         return self._servos.angles()
 
     def servo_faults(self) -> dict[str, str]:
+        if getattr(self._servos, "mounts", None) and not getattr(self._servos, "alive", True):
+            return dict.fromkeys(self._servos.mounts, f"{BUS_DOWN}: servo driver stopped: restart the daemon")
         return dict(self._servos.faults)
 
     def servo_errors(self) -> dict[str, str]:
@@ -348,4 +418,6 @@ class RealHardware:
         try:
             self._opened.close()  # every part, even after one raised
         finally:
-            release_actuators(self._lock)  # even if a close raised (RL-2)
+            lock, self._lock = self._lock, None
+            if lock is not None:
+                release_actuators(lock)  # even if a close raised (RL-2), idempotent (Deep W2 I10)

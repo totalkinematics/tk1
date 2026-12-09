@@ -60,7 +60,7 @@ class Port:
 
     feed: list = []
 
-    def __init__(self, port, baud, timeout) -> None:
+    def __init__(self, port, baud, timeout, **kwargs) -> None:
         self.timeout = timeout
 
     @property

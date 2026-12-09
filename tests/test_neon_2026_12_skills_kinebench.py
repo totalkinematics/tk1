@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from kinebench.episode import Episode
-from kinebench.tasks import TABLE_TOP, TASKS, _base, _hanging, _nearest_setup, _pick, _placeable, _start
+from kinebench.tasks import TABLE_TOP, TASKS, _base, _hanging, _nearest_setup, _pick, _start
 from mcp_server import server as mcp
 from skills.kinematics import grip_point
 from skills.robot import place_plan
@@ -66,14 +66,28 @@ def test_a_target_left_standing_on_another_object_is_not_held() -> None:
     episode = Episode(task, 7)
     try:
         target = episode.setup.truth["target"]
+        target_h = 2.0 * target.kind.half_height
         under = next(
             item
             for item in episode.setup.truth["items"][1:]
             if np.sign(item.xy[1]) == np.sign(target.xy[1])
-            and _placeable(*item.xy, target.kind, TABLE_TOP + 2 * item.kind.half_height)
+            and place_plan(
+                "left" if item.xy[1] >= 0.0 else "right",
+                np.array(
+                    [
+                        *item.xy,
+                        TABLE_TOP + 2 * item.kind.half_height + target.kind.half_height + 0.01 - episode.setup.body.base_height,
+                    ]
+                ),
+                target.kind.width,
+                _hanging("left" if item.xy[1] >= 0.0 else "right"),
+                height=target_h,
+            )
+            is not None
         )
         _start(episode)
-        _pick(episode, target)
+        px, py, pz = _base(episode, target.xy, TABLE_TOP + target.kind.half_height)
+        episode.call("pick", {"x": px, "y": py, "z": pz, "width": target.kind.width, "height": target_h})
         top = TABLE_TOP + 2 * under.kind.half_height + target.kind.half_height
         x, y, z = _base(episode, under.xy, top)
         assert "released" in episode.call("place", {"x": x, "y": y, "z": z})[0].text
@@ -99,7 +113,13 @@ def test_an_item_set_on_its_pad_but_still_in_the_hand_is_not_placed() -> None:
         held = episode.robot.status()["held"]
         side = next(iter(held))
         x, y, z = _base(episode, pad.xy, pad.top + item.kind.half_height)
-        above, down = place_plan(side, np.array([x, y, z + 0.005]), float(held[side]), episode.robot._arm_angles(side))
+        above, down = place_plan(
+            side,
+            np.array([x, y, z + 0.005]),
+            float(held[side]),
+            episode.robot._arm_angles(side),
+            held_up=episode.robot._held_up.get(side),
+        )
         episode.robot._move_arm(side, above)  # place's own moves, without its letting go
         episode.robot._move_arm(side, down, 1.5)
         episode.call("finish", {"answer": "done"})

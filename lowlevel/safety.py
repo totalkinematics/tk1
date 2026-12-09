@@ -68,6 +68,13 @@ class Limits:
     battery_max: float = 70.0
     """No supply or pack on this robot reads outside this range. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V,
     which must never clear the low-battery stand or cut checks."""
+    battery_overvoltage: float = 58.0
+    """Above regen dump onset (56.4 V) and below the 60 V actuator rating. Higher readings trip damping and block stand."""
+
+    @property
+    def battery_volts_range(self) -> tuple[float, float]:
+        """Plausible power-board input window. Outside it (e.g. 491.7 V from wrong VOLTS_ORDER) is corrupt telemetry."""
+        return (self.battery_min, self.battery_max)
     battery_timeout: float = 3.0
     """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board's
     auto-report interval is parameter 0x8004: 5 ms by default, settable from 5 ms to 2 s (manual). The daemon leaves the
@@ -265,6 +272,44 @@ def arm_lag_limit(joint: Joint, limits: Limits = LIMITS) -> float:
 
 ARM_NAMES = frozenset(joint.name for joint in ARM_JOINTS)
 
+BOARD_TRIP_FAULTS: frozenset[str] = frozenset(
+    {
+        "power chip overcurrent",
+        "power chip overtemperature",
+        "board overtemperature",
+        "sampled overcurrent",
+        "input overvoltage",
+        "motor bus overvoltage",
+        "24 V overvoltage",
+        "12 V overvoltage",
+        "branch overcurrent",
+        "current sensor fault",
+        "soft start fault",
+    }
+)
+"""Power-board fault bits that trip damping and block standing. Undervoltage bits are handled by the battery rules
+or expected while motor power is switched off after a stop."""
+
+
+def _board_hardware_fault(report: Mapping | None) -> str | None:
+    """Critical power-board hardware faults that must damp the robot and refuse standing regardless of mode."""
+    if not isinstance(report, Mapping):
+        return None
+    faults = [fault for fault in (report.get("faults") or ()) if fault in BOARD_TRIP_FAULTS]
+    if faults:
+        return f"power board fault: {', '.join(faults)}"
+    return None
+
+
+def _board_fault(report: Mapping | None) -> str | None:
+    """Why the power board's own report must damp the robot and refuse standing, or None."""
+    if not isinstance(report, Mapping):
+        return None
+    setup_error = report.get("setup_error")
+    if setup_error:
+        return f"power board setup error: {setup_error}"
+    return _board_hardware_fault(report)
+
 
 def allowed_seconds(actuator: Actuator, torque: float) -> float:
     """How long the actuator may hold `torque` at standstill, from the vendor's overload curve. inf if continuous. A
@@ -411,6 +456,11 @@ class Supervisor:
                 f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
                 f"off at the power board {limits.battery_cut_after:.0f} s after this trip"
             )
+        if battery.volts > limits.battery_overvoltage:
+            return (
+                f"battery overvoltage at {battery.volts:.1f} V (limit {limits.battery_overvoltage:.1f} V): "
+                "check the regen clamp and pack voltage"
+            )
         if not math.isfinite(command_time):
             return "command time is not finite"
         command_age = now - command_time
@@ -506,7 +556,10 @@ class Supervisor:
             dt = max(0.0, min(delta, 0.1)) if math.isfinite(delta) else 0.1 if delta > 0.0 else 0.0
         self._last_update = now
         for joint in self.joints:
-            torque = states[joint.name].torque
+            state = states[joint.name]
+            if not (now - state.time <= self.limits.feedback_timeout) or not math.isfinite(state.torque):
+                continue
+            torque = state.torque if state.enabled else 0.0
             allowed = allowed_seconds(joint.actuator, torque)
             if math.isinf(allowed):
                 margin = max(0.0, 1.0 - (torque / joint.actuator.stall_torque) ** 2)
@@ -534,7 +587,11 @@ class Supervisor:
         velocity = min(max(command.velocity, -speed), speed)
         if kd > 0.0:
             # The drive adds kd * velocity as well: what the command asks stays inside the limit with it. The measured
-            # speed's own term, -kd * q', opposes the motion and is left to the drive (Neon review 2026-12-02, minor)
+            # speed's own term, -kd * q', opposes the motion and is left to the drive (Neon review 2026-12-02, minor).
+            # Owner decision tk1-ctrl-16 (OPUS-5): at q' = -4 rad/s (below arm_speed_trip = 4.5 rad/s) an EL05's 3.0 N·m
+            # cap plus -kd*q' reaches 5.0 N·m at the drive. Option B writes Param.LIMIT_TORQUE (0x700B) = joint.torque_limit
+            # in RobotIO._arm()/reenable() once C4/C7 bench testing confirms MIT Type 1 enforces 0x700B; guarded by a
+            # strict xfail in tests/test_audit_20261207_ctrl_skills.py.
             base = kp * (position - state.position) + torque
             velocity = min(max(velocity, (-joint.torque_limit - base) / kd), (joint.torque_limit - base) / kd)
         return JointCommand(position, kp, kd, velocity, torque)
@@ -600,13 +657,14 @@ class Supervisor:
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
         if fault is None:
             self._stalled_since.clear()
-            self.mode, self.reason = Mode.RUNNING, ""
+            self._low_since = None  # valid charged pack (>= battery_low) just verified: prevent cutting a RUNNING robot (Deep W3 m1)
             self.tripped = False
+            self.mode, self.reason = Mode.RUNNING, ""
             self.epoch += 1
         return fault
 
     def battery_missing(self, now: float, battery: BatteryReading | None) -> str | None:
-        """Why there is no battery reading to go by: none, too old, or not a number. None if there is one."""
+        """Why there is no battery reading to go by: none, too old, not a number, or implausible. None if valid."""
         if not math.isfinite(now):
             return "clock is not finite"
         if battery is None:
@@ -620,6 +678,12 @@ class Supervisor:
             return f"no battery reading for {age:.1f} s: power board telemetry lost"
         if not math.isfinite(battery.volts):
             return "the battery reading is not a number: power board telemetry is corrupt"
+        low, high = self.limits.battery_volts_range
+        if not low <= battery.volts <= high:
+            return (
+                f"battery reads {battery.volts:.1f} V, outside {low:g} to {high:g} V: "
+                "power board telemetry is corrupt (check VOLTS_ORDER)"
+            )
         return None
 
     def _battery_out_of_range(self, battery: BatteryReading | None) -> str | None:
@@ -636,9 +700,9 @@ class Supervisor:
         key_cycle_owed: str | None = None,
         setup_error: str | None = None,
     ) -> str | None:
-        """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a corrupt/out-of-range
-        or low pack reading, a power-board setup error or pending re-setup, or a power-board setting change whose key
-        cycle has not happened yet."""
+        """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a corrupt/out-of-range,
+        overvoltage or low pack reading, a power-board setup error or pending re-setup, or a power-board setting change
+        whose key cycle has not happened yet."""
         if self.wiring_fault is not None:
             return self.wiring_fault
         if battery is not None and not math.isfinite(battery.volts):
@@ -648,6 +712,11 @@ class Supervisor:
         out_of_range = self._battery_out_of_range(battery)
         if out_of_range is not None:
             return out_of_range
+        if battery is not None and battery.volts > self.limits.battery_overvoltage:
+            return (
+                f"battery overvoltage at {battery.volts:.1f} V (limit {self.limits.battery_overvoltage:.1f} V): "
+                "check the regen clamp and pack voltage"
+            )
         if battery is not None and battery.volts < self.limits.battery_low:
             return (
                 f"battery at {battery.volts:.1f} V, charge it before standing: pull the XT90-S key and charge both "
@@ -688,10 +757,12 @@ class Supervisor:
             return False
         if not math.isfinite(battery.volts) or not limits.battery_min <= battery.volts <= limits.battery_max:
             return False  # corrupt or out-of-range (e.g. wrong VOLTS_ORDER): neither ends the count nor starts it
-        if battery.volts >= limits.battery_low:
+        if limits.battery_low <= battery.volts <= limits.battery_overvoltage:
             if voltage_untrusted:
                 return False  # never let an aliased/untrusted reading clear a low-battery cut latch
             self._low_since = self.battery_cut = None
+            return False
+        if battery.volts > limits.battery_overvoltage:
             return False
         if self._low_since is None:
             if battery.volts >= limits.battery_trip:
@@ -892,12 +963,14 @@ class SafeRobot:
             self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
         if hot:
             self.supervisor.trip(resistor_hot_reason(self._power_channel))  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
+        hw_fault = _board_hardware_fault(board)
+        if hw_fault is not None:
+            self.supervisor.trip(hw_fault)
         if self.telemetry_error is not None:
             self.supervisor.trip(self.telemetry_error)
         setup_error, owed = self._board_reasons(board)
-        board_fault = setup_error or owed
-        if board_fault is not None and self.supervisor.mode == Mode.RUNNING:
-            self.supervisor.trip(board_fault)
+        if (setup_error or owed) is not None and self.supervisor.mode == Mode.RUNNING:
+            self.supervisor.trip(f"power board setup error: {setup_error}" if setup_error else owed)
         if not any(channel.startswith(("bridge_alive", "estop_pressed", "motor_power")) for channel in failed):
             self.supervisor.check_stop_path(now, estop, power, bridge_alive=bridge)
         sent = self.supervisor.filter(
@@ -980,6 +1053,9 @@ class SafeRobot:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.
             return blocked
+        board_fault = _board_fault(board)
+        if board_fault is not None:
+            return board_fault
         now = self.hardware.now()
         if not math.isfinite(now):
             return self.check_diverged() or "clock is not finite"

@@ -149,6 +149,135 @@ def test_a_refused_arm_command_ends_the_check_by_name(capsys) -> None:
     assert code == 2 and "the robot refused a command: the right arm's bus is down" in capsys.readouterr().err
 
 
+def test_reach_rejects_torso_colliding_path_and_routes_transit_clear() -> None:
+    """CARBON-4: reach_check must reject vertical segments passing through the torso/head without sending set_arms,
+    and _reach_and_measure must route to high via _transit_arm so tuck -> high detours clear of the chassis."""
+    tip = kinematics.FIXED_JAW_TIP
+
+    def never(prompt: str) -> None:
+        raise AssertionError("it prompted the operator on a colliding reach")
+
+    # 1. (0.14, 0.0, 0.055): endpoint IK succeeds, but above -> at collides with the torso chassis.
+    spy = _StuckArm()
+    out = io.StringIO()
+    code = check.main(["reach", "--x", "0.14", "--y", "0.0", "--z", "0.055"], Robot(spy), out, never)
+    assert code == 1 and "torso or head" in out.getvalue(), out.getvalue()
+    assert "set_arms" not in spy.sent and "set_servos" not in spy.sent, spy.sent
+
+    # 2. (0.14, 0.0, 0.025): vertical descent is clear, but tuck -> high collides directly and needs a waypoint detour.
+    class _TrackingArm:
+        def __init__(self) -> None:
+            self.time = 0.0
+            names = (*kinematics.joint_names("left"), "left_wrist_roll")
+            self.angles = {name: 0.0 for name in names}
+            self.poses: list[dict[str, float]] = [dict(self.angles)]
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.1
+                return {
+                    "time": self.time,
+                    "behaviour": "stand",
+                    "joints": {name: {"angle": angle} for name, angle in self.angles.items()},
+                    "servos": {},
+                }
+            if method == "set_arms":
+                self.angles.update(params["angles"])
+                self.poses.append(dict(self.angles))
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    tracker = _TrackingArm()
+    out2 = io.StringIO()
+    code2 = check.main(["reach", "--x", "0.14", "--y", "0.0", "--z", "0.025"], Robot(tracker), out2, lambda prompt: None)
+    assert code2 == 0, out2.getvalue()
+    for a, b in zip(tracker.poses, tracker.poses[1:], strict=False):
+        assert not kinematics.path_in_torso("left", a, b, tip), f"arm move collided with torso/head: {a} -> {b}"
+
+
+def test_reach_from_below_routes_clear_of_torso_and_prechecks_untuckable_starts(monkeypatch) -> None:
+    """NEON-R2-1 & CARBON-R2-3: _tuck_from_below must never drive an inward-yawed low pose into CHASSIS, and
+    reach_check must pre-check start -> back -> tuck before opening the gripper or sending any set_arms."""
+    from skills.robot import carry_pose, reach
+
+    tip = kinematics.FIXED_JAW_TIP
+    aim = kinematics.aim(0.04)
+    neon_start = reach("left", np.array([0.18, 0.10, 0.06]), carry_pose("left"), aim)
+    assert neon_start is not None and not kinematics.arm_in_torso("left", neon_start, tip)
+    carbon_start = {
+        "left_shoulder_pitch": -0.8,
+        "left_shoulder_roll": -0.04,
+        "left_arm_yaw": -1.5,
+        "left_elbow": -0.5,
+        "left_wrist_roll": 0.0,
+    }
+    assert not kinematics.arm_in_torso("left", carbon_start, tip)
+
+    class _TrackingArm:
+        def __init__(self, start: dict[str, float]) -> None:
+            self.time = 0.0
+            self.angles = dict(start)
+            self.poses: list[dict[str, float]] = [dict(start)]
+            self.sent: list[str] = []
+
+        def call(self, method: str, **params):
+            self.sent.append(method)
+            if method == "status":
+                self.time += 0.1
+                return {
+                    "time": self.time,
+                    "stop_count": 0,
+                    "epoch": 1,
+                    "safety": "running",
+                    "behaviour": "stand",
+                    "held": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.angles.items()},
+                    "servos": {},
+                }
+            if method == "set_arms":
+                self.angles.update(params["angles"])
+                self.poses.append(dict(self.angles))
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for start, target in ((neon_start, ("0.24", "0.15", "0.10")), (carbon_start, ("0.25", "0.13", "0.095"))):
+        tr = _TrackingArm(start)
+        out = io.StringIO()
+        code = check.main(
+            ["reach", "--x", target[0], "--y", target[1], "--z", target[2]],
+            Robot(tr),
+            out,
+            lambda prompt: None,
+        )
+        assert code == 0, out.getvalue()
+        for a, b in zip(tr.poses, tr.poses[1:], strict=False):
+            assert not kinematics.path_in_torso("left", a, b, tip), f"colliding move {a} -> {b}"
+            assert not kinematics.arm_in_torso("left", b, tip), f"colliding endpoint {b}"
+
+    # When from_below tuck transit has no collision-free path, reach_check must reject with exit 1 BEFORE any command
+    orig_transit = kinematics.transit_clear
+    tuck = carry_pose("left")
+    monkeypatch.setattr(
+        kinematics,
+        "transit_clear",
+        lambda side, a, b, grip=kinematics.GRIP_OFFSET: False if a == neon_start or b == tuck else orig_transit(side, a, b, grip),
+    )
+    spy = _TrackingArm(neon_start)
+    out_blocked = io.StringIO()
+    code_blocked = check.main(
+        ["reach", "--x", "0.24", "--y", "0.15", "--z", "0.10"],
+        Robot(spy),
+        out_blocked,
+        lambda prompt: (_ for _ in ()).throw(AssertionError("prompted on untuckable start")),
+    )
+    assert code_blocked == 1 and "torso or head" in out_blocked.getvalue(), out_blocked.getvalue()
+    assert "set_arms" not in spy.sent and "set_servos" not in spy.sent, spy.sent
+
+
 @pytest.mark.cad
 def test_the_jaw_end_reach_aims_with_is_the_so101_fixed_jaws() -> None:
     import cadquery as cq
@@ -514,3 +643,102 @@ def test_coast_refuses_what_it_cannot_measure() -> None:
         daemon.stop()
         sim.close()
     assert "wheeled base" in out.getvalue()
+
+
+def test_r11_neon_r10_4_reach_check_parked_stow_is_abortable_and_holds_on_ctrl_c(at_table) -> None:
+    """NEON-R10-4 + CARBON-R10-1:
+    1. KeyboardInterrupt during parked-arm `_stow_empty_side()` inside `reach_check` calls `robot._hold()` and
+       propagates without prompting `measured`.
+    2. `stop` during parked-arm `_stow_empty_side()` returns 1 with `FAIL: stopped` (never uncaught `Refused`).
+    3. `stop` + `stand` during parked-arm `_stow_empty_side()` is caught by `@_abortable` (`stop_count`/`epoch`
+       baseline) and returns 1 with `FAIL: stopped` without invoking `measured`.
+    4. On `lower: stand` (`max_speed == []`), an un-stowable parked arm prints a stand-accurate hint without
+       telling the operator to call `walk_to(-0.2)`."""
+    import numpy as np
+
+    sim, daemon, robot = at_table
+    spot = np.array([0.22, 0.04, 0.20])
+
+    # 1. KeyboardInterrupt during parked stow calls _hold() and never calls measured
+    robot._set_parked("left", spot, 0.04, 0.45)
+    hold_calls: list[bool] = []
+    measured_calls: list[str] = []
+    orig_hold = robot._hold
+    orig_stow = robot._stow_empty_side
+
+    def spy_hold() -> None:
+        hold_calls.append(True)
+        orig_hold()
+
+    def raise_ctrlc(side, status, *a, **k):
+        raise KeyboardInterrupt
+
+    robot._hold = spy_hold  # type: ignore[method-assign]
+    robot._stow_empty_side = raise_ctrlc  # type: ignore[method-assign]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            check.reach_check(robot, "left", np.array([0.25, 0.13, 0.095]), io.StringIO(), measured_calls.append)
+        prev_holds = len(hold_calls)
+        assert prev_holds >= 1 and not measured_calls
+        rc_ctrlc = check.main(
+            ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, io.StringIO(), measured_calls.append
+        )
+        assert rc_ctrlc == 130 and len(hold_calls) > prev_holds and not measured_calls
+    finally:
+        robot._hold = orig_hold  # type: ignore[method-assign]
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+
+    # 2. stop during parked stow returns 1 with FAIL: stopped
+    assert robot.stand().ok
+    robot._set_parked("left", spot, 0.04, 0.45)
+    measured_calls.clear()
+
+    def stop_mid_stow(side, status, *a, **k):
+        daemon.call("stop", {})
+        robot.status()
+        return True
+
+    robot._stow_empty_side = stop_mid_stow  # type: ignore[method-assign]
+    try:
+        out_stop = io.StringIO()
+        rc_stop = check.main(["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out_stop, measured_calls.append)
+    finally:
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+    assert rc_stop == 1 and "FAIL: stopped" in out_stop.getvalue() and not measured_calls, out_stop.getvalue()
+
+    # 3. stop + stand during parked stow must still abort under @_abortable (never invoke measured)
+    assert robot.stand().ok
+    robot._set_parked("left", spot, 0.04, 0.45)
+    measured_calls.clear()
+
+    def stop_then_stand_mid_stow(side, status, *a, **k):
+        daemon.call("stop", {})
+        daemon.call("stand", {})
+        robot.status()
+        return True
+
+    robot._stow_empty_side = stop_then_stand_mid_stow  # type: ignore[method-assign]
+    try:
+        out_restand = io.StringIO()
+        rc_restand = check.main(
+            ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out_restand, measured_calls.append
+        )
+    finally:
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+    assert rc_restand == 1 and "FAIL: stopped" in out_restand.getvalue() and not measured_calls, out_restand.getvalue()
+
+    # 4. CARBON-R10-1: un-stowable parked arm on STAND prints stand-accurate hint without walk_to(-0.2)
+    assert robot.stand().ok
+    robot._set_parked("left", spot, 0.04, 0.45)
+    robot._stow_empty_side = lambda *a, **k: False  # type: ignore[method-assign]
+    try:
+        out_parked = io.StringIO()
+        rc_parked = check.main(
+            ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out_parked, measured_calls.append
+        )
+    finally:
+        robot._stow_empty_side = orig_stow  # type: ignore[method-assign]
+    assert rc_parked == 1 and "walk_to" not in out_parked.getvalue() and "clear the spot" in out_parked.getvalue(), (
+        out_parked.getvalue()
+    )
+

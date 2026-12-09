@@ -69,13 +69,17 @@ if MISSING:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_powerboard_key_cycle_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep every test's persistent key-cycle-owed record inside its own tmp_path and model a live Linux
-    `boot_id` UUID by default so tests exercise the real Ubuntu 24.04 same-boot gate across both macOS and
-    Linux (tests modeling non-Linux hosts unlink `powerboard.BOOT_ID_PATH` explicitly)."""
+def _isolate_powerboard_key_cycle_state(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep every test's persistent key-cycle-owed record inside its own private temp dir (without polluting the
+    test's own `tmp_path`) and model a live Linux `boot_id` UUID by default so tests exercise the real Ubuntu 24.04
+    same-boot gate across both macOS and Linux (tests modeling non-Linux hosts unlink `powerboard.BOOT_ID_PATH`
+    explicitly)."""
     from lowlevel import powerboard
 
-    boot_file = tmp_path / ".test-boot-id"
+    state_dir = tmp_path_factory.mktemp("powerboard_state")
+    boot_file = state_dir / ".test-boot-id"
     boot_file.write_text("00000000-0000-4000-8000-000000000001\n", encoding="utf-8")
-    monkeypatch.setattr(powerboard, "KEY_CYCLE_STATE", tmp_path / "key-cycle-owed")
+    monkeypatch.setattr(powerboard, "KEY_CYCLE_STATE", state_dir / "key-cycle-owed")
     monkeypatch.setattr(powerboard, "BOOT_ID_PATH", boot_file)

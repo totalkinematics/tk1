@@ -42,6 +42,10 @@ class Param(IntEnum):
     IQ_REF = 0x7006
     SPD_REF = 0x700A
     LIMIT_TORQUE = 0x700B
+    """Drive-side torque limit (N·m). Open owner decision tk1-ctrl-16 (OPUS-5 / OPUS-R2-5): C4 bench enforcement
+    (`sysid.bench hold --clamped --drive-limit <L> --torque >= max(1.5 * L, L + 2.5 * max(0.15, 0.10 * L))`) must
+    confirm MIT Type.CONTROL actually clamps torque to 0x700B (RAM echo via `limit-torque-test` alone does not prove
+    enforcement) before arming writes joint.torque_limit (Option B)."""
     LOC_REF = 0x7016
     LIMIT_SPD = 0x7017
     LIMIT_CUR = 0x7018
@@ -236,7 +240,8 @@ def parse_fault_frame(frame: Frame) -> FaultReport:
     kind, data2, _ = split_identifier(frame.can_id)
     if kind != Type.FAULT:
         raise ValueError(f"communication type {kind} is not a fault frame")
-    value, warning = struct.unpack("<II", frame.data.ljust(8, b"\x00"))
+    _eight_bytes(frame, "fault")
+    value, warning = struct.unpack("<II", frame.data)
     return FaultReport(
         motor_id=data2 & 0xFF,
         faults=_bit_names(value, FAULT_FRAME_BITS, "fault bit"),
@@ -293,7 +298,14 @@ def get_id(host_id: int, motor_id: int) -> Frame:
     return _host_frame(Type.GET_ID, host_id, motor_id)
 
 
+_NONNEG_PARAMS = frozenset({Param.LIMIT_TORQUE, Param.LIMIT_SPD, Param.LIMIT_CUR})
+
+
 def set_can_id(host_id: int, motor_id: int, new_id: int) -> Frame:
+    if isinstance(host_id, bool) or not isinstance(host_id, int) or not 0 <= host_id <= 0xFF:
+        raise ValueError(f"host CAN id must be an integer in 0..255, not {host_id!r}")
+    if isinstance(new_id, bool) or not isinstance(new_id, int) or not 1 <= new_id <= 0x7F:
+        raise ValueError(f"new actuator CAN id must be an integer in 1..127, not {new_id!r}")
     return Frame(_identifier(Type.SET_CAN_ID, (new_id << 8) | host_id, motor_id), bytes(8))
 
 
@@ -306,8 +318,18 @@ def read_param(host_id: int, motor_id: int, param: Param) -> Frame:
 
 
 def write_param(host_id: int, motor_id: int, param: Param, value: float | int) -> Frame:
+    if isinstance(value, bool):
+        raise ValueError(f"parameter {param.name} value must be numeric, not {value!r}")
     layout = PARAM_FORMAT.get(param, "<f")
-    packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")
+    if layout == "<f":
+        fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError(f"parameter {param.name} value must be finite, not {value!r}")
+        if param in _NONNEG_PARAMS and fval < 0.0:
+            raise ValueError(f"parameter {param.name} value must be non-negative, not {value!r}")
+        packed = struct.pack(layout, fval).ljust(4, b"\x00")
+    else:
+        packed = struct.pack(layout, int(value)).ljust(4, b"\x00")
     return _host_frame(Type.WRITE_PARAM, host_id, motor_id, struct.pack("<H2x", param) + packed)
 
 

@@ -179,13 +179,73 @@ def test_the_reader_tells_a_hot_resistor_from_a_press_and_from_silence() -> None
     assert not reader.resistor_hot(), "a quiet bridge is BRIDGE_SILENT, not a hot resistor"
 
 
-def test_the_sketch_reads_cutoff_1_on_its_own_pin() -> None:
+def test_the_sketch_reads_cutoff_1_on_its_own_pin(tmp_path: Path) -> None:
+    """Compile imu_bridge.ino on the host and verify PIN_CUTOFF (GPIO 6) debounces into flag bit 2 (0x04)
+    independently of PIN_ESTOP (GPIO 4, bit 0 / 0x01) (OPUS-R2-2)."""
+    import shutil
+    import subprocess
+
     sketch = (FIRMWARE / "imu_bridge.ino").read_text()
     assert "const int PIN_CUTOFF = 6;" in sketch
     assert "pinMode(PIN_CUTOFF, INPUT_PULLUP);" in sketch
-    assert "bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);" in sketch
-    (flags,) = [line for line in sketch.splitlines() if "packet[3] =" in line]
-    assert "pressed ? 0x01" in flags and "hot ? 0x04" in flags
+    assert "(void)pressed;" not in sketch and "(void)hot;" not in sketch
+
+    cxx = next((shutil.which(name) for name in ("c++", "clang++", "g++") if shutil.which(name)), None)
+    if cxx is None:
+        pytest.skip("no C++ compiler on this machine")
+    tests_dir = Path(__file__).resolve().parent
+    body = "\n".join(
+        line if not line.startswith("#include <") else f"// {line}" for line in sketch.splitlines()
+    )
+    harness = (
+        '#include <cstdio>\n#include <cstdlib>\n#include "imu_bridge_stub.h"\n#line 1 "imu_bridge.ino"\n'
+        + body
+        + r"""
+static void step_pkt(uint32_t t_us) {
+  stub::now_us = t_us;
+  stub::queued_events.push_back({SH2_GYROSCOPE_CALIBRATED, 0.0f, 0.0f, 0.0f, 0.0f});
+  stub::queued_events.push_back({SH2_GAME_ROTATION_VECTOR, 1.0f, 0.0f, 0.0f, 0.0f});
+  loop();
+}
+int main() {
+  if (PIN_CUTOFF != 6 || PIN_ESTOP != 4) return 2;
+  stub::reset_all();
+  stub::pins[PIN_ESTOP] = LOW;
+  stub::pins[PIN_CUTOFF] = LOW;
+  setup();
+  step_pkt(0); step_pkt(5000); step_pkt(10000);
+  if (stub::written_packets.size() != 1 || (stub::written_packets.back()[3] & 0x05) != 0x00) return 3;
+  // Cutoff opens (HIGH): debounced for 2 samples, sets bit 2 (0x04) on 3rd while estop bit 0 stays clear
+  stub::pins[PIN_CUTOFF] = HIGH;
+  step_pkt(15000);
+  if ((stub::written_packets.back()[3] & 0x05) != 0x00) return 4;
+  step_pkt(20000);
+  if ((stub::written_packets.back()[3] & 0x05) != 0x00) return 5;
+  step_pkt(25000);
+  if ((stub::written_packets.back()[3] & 0x05) != 0x04) return 6;
+  // Cutoff closes (LOW): clears on 3rd sample
+  stub::pins[PIN_CUTOFF] = LOW;
+  step_pkt(30000); step_pkt(35000); step_pkt(40000);
+  if ((stub::written_packets.back()[3] & 0x05) != 0x00) return 7;
+  // E-stop opens (HIGH): sets bit 0 (0x01) on 3rd sample while cutoff bit 2 stays clear
+  stub::pins[PIN_ESTOP] = HIGH;
+  step_pkt(45000); step_pkt(50000); step_pkt(55000);
+  if ((stub::written_packets.back()[3] & 0x05) != 0x01) return 8;
+  return 0;
+}
+"""
+    )
+    src = tmp_path / "cutoff_harness.cpp"
+    exe = tmp_path / "cutoff_harness"
+    src.write_text(harness)
+    built = subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(FIRMWARE), "-I", str(tests_dir), str(src), "-o", str(exe)],
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, f"cutoff harness exited {ran.returncode}: {ran.stderr}"
 
 
 class _Link:

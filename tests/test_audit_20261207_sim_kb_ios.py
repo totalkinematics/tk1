@@ -1023,20 +1023,47 @@ def test_kinebench_reachability_cache_preserves_signed_side_exactness(tmp_path, 
     deterministic fake planner that only the right arm satisfies and with real IK at an asymmetric boundary) and must
     use exact coordinate keys so nearby x values never collide."""
     from kinebench import tasks as kb_tasks
-    from kinebench.tasks import BLOCK, BOTTLE, DROP, Pad, _graspable, _hanging, _placeable
+    from kinebench.tasks import (
+        BLOCK,
+        BOTTLE,
+        DROP,
+        TABLE_TOP,
+        Pad,
+        _graspable,
+        _hanging,
+        _placeable,
+        _table_held_up,
+    )
     from skills.robot import place_plan
 
     top = Pad.top_height()
 
-    # 1. OPUS-4: real-IK left/right boundary asymmetry point (0.33425883789062494, ±0.1514) where left != right,
-    #    followed by (0.3343, -0.1514) in the SAME cache (proving exact keys do not collide at 4-decimal rounding!).
-    x_asym, y = 0.33425883789062494, 0.1514
+    # 1. OPUS-4: real-IK left/right boundary asymmetry point (0.34249453783035283, ±0.1514) where left != right,
+    #    followed by (0.3425, +0.1514) in the SAME cache (proving exact keys do not collide at 4-decimal rounding!).
+    x_asym, y = 0.34249453783035283, 0.1514
+    max_h = max(0.08, 2.0 * (TABLE_TOP + BOTTLE.half_height - 0.50))
+    u_left = _table_held_up("left", BOTTLE, None)
+    u_right = _table_held_up("right", BOTTLE, None)
     exact_left = (
-        place_plan("left", np.array([x_asym, y, top + BOTTLE.half_height + DROP - STAND.base_height]), BOTTLE.width, _hanging("left"))
+        place_plan(
+            "left",
+            np.array([x_asym, y, top + BOTTLE.half_height + DROP - STAND.base_height]),
+            BOTTLE.width,
+            _hanging("left"),
+            held_up=None if u_left is None else np.array(u_left, dtype=float),
+            max_height=max_h,
+        )
         is not None
     )
     exact_right = (
-        place_plan("right", np.array([x_asym, -y, top + BOTTLE.half_height + DROP - STAND.base_height]), BOTTLE.width, _hanging("right"))
+        place_plan(
+            "right",
+            np.array([x_asym, -y, top + BOTTLE.half_height + DROP - STAND.base_height]),
+            BOTTLE.width,
+            _hanging("right"),
+            held_up=None if u_right is None else np.array(u_right, dtype=float),
+            max_height=max_h,
+        )
         is not None
     )
     assert exact_left != exact_right, f"probe point must separate left ({exact_left}) from right ({exact_right})"
@@ -1044,19 +1071,32 @@ def test_kinebench_reachability_cache_preserves_signed_side_exactness(tmp_path, 
     assert _placeable(x_asym, y, BOTTLE, top) is exact_left
     assert _placeable(x_asym, -y, BOTTLE, top) is exact_right
 
-    # Now query 0.3343 (which rounded to the same 4-decimal string '0.3343' as x_asym) in the same cache
-    x_round = 0.3343
-    exact_round_right = (
-        place_plan("right", np.array([x_round, -y, top + BOTTLE.half_height + DROP - STAND.base_height]), BOTTLE.width, _hanging("right"))
+    # Now query 0.3425 (which rounds to the same 4-decimal string '0.3425' as x_asym) in the same cache
+    x_round = 0.3425
+    exact_round_left = (
+        place_plan(
+            "left",
+            np.array([x_round, y, top + BOTTLE.half_height + DROP - STAND.base_height]),
+            BOTTLE.width,
+            _hanging("left"),
+            held_up=None if u_left is None else np.array(u_left, dtype=float),
+            max_height=max_h,
+        )
         is not None
     )
-    assert exact_round_right != exact_right, "0.3343 must differ from x_asym to catch 4-decimal key collision"
-    assert _placeable(x_round, -y, BOTTLE, top) is exact_round_right
+    assert exact_round_left != exact_left, "0.3425 must differ from x_asym to catch 4-decimal key collision"
+    assert _placeable(x_round, y, BOTTLE, top) is exact_round_left
 
     # 2. OPUS-4: deterministic fake-planner test independent of IK numerics (fails deterministically on revert)
     kb_tasks._reset_reach_cache(tmp_path / "fake_planner_reach.json")
     monkeypatch.setattr(kb_tasks, "place_plan", lambda side, *a, **k: ({}, {}) if side == "right" else None)
-    monkeypatch.setattr(kb_tasks, "grasp_plan", lambda side, *a, **k: ({}, {}) if side == "right" else None)
+    monkeypatch.setattr(
+        kb_tasks,
+        "grasp_plan",
+        lambda side, *a, **k: (_hanging(side), _hanging(side), _hanging(side), _hanging(side))
+        if side == "right"
+        else None,
+    )
 
     assert _placeable(0.25, 0.10, BOTTLE, top) is False
     assert _placeable(0.25, -0.10, BOTTLE, top) is True
@@ -5629,19 +5669,28 @@ def test_r12_neon_r11_1_supervisor_and_saferobot_fail_closed_on_non_finite_times
         sup_f = Supervisor()
         assert sup_f.battery_missing(bad, BatteryReading(46.0, 1.0)) is not None
         assert sup_f.battery_missing(1.0, BatteryReading(46.0, bad)) is not None
-        assert not sup_f.battery_cut_due(bad, BatteryReading(39.0, 1.0), MotorPowerReading(True, 1.0))
+        assert not sup_f.battery_cut_due(
+            bad, BatteryReading(39.0, 1.0), MotorPowerReading(True, 1.0), voltage_untrusted=False
+        )
         assert sup_f._low_since is None and sup_f.battery_cut is None and sup_f._cut_sent == NEVER
         # Finite countdown works and non-finite power.time never triggers bogus retry.
-        assert not sup_f.battery_cut_due(10.0, BatteryReading(39.0, 10.0), MotorPowerReading(True, 10.0))
+        assert not sup_f.battery_cut_due(
+            10.0, BatteryReading(39.0, 10.0), MotorPowerReading(True, 10.0), voltage_untrusted=False
+        )
         assert sup_f._low_since == 10.0
-        assert not sup_f.battery_cut_due(bad, BatteryReading(46.0, 10.0), MotorPowerReading(True, 10.0))
+        assert not sup_f.battery_cut_due(
+            bad, BatteryReading(46.0, 10.0), MotorPowerReading(True, 10.0), voltage_untrusted=False
+        )
         assert sup_f._low_since == 10.0, "non-finite now must not clear _low_since"
         cut_t = 10.0 + LIMITS.battery_cut_after
-        assert sup_f.battery_cut_due(cut_t, BatteryReading(39.0, cut_t), MotorPowerReading(True, cut_t))
+        assert sup_f.battery_cut_due(
+            cut_t, BatteryReading(39.0, cut_t), MotorPowerReading(True, cut_t), voltage_untrusted=False
+        )
         assert not sup_f.battery_cut_due(
             cut_t + LIMITS.battery_cut_retry + 1.0,
             BatteryReading(39.0, cut_t + LIMITS.battery_cut_retry + 1.0),
             MotorPowerReading(True, bad),
+            voltage_untrusted=False,
         ), f"non-finite power.time={bad!r} must not fire battery cut retry"
 
         # PROBE G: resistor_cut_due with non-finite now / power.time never skips 2s damp or poisons latches.
@@ -5800,7 +5849,9 @@ def test_r12_neon_r11_2_servo_non_finite_guards_in_freeze_tick_and_feetech(monke
             assert all(name != "neck_pan" for name, _ in set_calls), set_calls
             assert d.loop.targets.servos["left_gripper"] == pytest.approx(0.9)
             assert d.loop._servo_now["left_gripper"] == pytest.approx(0.9)
-            assert d.loop.targets.servos["neck_pan"] == pytest.approx(0.2)
+            # CARBON-R5-1 drops pre-stop non-holding targets (neck_pan) so stale goals never replay;
+            # non-finite readings never poison targets.servos or _servo_now.
+            assert "neck_pan" not in d.loop.targets.servos
             assert "neck_pan" not in d.loop._servo_now
             assert "neck_pan" not in d.loop._frozen
             assert not d.loop._servos_frozen
@@ -6586,7 +6637,9 @@ def test_r14_neon_r13_1_carbon_r13_1_future_imu_trips_and_tick_clock_ordering(mo
     assert sup.reset(now, ok_states, ok_imu, False, True, future_bat) == bat_err
 
     sup_cut = Supervisor(LIMITS, LEGS.joints)
-    assert not sup_cut.battery_cut_due(now, BatteryReading(39.0, now + 0.5), MotorPowerReading(True, now))
+    assert not sup_cut.battery_cut_due(
+        now, BatteryReading(39.0, now + 0.5), MotorPowerReading(True, now), voltage_untrusted=False
+    )
     assert sup_cut._low_since is None
 
     # SafeRobot.reset() treats future-dated power.time as stale (never blocks stand as 'motor power is off').
@@ -7459,14 +7512,22 @@ def test_r15_neon_r14_1_carbon_r14_5_opus_r14_2_lowlevel_future_timestamp_mutant
     # 1. Supervisor.battery_cut_due retry (lowlevel/safety.py:674)
     sup_bat = Supervisor(LIMITS, LEGS.joints)
     t0 = 10.0
-    assert not sup_bat.battery_cut_due(t0, BatteryReading(39.0, t0), MotorPowerReading(True, t0))
+    assert not sup_bat.battery_cut_due(
+        t0, BatteryReading(39.0, t0), MotorPowerReading(True, t0), voltage_untrusted=False
+    )
     t_cut = t0 + LIMITS.battery_cut_after
-    assert sup_bat.battery_cut_due(t_cut, BatteryReading(39.0, t_cut), MotorPowerReading(True, t_cut))
+    assert sup_bat.battery_cut_due(
+        t_cut, BatteryReading(39.0, t_cut), MotorPowerReading(True, t_cut), voltage_untrusted=False
+    )
     t_retry = t_cut + LIMITS.battery_cut_retry
     # Future-dated power report must NOT trigger retry (kills revert at safety.py:674)
-    assert not sup_bat.battery_cut_due(t_retry, BatteryReading(39.0, t_retry), MotorPowerReading(True, t_retry + 5.0))
+    assert not sup_bat.battery_cut_due(
+        t_retry, BatteryReading(39.0, t_retry), MotorPowerReading(True, t_retry + 5.0), voltage_untrusted=False
+    )
     # Positive control: valid report with cut_sent < power.time <= now triggers retry
-    assert sup_bat.battery_cut_due(t_retry, BatteryReading(39.0, t_retry), MotorPowerReading(True, t_retry - 0.1))
+    assert sup_bat.battery_cut_due(
+        t_retry, BatteryReading(39.0, t_retry), MotorPowerReading(True, t_retry - 0.1), voltage_untrusted=False
+    )
 
     # 2. Supervisor.resistor_cut_due retry (lowlevel/safety.py:706)
     sup_res = Supervisor(LIMITS, LEGS.joints)

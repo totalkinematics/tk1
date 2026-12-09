@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -31,6 +31,18 @@ from spec.robot import (
     Body,
     Joint,
 )
+
+
+def _finite_servo(value: object) -> float | None:
+    """`value` as a finite float, or None for None, booleans, non-numbers, overflow ints, NaN or Inf (NEON-R3-3, NEON-R12-6)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return None
+    try:
+        angle = float(value)
+    except OverflowError:
+        return None
+    return angle if math.isfinite(angle) else None
+
 
 RAMP_SECONDS = 2.0
 ARM_SPEED = 1.5
@@ -120,6 +132,16 @@ class Targets:
     """Width in metres of the object each hand has closed on, by side; a side left out holds nothing. Kept here, not in
     the skills process, so a failed pick, a stop or an MCP server restart does not forget an object still in the hand
     (Fable R3 R3-SW-6). Kept through a stop, like payload."""
+    held_heights: dict[str, float] = field(default_factory=dict)
+    """Optional total height in metres of each held object, by side, so walk_to checks the carried object's bottom
+    clearance against work tables rather than assuming its centre clears (Audit 2026-12-07, OPUS-3)."""
+    held_up: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    """Optional unit world-up vector in the hand frame at grasp time (`R_grasp^T @ [0, 0, 1]`), by side, so `place()`
+    tracks exact in-hand tilt even across skill/MCP client restarts (OPUS-R11-2)."""
+    parked: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Empty arms parked beside an un-retractable obstacle, by side: `{"spot": [x, y, z], "width": float | None,
+    "height": float | None}`. Kept in the daemon alongside `held` so MCP/client reconnects never lose parked-arm
+    protection (CARBON-R9-1, OPUS-R9-1, NEON-R9-1)."""
 
 
 def default_commands(body: Body) -> dict[str, JointCommand]:
@@ -402,6 +424,36 @@ class ControlLoop:
         self._grip_contact: dict[str, float] = {}
         """Each held hand's gripper angle when held was set. A gripper target below it is a closing one."""
         self._empty_since: dict[str, float] = {}
+        self._open_since: dict[str, float] = {}
+        self._servo_upper: dict[str, float] = {servo.name: servo.upper for servo in SERVO_JOINTS}
+
+    def _is_closing_squeeze(self, side: str, target: float) -> bool:
+        """Whether `target` is an active closing squeeze on `side`'s held object (with `GRIP_REACHED` hysteresis
+        below `_grip_contact` so 1-tick encoder jitter or a zero-squeeze freeze is never misclassified, NEON-R6-1)."""
+        name = f"{side}_gripper"
+        contact = self._grip_contact.get(side)
+        if contact is not None:
+            return contact - target >= GRIP_REACHED - 1e-9
+        now_angle = _finite_servo(self._servo_now.get(name))
+        if now_angle is not None and now_angle - target < GRIP_REACHED - 1e-9:
+            return False
+        if target >= self._servo_upper.get(name, 1.4) - 0.1:
+            return False
+        return True
+
+    def _holding_grippers(self) -> set[str]:
+        """Gripper servo names actively holding a closing squeeze on a held object (TKC-8, W4-PP-C2, NEON-R6-1).
+
+        A held hand with no target or without an active closing squeeze (opening target or frozen near contact)
+        is not squeezing and must be frozen on stop/trip rather than left opening."""
+        squeezing: set[str] = set()
+        for side in self.targets.held:
+            name = f"{side}_gripper"
+            target = _finite_servo(self.targets.servos.get(name))
+            if target is None or not self._is_closing_squeeze(side, target):
+                continue
+            squeezing.add(name)
+        return squeezing
 
     def check_diverged(self) -> str | None:
         """Latch damping and drop to IDLE immediately if simulated hardware reports numerical divergence."""
@@ -434,15 +486,22 @@ class ControlLoop:
         for no squeeze and let the object slip (review 2026-12-01, TKC-8)."""
         if self._servos_frozen:
             return
-        holding = {f"{side}_gripper" for side in self.targets.held}
-        for name, raw_angle in self.hardware.servo_angles().items():
+        holding = self._holding_grippers()
+        # Drop any non-holding target not yet frozen from a live reading BEFORE reading hardware so a physical E-stop
+        # or trip during a servo read outage (or a raising servo_angles()) can never replay stale pre-stop servo goals
+        # after stand() (TKC-8, CARBON-R5-1).
+        for name in list(self.targets.servos):
+            if name not in self._frozen and name not in holding:
+                del self.targets.servos[name]
+                self._servo_now.pop(name, None)
+        for name in list(self._servo_now):
+            if name not in self._frozen and name not in holding:
+                del self._servo_now[name]
+        for name, raw in self.hardware.servo_angles().items():
             if name in self._frozen:
                 continue
-            try:
-                angle = float(raw_angle)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if not math.isfinite(angle):
+            angle = _finite_servo(raw)
+            if angle is None:
                 continue
             self._frozen.add(name)
             if name in holding:
@@ -452,79 +511,189 @@ class ControlLoop:
             self.hardware.set_servo(name, angle)
         self._servos_frozen = all(servo.name in self._frozen for servo in SERVO_JOINTS)
 
-    def set_held(self, side: str, width: float | None) -> str | None:
-        """Record that `side`'s hand closed on an object `width` metres wide, or with None that it holds nothing. Either
-        way the side leaves `dropped`. Returns why it was refused, or None.
+    def set_held(
+        self,
+        side: str,
+        width: float | None,
+        height: float | None = None,
+        held_up: Sequence[float] | None = None,
+    ) -> str | None:
+        """Record that `side`'s hand closed on an object `width` metres wide (and optionally `height` metres tall and
+        in-hand world-up vector `held_up`), or with None that it holds nothing. Either way the side leaves `dropped`.
+        Returns why it was refused, or None.
 
         A jaw already resting at its target has nothing between its jaws, and recorded as holding, its contact was the
         target itself, so no closing target was ever below it and the hand never read as dropped: it is refused. The
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
-        if width is not None:
-            if isinstance(width, (bool, np.bool_)):
-                return f"held width must be a finite number, got {width!r}"
-            try:
-                value = float(width)
-            except (TypeError, ValueError, OverflowError):
-                shown = repr(width)
-                if len(shown) > 48:
-                    shown = f"{shown[:45]}..."
-                return f"held width must be finite, got {shown}"
-            if not math.isfinite(value):
-                shown = repr(width)
-                if len(shown) > 48:
-                    shown = f"{shown[:45]}..."
-                return f"held width must be finite, got {shown}"
-        else:
-            value = None
-        if value is None or value <= 0.0:
+        if side not in ("left", "right"):
+            return f"no hand '{side}': left or right"
+        if width is None:
             self._forget(side)
             self.targets.held.pop(side, None)
+            self.targets.held_heights.pop(side, None)
+            self.targets.held_up.pop(side, None)
             return None
+        w_val = _finite_servo(width)
+        if w_val is None:
+            return "object width must be a finite number"
+        if w_val <= 0.0:
+            self._forget(side)
+            self.targets.held.pop(side, None)
+            self.targets.held_heights.pop(side, None)
+            self.targets.held_up.pop(side, None)
+            return None
+        h_val: float | None = None
+        if height is not None:
+            h_val = _finite_servo(height)
+            if h_val is None or h_val <= 0.0:
+                return "object height must be finite and positive"
+        up_val: tuple[float, float, float] | None = None
+        if held_up is not None:
+            if (
+                isinstance(held_up, (str, bytes))
+                or not isinstance(held_up, (Sequence, np.ndarray))
+                or getattr(held_up, "ndim", 1) != 1
+                or len(held_up) != 3
+            ):
+                return "held_up must be a 3-element [ux, uy, uz] unit vector"
+            comps: list[float] = []
+            for comp in held_up:
+                val = _finite_servo(comp)
+                if val is None:
+                    return "held_up coordinates must be finite numbers"
+                comps.append(val)
+            scale = max(abs(c) for c in comps)
+            if scale == 0.0:
+                return "held_up must be a non-zero vector"
+            scaled = (comps[0] / scale, comps[1] / scale, comps[2] / scale)
+            norm_s = math.hypot(*scaled)
+            if not math.isfinite(norm_s) or norm_s <= 0.0 or (scale < 1e-6 and scale * norm_s < 1e-6):
+                return "held_up must be a non-zero vector"
+            up_val = (scaled[0] / norm_s, scaled[1] / norm_s, scaled[2] / norm_s)
         name = f"{side}_gripper"
-        raw_angle, raw_target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
-        angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
-        target = raw_target if raw_target is not None and math.isfinite(raw_target) else None
+        angle = _finite_servo(self.hardware.servo_angles().get(name))
+        target = _finite_servo(self.targets.servos.get(name))
         # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
         # it was recorded as holding, its contact under the target, and the drop watch never saw it (Neon re-check
         # 2026-12-02, tk1-control-4 R4-2)
         if None not in (angle, target) and angle - target < GRIP_REACHED:
             return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
-        self.targets.held[side] = value
+        self.targets.parked.pop(side, None)
+        self.targets.held[side] = w_val
+        if h_val is not None:
+            self.targets.held_heights[side] = h_val
+        else:
+            self.targets.held_heights.pop(side, None)
+        if up_val is not None:
+            self.targets.held_up[side] = up_val
+        else:
+            self.targets.held_up.pop(side, None)
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
             self._grip_contact[side] = angle
+        return None
+
+    def set_parked(
+        self,
+        side: str,
+        spot: Sequence[float] | None,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> str | None:
+        """Record that `side`'s empty arm is parked beside an obstacle at `spot` (base frame) of `(width, height)`,
+        or clear the record when `spot` is None. Returns why it was refused, or None (CARBON-R9-1, NEON-R10-7)."""
+        if side not in ("left", "right"):
+            return f"no hand '{side}': left or right"
+        if spot is None:
+            self.targets.parked.pop(side, None)
+            return None
+        if side in self.targets.held:
+            return f"the {side} hand holds something and cannot be marked parked"
+        if (
+            isinstance(spot, (str, bytes))
+            or not isinstance(spot, (Sequence, np.ndarray))
+            or getattr(spot, "ndim", 1) != 1
+            or len(spot) != 3
+        ):
+            return "parked obstacle spot must be a 3-element [x, y, z] sequence"
+        coords: list[float] = []
+        for coord in spot:
+            val = _finite_servo(coord)
+            if val is None:
+                return "parked obstacle spot coordinates must be finite numbers"
+            coords.append(val)
+        w_val: float | None = None
+        if width is not None:
+            w_val = _finite_servo(width)
+            if w_val is None or w_val <= 0.0:
+                return "parked obstacle width must be finite and positive"
+        h_val: float | None = None
+        if height is not None:
+            h_val = _finite_servo(height)
+            if h_val is None or h_val <= 0.0:
+                return "parked obstacle height must be finite and positive"
+        self.targets.parked[side] = {"spot": coords, "width": w_val, "height": h_val}
         return None
 
     def _forget(self, side: str) -> None:
         self.dropped.discard(side)
         self._empty_since.pop(side, None)
+        self._open_since.pop(side, None)
         self._grip_contact.pop(side, None)
 
     def _watch_grips(self, now: float) -> None:
-        """Forget an object that slipped out of a held hand: its gripper reached a closing target (TKS-1)."""
+        """Forget an object that slipped out of a held hand (closing target reached, TKS-1) or was explicitly
+        opened past contact without a caller clearing held/payload (W4-PP-C2, NEON-R7-6)."""
         if not self.targets.held or not math.isfinite(now):
             return
         angles = self.hardware.servo_angles()
         for side in list(self.targets.held):
             name = f"{side}_gripper"
-            raw_target, raw_angle, contact = (
-                self.targets.servos.get(name),
-                angles.get(name),
-                self._grip_contact.get(side),
-            )
-            target = raw_target if raw_target is not None and math.isfinite(raw_target) else None
-            angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
+            target = _finite_servo(self.targets.servos.get(name))
+            angle = _finite_servo(angles.get(name))
+            contact = self._grip_contact.get(side)
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
                 at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
                 contact = self._grip_contact[side] = math.inf if at_target else angle
-            empty = None not in (target, angle, contact) and target < contact and angle - target < GRIP_REACHED
-            if not empty:
+            cmd = _finite_servo(self._servo_now.get(name))
+            # While the slew climbs from GRIP_CLOSED up to a relaxed squeeze target, the servo is still commanding
+            # `cmd < target`; judge drop against the actual closing command `min(target, cmd)` so a held object
+            # compressed below `target` during that 0.4 s ramp is not falsely declared dropped.
+            effective = target if target is None or cmd is None else min(target, cmd)
+            squeezing = target is not None and contact is not None and contact - target >= GRIP_REACHED - 1e-9
+            empty = squeezing and None not in (effective, angle) and angle - effective < GRIP_REACHED
+            upper_open = self._servo_upper.get(name, 1.4) - 0.1
+            opened = (
+                None not in (target, angle, contact)
+                and not squeezing
+                and target >= contact + 0.05
+                and target >= min(contact + 0.1, upper_open)
+                and angle >= contact + 0.05
+                and angle >= min(contact + 0.15, upper_open)
+            )
+            if empty:
+                self._open_since.pop(side, None)
+                if now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
+                    del self.targets.held[side]
+                    self.targets.held_heights.pop(side, None)
+                    self.targets.held_up.pop(side, None)
+                    self.targets.payload.pop(side, None)
+                    self._grip_contact.pop(side, None)
+                    self._empty_since.pop(side, None)
+                    self.dropped.add(side)
+            elif opened:
                 self._empty_since.pop(side, None)
-            elif now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
-                del self.targets.held[side]
-                self.targets.payload.pop(side, None)
-                self.dropped.add(side)
+                if now - self._open_since.setdefault(side, now) >= DROP_SECONDS:
+                    del self.targets.held[side]
+                    self.targets.held_heights.pop(side, None)
+                    self.targets.held_up.pop(side, None)
+                    self.targets.payload.pop(side, None)
+                    self._grip_contact.pop(side, None)
+                    self._open_since.pop(side, None)
+            else:
+                self._empty_since.pop(side, None)
+                self._open_since.pop(side, None)
 
     def start(self) -> None:
         self.robot.start()
@@ -559,6 +728,7 @@ class ControlLoop:
             if waited is not None and waited >= supervisor.limits.still_timeout:
                 return NOT_STILL  # by name, so an unbounded wait on hardware is not reported as 'still stepping' for ever
             return STEPPING
+        was_tripped = supervisor.tripped
         refused = self.robot.reset()
         # A wake paces the actuators for up to 14 ms under the daemon's lock: the next period starts from now, so that
         # wait is not counted as missed periods or as a late command (Neon review 2026-12-02, M5)
@@ -567,6 +737,26 @@ class ControlLoop:
             return refused
         self.targets.arms.clear()
         self.targets.arms.update({j.name: self.robot.states[j.name].position for j in self._arm_joints})
+        holding = self._holding_grippers()
+        if was_tripped:
+            # Never replay pre-stop non-holding servo goals after a trip/E-stop even if servos were unreadable
+            # or moved while stopped; holding grippers keep their squeeze (TKC-8, CARBON-R5-1).
+            self.targets.servos = {
+                name: goal for name, goal in self.targets.servos.items() if name in holding
+            }
+            # Any held side excluded from `holding` (stopped mid-open, now frozen at zero squeeze) has no closing
+            # target left for `_watch_grips` to monitor: clear its hold/payload rather than entering RUNNING with
+            # phantom held/payload and a blind drop-watch (NEON-R6-1).
+            for side in list(self.targets.held):
+                if f"{side}_gripper" not in holding:
+                    self._forget(side)
+                    self.targets.held.pop(side, None)
+                    self.targets.held_heights.pop(side, None)
+                    self.targets.held_up.pop(side, None)
+                    self.targets.payload.pop(side, None)
+        for name in list(self._servo_now):
+            if name not in holding:
+                del self._servo_now[name]
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self._arm_now = {j.name: self.robot.states[j.name].position for j in self._arm_joints}
@@ -640,14 +830,22 @@ class ControlLoop:
         if not self._arm_joints:
             return {}
         measured = {name: state.position for name, state in self.robot.states.items()}
-        for joint in self._arm_joints:
-            goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
-            goal = min(max(goal, joint.lower), joint.upper)
-            step = min(max(goal - self._arm_now[joint.name], -ARM_SPEED * self.dt), ARM_SPEED * self.dt)
-            behind = self._arm_now[joint.name] - measured[joint.name]
-            if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
-                continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
-            self._arm_now[joint.name] += step
+        max_step = ARM_SPEED * self.dt
+        for side in ("left", "right"):
+            side_joints = [j for j in self._arm_joints if j.name.startswith(f"{side}_")]
+            deltas: dict[str, float] = {}
+            for joint in side_joints:
+                goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
+                goal = min(max(goal, joint.lower), joint.upper)
+                deltas[joint.name] = goal - self._arm_now[joint.name]
+            largest = max((abs(d) for d in deltas.values()), default=0.0)
+            scale = min(1.0, max_step / largest) if largest > 0.0 else 0.0
+            for joint in side_joints:
+                step = deltas[joint.name] * scale
+                behind = self._arm_now[joint.name] - measured[joint.name]
+                if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
+                    continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
+                self._arm_now[joint.name] += step
         imu = self.robot.fresh_imu(now)
         down = None if imu is None else np.array(imu.gravity)
         payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
@@ -723,35 +921,52 @@ class ControlLoop:
             # Again after the command, where most trips happen: else the loop says STAND or WALK on a damping robot
             # until the next period, and walk answers ok (Neon review 2026-12-02, M3)
             self.behaviour = Behaviour.IDLE
-        self._watch_grips(read_now)
         if self.servo_lock() is not None:
+            self._empty_since.clear()
+            self._open_since.clear()
             self.freeze_servos()
             return
+        self._watch_grips(read_now)
         self._servos_frozen = False
         self._frozen.clear()
+        if not self.targets.servos:
+            self._servo_now.clear()
+            return
         step = SERVO_SPEED * self.dt
-        measured: dict[str, float] | None = None
+        faulted = getattr(self.hardware, "servo_faults", dict)()
+        measured = self.hardware.servo_angles()
         for servo in SERVO_JOINTS:
-            if servo.name in self.targets.servos:
-                raw_goal = self.targets.servos[servo.name]
-                if not math.isfinite(raw_goal):
-                    continue
-                goal = min(max(raw_goal, servo.lower), servo.upper)
-                current = self._servo_now.get(servo.name)
-                if current is None or not math.isfinite(current):
-                    # R3-SW-7: the first goal after a clean start slews from where the servo is. The driver sends goals
-                    # at the servo's full speed, so starting at the goal would swing the head or jaw at 2.4x SERVO_SPEED.
-                    if measured is None:
-                        measured = self.hardware.servo_angles()
-                    raw_current = measured.get(servo.name)
-                    if raw_current is None or not math.isfinite(raw_current):
-                        continue  # not read yet: a guessed start is a full-speed move; it is sent once it answers
-                    current = float(raw_current)
-                next_angle = current + min(max(goal - current, -step), step)
-                if not math.isfinite(next_angle):
-                    continue
-                self._servo_now[servo.name] = next_angle
-                self.hardware.set_servo(servo.name, next_angle)
+            if servo.name in faulted:
+                # Pause and drop slew state while faulted/BUS_DOWN so reconnect re-seeds from live angle (CARBON-R5-1, Deep W2 m4).
+                self._servo_now.pop(servo.name, None)
+                continue
+            live = _finite_servo(measured.get(servo.name))
+            if live is None:
+                self._servo_now.pop(servo.name, None)
+                continue
+            if servo.name not in self.targets.servos:
+                self._servo_now.pop(servo.name, None)
+                continue
+            raw_goal = _finite_servo(self.targets.servos[servo.name])
+            if raw_goal is None:
+                continue
+            goal = min(max(raw_goal, servo.lower), servo.upper)
+            current = self._servo_now.get(servo.name)
+            if current is None or not math.isfinite(current):
+                # R3-SW-7 / CARBON-R5-1: the first goal after a clean start, stop, or bus outage slews from where the
+                # servo is. The driver sends goals at the servo's full speed, so starting at a stale angle would swing
+                # the head or jaw at 2.4x SERVO_SPEED.
+                current = live
+            if not servo.lower - 0.15 <= current <= servo.upper + 0.15:
+                # Deep W2 M2 defense-in-depth: never slew from an out-of-range/aliased reading (e.g. wrapped encoder
+                # or slipped horn), which would drive the servo the long way into its hard stop.
+                self._servo_now.pop(servo.name, None)
+                continue
+            next_angle = current + min(max(goal - current, -step), step)
+            if not math.isfinite(next_angle):
+                continue
+            self._servo_now[servo.name] = next_angle
+            self.hardware.set_servo(servo.name, next_angle)
 
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):

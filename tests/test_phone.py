@@ -719,8 +719,8 @@ def test_phone_close_connect_race_and_keyboard_interrupt_cleanup(monkeypatch) ->
                 created_socks: list[socket.socket] = []
                 orig_connect = race_phone._connect
 
-                def _paused_connect() -> socket.socket:
-                    sock = orig_connect()
+                def _paused_connect(deadline: float | None = None) -> socket.socket:
+                    sock = orig_connect(deadline)
                     created_socks.append(sock)
                     connected.set()
                     allow_return.wait(2.0)

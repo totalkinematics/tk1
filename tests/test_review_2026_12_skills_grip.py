@@ -19,13 +19,22 @@ class _Hand:
     """A standing robot whose left jaws close on an object that slips out once the arm takes its weight: from then the
     gripper reaches whatever target it is given."""
 
-    def __init__(self, held: dict[str, float] | None = None, slips: bool = True) -> None:
+    def __init__(
+        self,
+        held: dict[str, float] | None = None,
+        slips: bool = True,
+        held_heights: dict[str, float] | None = None,
+        held_up: dict[str, list[float]] | None = None,
+    ) -> None:
         self.time = 0.0
         self.calls: list[tuple[str, dict]] = []
         self.held = dict(held or {})
+        self.held_heights = dict(held_heights or {})
+        self.held_up = {k: list(v) for k, v in (held_up or {}).items()}
         self.payload: dict[str, float] = {}
         self.dropped: list[str] = []
         self.target = GRIP_OPEN
+        self.right_target = GRIP_OPEN
         self.slipped = False
         self.slips = slips
         self.contact = CONTACT
@@ -42,21 +51,30 @@ class _Hand:
             return {
                 "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
                 "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0], "held": dict(self.held),
+                "held_heights": dict(self.held_heights), "held_up": {k: list(v) for k, v in self.held_up.items()},
                 "payload": dict(self.payload), "dropped": list(self.dropped),
                 "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
-                "servos": {"left_gripper": self.grip(), "neck_pan": 0.0, "neck_tilt": 0.0}, "yaw": 0.0,
+                "servos": {"left_gripper": self.grip(), "right_gripper": self.right_target, "neck_pan": 0.0, "neck_tilt": 0.0},
+                "yaw": 0.0,
             }  # fmt: skip
         self.calls.append((method, params))
         if method == "set_servos":
             self.target = params["angles"].get("left_gripper", self.target)
+            self.right_target = params["angles"].get("right_gripper", self.right_target)
             return {"ok": True, "reason": "", "applied": params["angles"]}
         if method == "set_arms":
             self.joints.update(params["angles"])
         if method == "set_held":
             if "width" in params:
                 self.held[params["side"]] = params["width"]
+                if "height" in params:
+                    self.held_heights[params["side"]] = params["height"]
+                if "held_up" in params:
+                    self.held_up[params["side"]] = list(params["held_up"])
             else:
                 self.held.pop(params["side"], None)
+                self.held_heights.pop(params["side"], None)
+                self.held_up.pop(params["side"], None)
         if method == "set_payload":
             kg = params.get("kg", 0.15)
             self.payload[params["side"]] = kg
@@ -86,20 +104,33 @@ def test_walk_to_and_place_say_which_hand_dropped_it_when_the_jaws_closed() -> N
     link = _Hand(slips=False)
     robot = Robot(link)
     assert robot.pick(0.25, 0.13, 0.105, width=0.04).ok
-    link.slipped = True  # the object falls out during the carry
+    # Daemon's debounced _watch_grips sees the jaws close during the walk and clears held/payload
+    reads = 0
+
+    def call(method, _call=link.call, **params):
+        nonlocal reads
+        reply = _call(method, **params)
+        if method == "status":
+            reads += 1
+            if reads == 2:
+                link.held, link.payload, link.dropped = {}, {"left": 0.0}, ["left"]
+        return reply
+
+    link.call = call  # type: ignore[method-assign]
     walked = robot.walk_to(0.5)
     assert not walked.ok and "the left hand dropped it" in walked.detail, walked.detail
     assert link.held == {} and link.payload == {"left": 0.0}
     placed = robot.place(0.25, 0.0, 0.1)
-    assert not placed.ok and placed.detail == "neither hand holds anything", placed.detail
+    assert not placed.ok and "neither hand holds anything" in placed.detail, placed.detail
 
     again = _Hand(slips=False)
     robot = Robot(again)
     assert robot.pick(0.25, 0.13, 0.105, width=0.04).ok
-    again.slipped = True
+    again.held, again.payload, again.dropped = {}, {"left": 0.0}, ["left"]
+    before_place = len(again.calls)
     placed = robot.place(0.25, 0.0, 0.1)
     assert not placed.ok and "the left hand dropped it" in placed.detail, placed.detail
-    assert "set_arms" not in [m for m, _ in again.calls[-3:]], "place does not move an empty hand to the spot"
+    assert "set_arms" not in [m for m, _ in again.calls[before_place:]], "place does not move an empty hand to the spot"
 
 
 def test_walk_to_and_place_pass_on_the_daemons_own_drop() -> None:

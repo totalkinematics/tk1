@@ -24,6 +24,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from lowlevel.client import DaemonNotAnswering
 from skills.vision import Intrinsics, LinkCameras
 from spec.kinematics import link_transforms
 from spec.robot import PHONE
@@ -525,7 +526,7 @@ class Phone:
         self._lookup = threading.Thread(target=self._resolve, daemon=True)
         self._lookup.start()
 
-    def _connect(self) -> socket.socket:
+    def _connect(self, deadline: float | None = None) -> socket.socket:
         if self._resolved is None:
             if self._waited is not self._lookup:
                 self._waited = self._lookup
@@ -535,13 +536,22 @@ class Phone:
             if self._resolved is None:
                 self._look_up()  # it found nothing: look again while the QUIET wait runs
                 raise ConnectionError(f"{self.address[0]} does not resolve: set TK1_PHONE to the phone's IP address")
-        deadline = time.monotonic() + self.timeout
+        now = time.monotonic()
+        budget = self.timeout if deadline is None else min(self.timeout, max(deadline - now, 0.0))
+        connect_deadline = now + budget
         failure: OSError = ConnectionError("the phone has no address")
-        for family, address in self._resolved:  # the next address when one does not answer, within the one timeout
+        addrs = list(self._resolved)
+        for index, (family, address) in enumerate(addrs):  # split budget across addresses so a blackhole never starves fallback
+            left = connect_deadline - time.monotonic()
+            if left <= 0.0:
+                break
+            per_addr = left / (len(addrs) - index)
             connection = socket.socket(family, socket.SOCK_STREAM)
             try:
-                connection.settimeout(max(deadline - time.monotonic(), 1e-3))
+                connection.settimeout(max(per_addr, 1e-3))
                 connection.connect(address)
+                if index > 0:
+                    self._resolved = [addrs[index], *addrs[:index], *addrs[index + 1 :]]
                 return connection
             except OSError as error:
                 with contextlib.suppress(OSError):
@@ -556,8 +566,9 @@ class Phone:
         raise failure
 
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
         if self._socket is None:
-            sock = self._connect()
+            sock = self._connect(deadline)
             with self._sock_lock:
                 if self._closed:
                     with contextlib.suppress(OSError):
@@ -566,8 +577,10 @@ class Phone:
                 self._socket = sock
         else:
             sock = self._socket
-        deadline = time.monotonic() + timeout
-        sock.settimeout(timeout)
+        left = deadline - time.monotonic()
+        if left <= 0.0:
+            raise TimeoutError(f"the phone's reply did not end within {timeout:.1f} s")
+        sock.settimeout(left)
         request_id = next(self._ids)
         sock.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
         while b"\n" not in self._buffer:
@@ -704,7 +717,16 @@ class SimPhone:
         return LinkCameras(self._link).frame("phone_rear", depth=True)
 
     def pose(self) -> np.ndarray | None:
-        return _camera_pose(self._link.call("phone_pose"))
+        try:
+            raw = self._link.call("phone_pose")
+        except DaemonNotAnswering:
+            raise
+        except Exception as error:
+            raise RuntimeError(f"the simulated phone's pose failed: {error}") from error
+        return _camera_pose(raw)
+
+    def close(self) -> None:
+        """The simulated phone holds no socket of its own."""
 
     def new_origin(self) -> None:
         """The simulated phone has one world."""

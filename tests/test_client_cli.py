@@ -142,3 +142,273 @@ def test_every_documented_client_command_parses():
         except SystemExit:
             broken.append(command)
     assert not broken, f"these lowlevel.client commands in the docs no longer parse: {broken}"
+
+
+def test_opus_r6_cli1_keyboard_interrupt_mid_rpc_drops_socket_and_recovers() -> None:
+    """Audit CLI-1: KeyboardInterrupt between writing a request and reading its reply must drop the socket so the
+    next call (e.g. a finally zero-velocity) reconnects cleanly instead of reading the stale reply and replacing
+    KeyboardInterrupt with DaemonNotAnswering (exit 2 instead of 130)."""
+    import time
+
+    from lowlevel.client import TcpLink
+
+    release = threading.Event()
+    calls: list[tuple[str, dict]] = []
+
+    def answer(request: dict) -> dict:
+        calls.append((request["method"], request.get("params", {})))
+        if request["method"] == "slow_step":
+            release.wait(0.2)
+        return {"id": request["id"], "result": {"ok": True, "reason": "", "applied": [0.0, 0.0, 0.0]}}
+
+    server = _serve(answer)
+    link = TcpLink(port=server.server_address[1], timeout=2.0)
+    try:
+        # 1. Direct TcpLink test: KeyboardInterrupt raised during readline() after request write/flush
+        orig_file = link._main._file
+
+        class _InterruptingFile:
+            def __init__(self, inner):
+                self._inner = inner
+                self.closed = False
+
+            def write(self, data):
+                return self._inner.write(data)
+
+            def flush(self):
+                return self._inner.flush()
+
+            def readline(self):
+                release.set()
+                time.sleep(0.05)  # ensure server has written the reply onto the socket
+                raise KeyboardInterrupt
+
+            def close(self):
+                self.closed = True
+                self._inner.close()
+
+        wrapper = _InterruptingFile(orig_file)
+        link._main._file = wrapper
+        with pytest.raises(KeyboardInterrupt):
+            link.call("slow_step")
+        assert wrapper.closed and link._main._file is None and link._main._socket is None
+        # Next call reconnects cleanly on a fresh socket and receives its own reply (no stale reply / id mismatch)
+        reply = link.call("set_velocity")
+        assert reply["ok"] is True
+        assert any(m == "set_velocity" for m, _ in calls)
+    finally:
+        release.set()
+        link.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_w2_major2_level_imu_rejects_stale_imu_and_non_finite_seconds() -> None:
+    """Deep W2 MAJOR-2: level-imu must refuse non-finite/non-positive --seconds without looping, and must ignore
+    frozen/stale gravity readings whose imu_age_ms exceeds LIMITS.imu_timeout * 1000."""
+    from lowlevel.safety import LIMITS
+
+    class _NoCallLink:
+        def call(self, method: str, **params):
+            raise AssertionError(f"must reject invalid --seconds before calling {method}")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for bad in ("nan", "inf", "-inf", "0", "-2"):
+        out = io.StringIO()
+        args = client.build_parser().parse_args(["level-imu", f"--seconds={bad}"])
+        assert client._run(_NoCallLink(), args, out) == 1, bad
+        assert "refused" in out.getvalue(), (bad, out.getvalue())
+
+    class _StaleImuLink:
+        def __init__(self, age_ms: float) -> None:
+            self.age_ms = age_ms
+
+        def call(self, method: str, **params):
+            return {
+                "gravity": [0.0, 0.0, -1.0],
+                "imu_trim": [0.0, 0.0],
+                "imu_age_ms": self.age_ms,
+                "imu_hz": 0.0,
+            }
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    out_stale = io.StringIO()
+    args_ok = client.build_parser().parse_args(["level-imu", "--seconds", "0.02"])
+    stale_ms = LIMITS.imu_timeout * 1000.0 + 50.0
+    assert client._run(_StaleImuLink(stale_ms), args_ok, out_stale) == 1
+    assert "refused" in out_stale.getvalue() and "imu_trim:" not in out_stale.getvalue(), out_stale.getvalue()
+
+    out_fresh = io.StringIO()
+    assert client._run(_StaleImuLink(5.0), args_ok, out_fresh) == 0
+    assert "PASS" in out_fresh.getvalue() and "imu_trim: [0.00, 0.00]" in out_fresh.getvalue(), out_fresh.getvalue()
+
+
+def test_w2_major6_client_validates_floats_before_walk_and_status_watch() -> None:
+    """Deep W2 MAJOR-6: client walk must reject NaN/Inf/negative seconds and sub-MIN_COMMAND speeds BEFORE sending
+    RPC `walk`; status --watch must reject NaN/Inf/negative --interval before polling."""
+
+    class _NoCallLink:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def call(self, method: str, **params):
+            self.calls.append(method)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for argv in (
+        ["walk", "--forward", "0.2", "--seconds", "nan"],
+        ["walk", "--forward", "0.2", "--seconds", "inf"],
+        ["walk", "--forward", "0.2", "--seconds", "-1"],
+        ["walk", "--forward", "nan", "--seconds", "1"],
+        ["walk", "--sideways", "inf", "--seconds", "1"],
+        ["walk", "--turn=-inf", "--seconds", "1"],
+        ["walk", "--forward", "0.05", "--seconds", "2"],
+        ["status", "--watch", "--interval", "nan", "--count", "1"],
+        ["status", "--watch", "--interval", "inf", "--count", "1"],
+        ["status", "--watch", "--interval", "-0.5", "--count", "1"],
+    ):
+        link = _NoCallLink()
+        out = io.StringIO()
+        args = client.build_parser().parse_args(argv)
+        assert client._run(link, args, out) == 1, (argv, out.getvalue())
+        assert link.calls == [], f"{argv} called daemon before rejecting invalid CLI args: {link.calls}"
+        assert "refused" in out.getvalue(), (argv, out.getvalue())
+
+
+def test_neon_r7_5_level_imu_keeps_fresh_samples_rejects_negative_or_none_age_and_walk_tiny_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R7-5:
+    1. _level must NOT discard already-collected fresh IMU samples when a final poll crosses `end` as stale.
+    2. _level must reject negative `imu_age_ms`, booleans, non-finite values, and explicit `"imu_age_ms": None`.
+    3. _walk with a tiny positive `--seconds` must send at least one `set_velocity`, check `ok`, send zero in
+       finally, and never print `at None`."""
+    from lowlevel.safety import LIMITS
+
+    # 1. 3 fresh readings + 1 stale reading crossing `end` -> succeeds with 3 readings
+    now = [0.0]
+    monkeypatch.setattr(client.time, "monotonic", lambda: now[0])
+
+    class _FreshThenStaleLink:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def call(self, method: str, **params):
+            self.calls += 1
+            if self.calls <= 3:
+                return {"gravity": [0.0, 0.0, -1.0], "imu_trim": [0.0, 0.0], "imu_age_ms": 5.0}
+            now[0] = 0.06  # crosses end=0.05 during final poll
+            return {
+                "gravity": [0.0, 0.0, -1.0],
+                "imu_trim": [0.0, 0.0],
+                "imu_age_ms": LIMITS.imu_timeout * 1000.0 + 50.0,
+            }
+
+        def pause(self, seconds: float) -> None:
+            now[0] += 0.01
+
+    out_keep = io.StringIO()
+    args_lvl = client.build_parser().parse_args(["level-imu", "--seconds", "0.05"])
+    assert client._run(_FreshThenStaleLink(), args_lvl, out_keep) == 0, out_keep.getvalue()
+    assert "over 3 readings: PASS" in out_keep.getvalue() and "imu_trim: [0.00, 0.00]" in out_keep.getvalue(), (
+        out_keep.getvalue()
+    )
+
+    # 2. Negative, explicit None, boolean, and non-finite imu_age_ms are rejected; 0.0 and absent key pass
+    class _FixedAgeLink:
+        def __init__(self, age: object, *, include_key: bool = True) -> None:
+            self.age = age
+            self.include_key = include_key
+
+        def call(self, method: str, **params):
+            now[0] += 0.02
+            reply: dict[str, object] = {"gravity": [0.0, 0.0, -1.0], "imu_trim": [0.0, 0.0]}
+            if self.include_key:
+                reply["imu_age_ms"] = self.age
+            return reply
+
+        def pause(self, seconds: float) -> None:
+            now[0] += 0.02
+
+    args_short = client.build_parser().parse_args(["level-imu", "--seconds", "0.02"])
+    for bad_age in (-1.0, -0.01, None, False, True, float("nan"), float("inf")):
+        now[0] = 0.0
+        out_bad = io.StringIO()
+        assert client._run(_FixedAgeLink(bad_age), args_short, out_bad) == 1, (bad_age, out_bad.getvalue())
+        assert "refused" in out_bad.getvalue() and "imu_trim:" not in out_bad.getvalue(), (bad_age, out_bad.getvalue())
+
+    for label, link_ok in (("zero_age", _FixedAgeLink(0.0)), ("no_key", _FixedAgeLink(None, include_key=False))):
+        now[0] = 0.0
+        out_ok = io.StringIO()
+        assert client._run(link_ok, args_short, out_ok) == 0, (label, out_ok.getvalue())
+        assert "PASS" in out_ok.getvalue(), (label, out_ok.getvalue())
+
+    # 3. _walk with tiny positive --seconds sends >=1 set_velocity, checks ok, zeroes in finally, never prints "at None"
+    class _WalkLink:
+        def __init__(self, *, vel_ok: bool) -> None:
+            self.vel_ok = vel_ok
+            self.calls: list[tuple[str, dict]] = []
+
+        def call(self, method: str, **params):
+            self.calls.append((method, dict(params)))
+            if method == "set_velocity" and params:
+                if not self.vel_ok:
+                    return {"ok": False, "reason": "not walking"}
+                return {"ok": True, "reason": "", "applied": [params["forward"], params["sideways"], params["turn"]]}
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    # Clock jumps past end immediately on second monotonic() read, reproducing --seconds 1e-9 deterministically
+    ticks = iter([10.0, 10.001, 10.002, 10.003])
+    monkeypatch.setattr(client.time, "monotonic", lambda: next(ticks))
+    walk_ok = _WalkLink(vel_ok=True)
+    out_wok = io.StringIO()
+    args_tiny = client.build_parser().parse_args(["walk", "--forward", "0.2", "--seconds", "1e-9"])
+    assert client._run(walk_ok, args_tiny, out_wok) == 0, out_wok.getvalue()
+    assert "at None" not in out_wok.getvalue() and "at [0.2, 0.0, 0.0]" in out_wok.getvalue(), out_wok.getvalue()
+    assert walk_ok.calls == [
+        ("walk", {}),
+        ("set_velocity", {"forward": 0.2, "sideways": 0.0, "turn": 0.0}),
+        ("set_velocity", {}),
+    ]
+
+    ticks_fail = iter([20.0, 20.001, 20.002])
+    monkeypatch.setattr(client.time, "monotonic", lambda: next(ticks_fail))
+    walk_fail = _WalkLink(vel_ok=False)
+    out_wfail = io.StringIO()
+    assert client._run(walk_fail, args_tiny, out_wfail) == 1, out_wfail.getvalue()
+    assert "stopped: not walking" in out_wfail.getvalue() and "at None" not in out_wfail.getvalue(), out_wfail.getvalue()
+    assert walk_fail.calls == [
+        ("walk", {}),
+        ("set_velocity", {"forward": 0.2, "sideways": 0.0, "turn": 0.0}),
+        ("set_velocity", {}),
+    ]
+
+
+def test_r11_carbon_r10_1_clear_parked_cli_clears_daemon_record(served) -> None:
+    """CARBON-R10-1: `lowlevel.client clear-parked --side left|right` clears the daemon's parked record so an
+    operator on a non-walking stand can recover once the obstruction is physically cleared."""
+    daemon, port = served
+    assert daemon.call("stand", {})["ok"]
+    assert daemon.call(
+        "set_parked",
+        {"side": "left", "spot": [0.22, 0.04, 0.25], "width": 0.04, "height": 0.45},
+    )["ok"]
+    assert "left" in daemon.call("status", {})["parked"]
+
+    code, text = _run(port, "clear-parked", "--side", "left")
+    assert code == 0 and "cleared parked record for the left arm" in text, (code, text)
+    assert daemon.call("status", {})["parked"] == {}
+
+
+
+

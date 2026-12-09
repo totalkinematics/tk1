@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sim.model import Prop
+from skills import kinematics
 from skills.kinematics import ARM_ORDER
 from skills.robot import DROP, grasp_plan, place_plan
 from spec.kinematics import BASE
@@ -161,7 +162,8 @@ _REACH_PATH: Path | None = None
 _FLOAT_RE = r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _REACH_KEY_RE = re.compile(
     rf"^(?:g:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}"
-    rf"|p:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}:{_FLOAT_RE})$"
+    rf"|p:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}:{_FLOAT_RE}"
+    rf"(?::{_FLOAT_RE}:{_FLOAT_RE})?)$"
 )
 
 
@@ -251,6 +253,7 @@ def _reset_reach_cache(path: Path | None = None) -> None:
         _REACH_LOADED_PATH = None
         _REACH_PATH = path
         _reach_digest.cache_clear()
+        _table_held_up.cache_clear()
 
 
 def _reach_lookup(key: str, compute: Callable[[], bool]) -> bool:
@@ -286,15 +289,42 @@ def _graspable(x: float, y: float, kind: Kind) -> bool:
     return _reach_lookup(key, compute)
 
 
-def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
+@lru_cache(maxsize=4096)
+def _table_held_up(
+    side: str, kind: Kind, xy: tuple[float, float] | None = None
+) -> tuple[float, float, float] | None:
+    sign = 1.0 if side == "left" else -1.0
+    gx, gy = (0.25, 0.13 * sign) if xy is None else xy
+    target = np.array([gx, gy, TABLE_TOP + kind.half_height - STAND.base_height])
+    gp = grasp_plan(side, target, kind.width, _hanging(side))  # type: ignore[arg-type]
+    if gp is None or len(gp) < 3:
+        return None
+    u = kinematics._arm_poses(side, gp[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])  # type: ignore[arg-type]
+    return (float(u[0]), float(u[1]), float(u[2]))
+
+
+def _placeable(
+    x: float, y: float, kind: Kind, top: float, item_xy: tuple[float, float] | None = None
+) -> bool:
     side = "left" if y >= 0.0 else "right"
     x_val, y_val, top_val = _canon(x), _canon(y), _canon(top)
     half_h, width = _canon(kind.half_height), _canon(kind.width)
-    key = f"p:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}:{top_val!r}"
+    if item_xy is None:
+        key = f"p:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}:{top_val!r}"
+        canon_item: tuple[float, float] | None = None
+    else:
+        ix_val, iy_val = _canon(item_xy[0]), _canon(item_xy[1])
+        key = f"p:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}:{top_val!r}:{ix_val!r}:{iy_val!r}"
+        canon_item = (ix_val, iy_val)
 
     def compute() -> bool:
         target = np.array([x_val, y_val, top_val + half_h + DROP - STAND.base_height])
-        return place_plan(side, target, width, _hanging(side)) is not None  # type: ignore[arg-type]
+        u = _table_held_up(side, kind, canon_item)
+        held_up = None if u is None else np.array(u, dtype=float)
+        max_h = max(0.08, 2.0 * (TABLE_TOP + half_h - 0.50))
+        return (
+            place_plan(side, target, width, _hanging(side), held_up=held_up, max_height=max_h) is not None  # type: ignore[arg-type]
+        )
 
     return _reach_lookup(key, compute)
 
@@ -512,7 +542,7 @@ def _place_setup(rng: np.random.Generator) -> Setup:
     colour, pad_colour = (str(c) for c in rng.choice(list(COLOURS), size=2, replace=False))
     item = Item("item0", colour, kind, _spot(rng, taken, side, lambda x, y: _graspable(x, y, kind)))
     pad = Pad(
-        "pad0", pad_colour, _spot(rng, taken, side, lambda x, y: _placeable(x, y, kind, Pad.top_height()))
+        "pad0", pad_colour, _spot(rng, taken, side, lambda x, y: _placeable(x, y, kind, Pad.top_height(), item.xy))
     )
     return Setup(
         f"Put the {item.label} on the {pad.colour} square pad, standing up.",
@@ -637,7 +667,7 @@ def _sort_setup(rng: np.random.Generator) -> Setup:
             Pad(
                 f"pad{n}",
                 colour,
-                _spot(rng, taken, side, lambda x, y: _placeable(x, y, BLOCK, Pad.top_height())),
+                _spot(rng, taken, side, lambda x, y, ixy=items[-1].xy: _placeable(x, y, BLOCK, Pad.top_height(), ixy)),
             )
         )
     return Setup(

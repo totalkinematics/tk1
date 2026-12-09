@@ -227,7 +227,7 @@ def test_a_realsense_that_fails_to_start_streaming_is_stopped(monkeypatch: pytes
     monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
     monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
     with pytest.raises(RuntimeError, match="didn't arrive"):
-        RealCameras(tmp_path / "none.yaml")
+        RealCameras(tmp_path / "none.yaml").depth()
     assert rs.pipeline.return_value.stop.called
 
 
@@ -238,11 +238,14 @@ class _Stuck(_Capture):
 
 def test_closing_releases_every_camera_though_one_fails_to() -> None:
     cameras = RealCameras.__new__(RealCameras)
-    cameras._pipeline = mock.MagicMock()
+    pipeline = mock.MagicMock()
+    cameras._pipeline = pipeline
+    cameras._depth_intrinsics = Intrinsics.from_fov(640, 480, 60.0)
     other = _Capture()
     cameras._captures = {"left_wrist": _Stuck(), "right_wrist": other}
     cameras.close()
-    assert other.released and cameras._pipeline.stop.called and not cameras._captures
+    assert other.released and pipeline.stop.called and not cameras._captures
+    assert cameras._pipeline is None and cameras._depth_intrinsics is None
 
 
 class _Unplugging(_Capture):
@@ -299,7 +302,7 @@ def test_a_realsense_that_fails_to_stop_still_shows_why_it_failed_to_start(monke
     monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
     monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
     with pytest.raises(RuntimeError, match="didn't arrive"):
-        RealCameras(tmp_path / "none.yaml")
+        RealCameras(tmp_path / "none.yaml").depth()
 
 
 def test_a_uvc_camera_is_released_whatever_part_of_a_look_fails() -> None:

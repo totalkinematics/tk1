@@ -111,3 +111,43 @@ def test_can_timeout_units() -> None:
     assert rs.can_timeout_ticks(1.0) == 20000
     frame = rs.write_param(0xFD, 0x0B, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.05))
     assert int.from_bytes(frame.data[4:8], "little") == 1000
+
+
+def test_deep_bus_m1_m6_m7_closed_socket_write_param_and_set_can_id_guards() -> None:
+    """Deep W2 m1, m6, m7:
+    - SocketCanBus.send/receive convert ValueError (closed socket fd -1) into BusError;
+    - rs.write_param refuses non-finite floats, bools, and negative LIMIT_* values;
+    - rs.set_can_id refuses host_id outside 0..255 or new_id outside 1..127."""
+    import types
+
+    import pytest
+
+    from lowlevel.bus import BusError, Frame, SocketCanBus
+
+    # m1: closed socket raises ValueError from select.select(-1) -> BusError
+    bus = object.__new__(SocketCanBus)
+    bus.channel = "can0"
+    bus.error_frames = 0
+    bus._can = types.SimpleNamespace(CanError=RuntimeError, Message=lambda **kw: kw)
+    bus._bus = types.SimpleNamespace(
+        send=lambda _msg: (_ for _ in ()).throw(ValueError("file descriptor cannot be a negative integer (-1)")),
+        recv=lambda timeout=0.0: (_ for _ in ()).throw(ValueError("file descriptor cannot be a negative integer (-1)")),
+    )
+    with pytest.raises(BusError):
+        bus.send(Frame(0x100, b"\x00"))
+    with pytest.raises(BusError):
+        bus.receive()
+
+    # m6: write_param refuses NaN, inf, bool, and negative LIMIT_*
+    for bad in (float("nan"), float("inf"), float("-inf"), True, False):
+        with pytest.raises(ValueError):
+            rs.write_param(0xFD, 11, rs.Param.LIMIT_TORQUE, bad)
+    for limit_param in (rs.Param.LIMIT_TORQUE, rs.Param.LIMIT_SPD, rs.Param.LIMIT_CUR):
+        with pytest.raises(ValueError):
+            rs.write_param(0xFD, 11, limit_param, -0.1)
+
+    # m7: set_can_id validates host_id and new_id bounds
+    for host_id, new_id in ((0xFD, 0), (0xFD, 128), (0xFD, -1), (0x100, 11), (-1, 11)):
+        with pytest.raises(ValueError):
+            rs.set_can_id(host_id, 11, new_id)
+    assert rs.split_identifier(rs.set_can_id(0xFD, 127, 11).can_id) == (rs.Type.SET_CAN_ID, (11 << 8) | 0xFD, 127)
