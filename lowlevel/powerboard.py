@@ -1631,6 +1631,10 @@ class Monitor:
         self._confirm_oor_volts: float | None = None
         """Out-of-range voltage observed during the current pending `PowerSource.BENCH` confirmation episode
         (arms the `BENCH_CONFIRM_TIMEOUT` fallback if intermittent corrupt frames prevent confirmation)."""
+        self._confirm_saw_in_range = False
+        """True once any in-range status frame has been observed during the current pending `PowerSource.BENCH`
+        confirmation episode (so 100%-OOR paused hover timeouts still report `VOLTS_ORDER` instead of claiming
+        intermittent OOR among in-range readings)."""
         self._baseline_sent = False
         """True once the clamp-independent safety baseline (`0x8001` trip, `0x6004 = 1` RF-off, `auto_report(True)`)
         has been sent for the current pending `PowerSource.BENCH` re-setup while `0x8003` awaits confirmation."""
@@ -1776,6 +1780,7 @@ class Monitor:
         self._confirm_elapsed = 0.0
         self._confirm_peak_high = None
         self._confirm_oor_volts = None
+        self._confirm_saw_in_range = False
 
     def _high_volts_total(self, now: float) -> float:
         cutoff = now - BENCH_HIGH_WINDOW
@@ -1853,17 +1858,33 @@ class Monitor:
         self._latch_bench_refusal(full_charge, refused)
 
     def _latch_bench_hover_timeout(self) -> None:
+        full_charge = FULL_CHARGE[PowerSource.PACK]
+        if self._confirm_peak_high is not None and self._confirm_oor_volts is not None:
+            refused = (
+                f"power_source is bench, but the input both exceeded {BENCH_MAX_INPUT:.1f} V "
+                f"(up to {self._confirm_peak_high:.1f} V) and read {self._confirm_oor_volts:.1f} V "
+                f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) without staying in range at or below "
+                f"{BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
+                f"using the pack setting ({full_charge:.1f} V). Check both the supply/packs (pull any packs and "
+                "leave the supply at 48.0 V) and the power-board CAN link, 120 ohm termination, and telemetry "
+                "(`sysid.bench power-raw`)"
+            )
+            self._latch_bench_refusal(full_charge, refused)
+            return
         if self._confirm_peak_high is not None:
             refused = (
                 f"power_source is bench, but the input repeatedly exceeded {BENCH_MAX_INPUT:.1f} V "
                 f"(up to {self._confirm_peak_high:.1f} V) and did not settle at or below {BENCH_MAX_INPUT:.1f} V "
-                f"within {BENCH_CONFIRM_TIMEOUT:g} s: using the pack setting ({FULL_CHARGE[PowerSource.PACK]:.1f} V). "
+                f"within {BENCH_CONFIRM_TIMEOUT:g} s: using the pack setting ({full_charge:.1f} V). "
                 "Pull the packs and leave the supply at 48.0 V, or set power_source: pack"
             )
-            self._latch_bench_refusal(FULL_CHARGE[PowerSource.PACK], refused)
+            self._latch_bench_refusal(full_charge, refused)
             return
         assert self._confirm_oor_volts is not None
-        full_charge = FULL_CHARGE[PowerSource.PACK]
+        if not self._confirm_saw_in_range:
+            full_charge, refused = discharge_setting(self.source, self._confirm_oor_volts)
+            self._latch_bench_refusal(full_charge, refused)
+            return
         refused = (
             f"power_source is bench, but the input intermittently read {self._confirm_oor_volts:.1f} V "
             f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) among in-range readings and did not stay in range "
@@ -1934,6 +1955,8 @@ class Monitor:
                 self._confirm_elapsed += gap
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
                 self._oor_since = None
+                if self.source is PowerSource.BENCH and self._setup_owed and self._source_refused is None:
+                    self._confirm_saw_in_range = True
                 if self.source is PowerSource.BENCH and status.battery_voltage > BENCH_MAX_INPUT:
                     self._confirm_low_since = None
                     self._live_low_since = None
@@ -1970,6 +1993,7 @@ class Monitor:
                                 self._confirm_elapsed = 0.0
                                 self._confirm_peak_high = None
                                 self._confirm_oor_volts = None
+                                self._confirm_saw_in_range = False
             else:
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2013,7 +2037,9 @@ class Monitor:
             elif latest_v <= BENCH_MAX_INPUT:
                 if self._confirm_low_since is None:
                     self._confirm_low_since = now
+                    self._confirm_saw_in_range = True
             else:
+                self._confirm_saw_in_range = True
                 self._confirm_peak_high = (
                     latest_v
                     if self._confirm_peak_high is None
@@ -2184,12 +2210,24 @@ class Monitor:
             if not queue:
                 del self._reads[param]
             written_reads = [entry for entry in (read, *queue) if entry.written]
+            if read.written and queue:
+                # Conserve unanswered written-read slots across sequence-ID-free FIFO replies when `[written=True,
+                # written=False]` entries overlap (e.g. a dropped or delayed baseline reply followed by a `BusError`-
+                # aborted re-setup write): promote the first unwritten entry using only an actually-written target
+                # (`written_reads[-1].wanted`), never promoting an aborted `BusError` entry's target or regressing a
+                # newer written target behind an older one.
+                for entry in queue:
+                    if not entry.written:
+                        entry.written = True
+                        entry.wanted = written_reads[-1].wanted
+                        break
             if not written_reads:
                 return
-            # Evaluate distinct written targets oldest-to-newest (ending on the latest write) so if an earlier
-            # `READ_PARAM` was dropped on CAN (where replies carry no sequence ID), any overlapping write whose
-            # target differed from `stored` still records `key_cycle_owed` and `state_file` stays aligned with the
-            # newest written target.
+            # Evaluate every distinct written target oldest-to-newest (ending on the newest write): because CAN
+            # replies carry no sequence ID, checking older targets too is fail-closed when `stored` matches the
+            # newest target yet differs from an earlier overlapping write (e.g. `[50.4, 48.0]` with reply `48.0`
+            # still records an unacknowledged intermediate write and reconciles `state_file` to the newest target
+            # `48.0`), while also catching any write whose target differs from `stored` when an earlier read dropped.
             targets: list[float] = []
             for entry in reversed(written_reads):
                 if not any(abs(entry.wanted - seen) <= CLAMP_TOLERANCE for seen in targets):
@@ -2218,6 +2256,11 @@ class Monitor:
             else:
                 mismatch = stored != expected
             if mismatch:
+                if param in FLOAT_PARAMS:
+                    check_owed = key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed
+                    owed = check_owed(float(stored), float(expected))
+                    if owed is not None:
+                        self._persist_record(param, (_record_stored(param, stored), float(expected), owed))
                 self._setup_owed = True
                 self._restart_detected = True
                 if self.source is PowerSource.BENCH and self._source_refused is None and now > self._contact:

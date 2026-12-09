@@ -7164,6 +7164,30 @@ def test_monitor_r21_braking_bumps_zero_false_latch_and_oor_confirm_window(tmp_p
     assert ba.clamp_writes[0][0] <= 5.0 + pb.BENCH_CONFIRM_TIMEOUT + 0.15
     assert ma.setup_error is not None and "intermittently" in ma.setup_error and "VOLTS_ORDER" not in ma.setup_error
 
+    # 3c-batched) OPUS-R22-2: mid-batch OOR [0.0 V, 48.0 V] inside the SAME poll() on every tick arms
+    #             _confirm_oor_volts (kills HOVER_OOR_NOT_ARMED mutant deleting per-frame OOR arming)
+    ba_batch = BumpBoard()
+    ma_batch = pb.Monitor(
+        ba_batch, pb.PowerSource.BENCH, lambda: ba_batch.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0,
+        state_file=tmp_path / "oor-alt-batch", verify_every=None,
+    )
+    ba_batch.now = 0.0
+    ba_batch.emit(48.0)
+    ma_batch.poll()
+    for step in range(70):  # 3.5 s
+        ba_batch.now = round(5.0 + step * 0.05, 3)
+        ba_batch.emit(0.0)
+        ba_batch.emit(48.0)
+        ma_batch.poll()
+    assert [v for _, v in ba_batch.clamp_writes] == [pytest.approx(50.4)]
+    assert ba_batch.clamp_writes[0][0] <= 5.0 + pb.BENCH_CONFIRM_TIMEOUT + 0.15
+    assert (
+        ma_batch.setup_error is not None
+        and "intermittently" in ma_batch.setup_error
+        and "VOLTS_ORDER" not in ma_batch.setup_error
+    )
+
     # 3d) > 0.40 s blind gap AND stale empty poll reset _oor_since so two 0.45 s OOR bursts do not stitch into 0.80 s
     for with_empty_poll in (False, True):
         bg = BumpBoard()
@@ -7923,6 +7947,416 @@ def test_monitor_r22_fifo_readback_stall_and_intermittent_oor_fixes(
     assert "CAN" in m_oor.setup_error
     assert "VOLTS_ORDER" not in m_oor.setup_error
     assert check_blocked(m_oor).board_block() == m_oor.setup_error
+
+
+def test_monitor_r23_fifo_conservation_verify_record_hover_and_docs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R23 closures for Round 22 Blind Council findings:
+    1. NEON-R22-1 / CARBON-R22-1 / OPUS-R22-1: FIFO conservation on `[written=True, written=False]` queues
+       (a) dropped baseline reply + BusError on _set_up_again() -> readback_lost names 0x8001 (forward & reverse),
+       (b) zero-drop reordered reply (E1's 20.0 A before E0's 80.0 A) -> E0's 80.0 A caught with readback_lost=None,
+       (c) CARBON-R8-2 aborted differing-wanted write [E0(48.0, T), E1(50.4, F)] -> no false key_cycle_owed on 50.4,
+           plus 3-element [E0(48.0, T), E1(50.4, T), E2(48.0, F)] -> state_file stays aligned with newest 50.4.
+    2. OPUS-R22-5: mismatching periodic verify read for 0x8003 / 0x8001 records key_cycle_owed + state_file
+       immediately (surviving dropped follow-up pre-write replies & BusErrors, respecting *_NEEDS_KEY_CYCLE flags,
+       and handling NaN/OOR strictly).
+    3. NEON-R22-2 / CARBON-R22-2: _latch_bench_hover_timeout() delegates 100%-OOR paused episodes to
+       discharge_setting() (VOLTS_ORDER, never 'among in-range readings', including after 0.80 s low settle reset)
+       and reports both >49.0 V excursion and OOR telemetry on mixed high+OOR episodes without advising power_source: pack.
+    4. OPUS-R22-3: pins the multi-target loop in _read_reply() ([50.4, 48.0] with reply 48.0 -> records unacknowledged
+       50.4 V write and aligns state_file to 48.0, killing TARGETS_LAST_ONLY).
+    5. OPUS-R22-4: docs/build.md section 12 & C1 warn to pull only the XT90-S key during --wait-cycle."""
+    from pathlib import Path
+
+    from lowlevel.bus import BusError
+    from lowlevel.safety import LIMITS, Mode, SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    class R23Board:
+        def __init__(self, *, clamp: float = 48.0, trip: float = 20.0) -> None:
+            self.now = 0.0
+            self.rx: list[pb.Frame] = []
+            self.delayed: list[tuple[float, pb.Frame]] = []
+            self.drop_next_read: set[pb.Param] = set()
+            self.delay_next_read_until: dict[pb.Param, float] = {}
+            self.fail_next_write: set[pb.Param] = set()
+            self.fail_next_auto = False
+            self.clamp_writes: list[tuple[float, float]] = []
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp,
+                pb.Param.OVERCURRENT: trip,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+
+        def emit(self, v: float) -> None:
+            self.rx.append(pb.status_frame(pb.Status(v, v, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            k = (frame.can_id >> 24) & 0x1F
+            if k == pb.Type.AUTO_REPORT and self.fail_next_auto:
+                self.fail_next_auto = False
+                raise BusError("ENOBUFS on auto_report")
+            if k == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.drop_next_read:
+                    self.drop_next_read.remove(p)
+                    return
+                reply = pb.param_reply_frame(p, self.params[p])
+                if p in self.delay_next_read_until:
+                    self.delayed.append((self.delay_next_read_until.pop(p), reply))
+                    return
+                self.rx.append(reply)
+            elif k == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.fail_next_write:
+                    self.fail_next_write.remove(p)
+                    raise BusError(f"ENOBUFS on 0x{int(p):04x}")
+                val = (
+                    struct.unpack_from("<I", frame.data, 4)[0]
+                    if p is pb.Param.REMOTE_CONTROL
+                    else round(struct.unpack_from("<f", frame.data, 4)[0], 3)
+                )
+                self.params[p] = val
+                if p is pb.Param.DISCHARGE_VOLTAGE:
+                    self.clamp_writes.append((round(self.now, 3), float(val)))
+
+        def receive(self) -> list[pb.Frame]:
+            due = [f for t_due, f in self.delayed if t_due <= self.now + 1e-9]
+            self.delayed = [(t_due, f) for t_due, f in self.delayed if t_due > self.now + 1e-9]
+            out, self.rx = self.rx + due, []
+            return out
+
+    def check_blocked(mon: pb.Monitor) -> SafeRobot:
+        sim = SimRobot(body=STAND)
+        sim.board_report = mon.report  # type: ignore[method-assign]
+        robot = SafeRobot(sim)
+        robot.start()
+        return robot
+
+    # 1a) Dropped baseline reply + BusError on _set_up_again() (both 0x8003 and 0x8001 fail points, production defaults)
+    for fail_param in (pb.Param.DISCHARGE_VOLTAGE, pb.Param.OVERCURRENT):
+        sf_1a = tmp_path / f"r23-1a-{int(fail_param):04x}"
+        b_1a = R23Board(clamp=48.0, trip=20.0)
+        m_1a = pb.Monitor(
+            b_1a, pb.PowerSource.BENCH, lambda b=b_1a: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_1a, verify_every=None,
+        )
+        b_1a.now = 0.0
+        b_1a.emit(48.0)
+        m_1a.poll()
+        b_1a.params[pb.Param.OVERCURRENT] = 80.0
+        b_1a.drop_next_read.add(pb.Param.OVERCURRENT)
+        b_1a.now = 5.0  # > 3.0 s silence -> baseline drops 0x8001 read, writes 20.0 A
+        b_1a.emit(48.0)
+        m_1a.poll()
+        for step in range(1, 16):  # 5.05..5.75
+            b_1a.now = round(5.0 + step * 0.05, 3)
+            b_1a.emit(48.0)
+            m_1a.poll()
+        b_1a.fail_next_write.add(fail_param)
+        b_1a.now = 5.80  # _set_up_again queues [written=True, written=False] on 0x8001 then raises BusError
+        b_1a.emit(48.0)
+        m_1a.poll()
+        assert [r.written for r in m_1a._reads[pb.Param.OVERCURRENT]] == [True, False]
+        b_1a.now = 5.85  # E1's 20.0 A reply pops E0 and MUST promote E1 to written=True!
+        b_1a.emit(48.0)
+        m_1a.poll()
+        assert pb.Param.OVERCURRENT in m_1a._reads
+        assert [r.written for r in m_1a._reads[pb.Param.OVERCURRENT]] == [True]
+        for step in range(2, 46):  # crosses 5.80 + 1.0 -> promoted entry expires into readback_lost
+            b_1a.now = round(5.80 + step * 0.05, 3)
+            b_1a.emit(48.0)
+            m_1a.poll()
+        assert m_1a.readback_lost is not None and "0x8001" in m_1a.readback_lost
+        assert "readback_lost" in m_1a.report()
+
+    # 1a-reverse) Reverse handoff setup(4.8) -> baseline(5.4) with BusError on baseline 0x8001 write
+    b_rev = R23Board(clamp=48.0, trip=20.0)
+    m_rev = pb.Monitor(
+        b_rev, pb.PowerSource.BENCH, lambda: b_rev.now, silence=0.5, query_after=0.4,
+        overcurrent=20.0, state_file=tmp_path / "r23-1a-rev", verify_every=None,
+    )
+    for step_t in (4.0, 4.2, 4.4, 4.6):
+        b_rev.now = step_t
+        b_rev.emit(48.0)
+        m_rev.poll()
+    b_rev.params[pb.Param.OVERCURRENT] = 80.0
+    b_rev.drop_next_read.add(pb.Param.OVERCURRENT)
+    b_rev.now = 4.8  # _set_up_again drops 0x8001 read, writes 20.0 A
+    b_rev.emit(48.0)
+    m_rev.poll()
+    b_rev.fail_next_write.add(pb.Param.OVERCURRENT)
+    b_rev.now = 5.4  # > 0.5 s silence -> _send_bench_baseline queues written=False, fails write
+    b_rev.emit(48.0)
+    m_rev.poll()
+    assert [r.written for r in m_rev._reads[pb.Param.OVERCURRENT]] == [True, False]
+    b_rev.now = 5.45  # 5.4's 20.0 A reply pops 4.8, promotes 5.4
+    b_rev.emit(48.0)
+    m_rev.poll()
+    assert [r.written for r in m_rev._reads[pb.Param.OVERCURRENT]] == [True]
+    b_rev.now = 6.45
+    b_rev.emit(48.0)
+    m_rev.poll()
+    assert m_rev.readback_lost is not None and "0x8001" in m_rev.readback_lost
+
+    # 1b) Zero-drop reordered reply: E1's 20.0 A arrives at 5.85 BEFORE E0's delayed 80.0 A arrives at 5.90
+    sf_1b = tmp_path / "r23-1b"
+    b_1b = R23Board(clamp=48.0, trip=20.0)
+    m_1b = pb.Monitor(
+        b_1b, pb.PowerSource.BENCH, lambda: b_1b.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_1b, verify_every=None,
+    )
+    b_1b.now = 0.0
+    b_1b.emit(48.0)
+    m_1b.poll()
+    b_1b.params[pb.Param.OVERCURRENT] = 80.0
+    b_1b.delay_next_read_until[pb.Param.OVERCURRENT] = 5.90  # E0's 80.0 A arrives AFTER E1's 20.0 A!
+    b_1b.now = 5.0
+    b_1b.emit(48.0)
+    m_1b.poll()
+    for step in range(1, 16):
+        b_1b.now = round(5.0 + step * 0.05, 3)
+        b_1b.emit(48.0)
+        m_1b.poll()
+    b_1b.fail_next_write.add(pb.Param.DISCHARGE_VOLTAGE)
+    b_1b.now = 5.80
+    b_1b.emit(48.0)
+    m_1b.poll()
+    assert [r.written for r in m_1b._reads[pb.Param.OVERCURRENT]] == [True, False]
+    for step in range(1, 26):  # 5.85..7.05 at 20 Hz: catches 80.0 A at 5.90 and completes retry at 6.80
+        b_1b.now = round(5.80 + step * 0.05, 3)
+        b_1b.emit(48.0)
+        m_1b.poll()
+    assert m_1b.setup_error is None
+    assert m_1b.key_cycle_owed is not None and "80 A" in m_1b.key_cycle_owed and "20 A" in m_1b.key_cycle_owed
+    assert sf_1b.exists() and "trip" in json.loads(sf_1b.read_text())
+    assert m_1b.readback_lost is None
+    rob_1b = check_blocked(m_1b)
+    assert rob_1b.board_block() == m_1b.key_cycle_owed and rob_1b.supervisor.mode is Mode.DAMPING
+
+    # 1c) CARBON-R8-2: [E0(48.0, T), E1(50.4, F)] aborted differing-wanted write -> NO false key_cycle_owed on 50.4
+    sf_1c = tmp_path / "r23-1c"
+    b_1c = R23Board(clamp=48.0, trip=20.0)
+    m_1c = pb.Monitor(
+        b_1c, pb.PowerSource.BENCH, lambda: b_1c.now, LIMITS.battery_timeout,
+        overcurrent=20.0, state_file=sf_1c, verify_every=None,
+    )
+    m_1c._reads[pb.Param.DISCHARGE_VOLTAGE] = pb.deque([
+        pb._PendingRead(wanted=48.0, sent_at=5.0, written=True),
+        pb._PendingRead(wanted=50.4, sent_at=5.8, written=False),
+    ])
+    for step_t in (5.85, 5.90, 7.0):
+        b_1c.now = step_t
+        if step_t < 6.0:
+            b_1c.rx.append(pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 48.0))
+        m_1c.poll()
+    assert m_1c.key_cycle_owed is None and m_1c.readback_lost is None and not sf_1c.exists()
+
+    # 1c-3elem) 3-element [E0(48.0, T), E1(50.4, T), E2(48.0, F)] -> promoted E2 preserves newest written target 50.4
+    sf_3e = tmp_path / "r23-1c-3e"
+    b_3e = R23Board(clamp=50.4, trip=20.0)
+    m_3e = pb.Monitor(
+        b_3e, pb.PowerSource.BENCH, lambda: b_3e.now, LIMITS.battery_timeout,
+        overcurrent=20.0, state_file=sf_3e, verify_every=None,
+    )
+    m_3e._reads[pb.Param.DISCHARGE_VOLTAGE] = pb.deque([
+        pb._PendingRead(wanted=48.0, sent_at=5.0, written=True),
+        pb._PendingRead(wanted=50.4, sent_at=5.4, written=True),
+        pb._PendingRead(wanted=48.0, sent_at=5.8, written=False),
+    ])
+    for step_t, val in ((5.85, 50.4), (5.90, 48.0), (5.95, 50.4)):
+        b_3e.now = step_t
+        b_3e.rx.append(pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, val))
+        m_3e.poll()
+    assert m_3e.key_cycle_owed is not None and m_3e.readback_lost is None
+    assert json.loads(sf_3e.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+
+    # 2) OPUS-R22-5: mismatching periodic verify read for 0x8001 & 0x8003 immediately records key_cycle_owed + state_file
+    #    and survives dropped follow-up pre-write replies + BusError on _set_up_again()
+    for param, reverted, expected_str, key_name in (
+        (pb.Param.OVERCURRENT, 80.0, "80 A", "trip"),
+        (pb.Param.DISCHARGE_VOLTAGE, 60.0, "60.0 V", "clamp"),
+    ):
+        sf_v = tmp_path / f"r23-verify-{key_name}"
+        b_v = R23Board(clamp=48.0, trip=20.0)
+        m_v = pb.Monitor(
+            b_v, pb.PowerSource.BENCH, lambda b=b_v: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_v, verify_every=10.0,
+        )
+        b_v.now = 0.0
+        b_v.emit(48.0)
+        m_v.poll()
+        for step_t in (2.5, 5.0, 7.5):
+            b_v.now = step_t
+            b_v.emit(48.0)
+            m_v.poll()
+        b_v.params[param] = reverted
+        b_v.now = 10.0  # triggers _send_verify_reads(); replies queued in b_v.rx
+        b_v.emit(48.0)
+        m_v.poll()
+        # Drop the follow-up pre-write read reply too AND inject BusError on _set_up_again write!
+        b_v.drop_next_read.add(param)
+        b_v.now = 10.05  # parses verify mismatch -> MUST persist key_cycle_owed immediately!
+        b_v.emit(48.0)
+        m_v.poll()
+        assert m_v._setup_owed is True and m_v._restart_detected is True
+        assert m_v.key_cycle_owed is not None and expected_str in m_v.key_cycle_owed
+        assert sf_v.exists() and key_name in json.loads(sf_v.read_text())
+        assert check_blocked(m_v).board_block() is not None
+        # Even after follow-up pre-write read drops + BusError on the other write, blocking key_cycle_owed persists!
+        other_param = pb.Param.DISCHARGE_VOLTAGE if param is pb.Param.OVERCURRENT else pb.Param.OVERCURRENT
+        b_v.fail_next_write.add(other_param)
+        for step in range(1, 50):  # 10.10..12.55
+            b_v.now = round(10.05 + step * 0.05, 3)
+            b_v.emit(48.0)
+            m_v.poll()
+        assert m_v.key_cycle_owed is not None and expected_str in m_v.key_cycle_owed
+        assert sf_v.exists() and key_name in json.loads(sf_v.read_text())
+        assert m_v.readback_lost is not None and f"0x{int(param):04x}" in m_v.readback_lost
+
+    # 2b) OPUS-R22-5 negative controls: flags=False records nothing; REMOTE_CONTROL records nothing; NaN writes valid JSON
+    with monkeypatch.context() as mp:
+        mp.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+        mp.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
+        sf_nf = tmp_path / "r23-verify-noflag"
+        b_nf = R23Board(clamp=48.0, trip=20.0)
+        m_nf = pb.Monitor(
+            b_nf, pb.PowerSource.BENCH, lambda: b_nf.now, LIMITS.battery_timeout,
+            overcurrent=20.0, state_file=sf_nf, verify_every=10.0,
+        )
+        m_nf._verify_reads[pb.Param.OVERCURRENT] = (20.0, 10.0)
+        b_nf.now = 10.05
+        b_nf.rx.append(pb.param_reply_frame(pb.Param.OVERCURRENT, 80.0))
+        m_nf.poll()
+        assert m_nf._setup_owed is True and m_nf.key_cycle_owed is None and not sf_nf.exists()
+
+    sf_nan = tmp_path / "r23-verify-nan"
+    b_nan = R23Board(clamp=48.0, trip=20.0)
+    m_nan = pb.Monitor(
+        b_nan, pb.PowerSource.BENCH, lambda: b_nan.now, LIMITS.battery_timeout,
+        overcurrent=20.0, state_file=sf_nan, verify_every=10.0,
+    )
+    m_nan._verify_reads[pb.Param.DISCHARGE_VOLTAGE] = (48.0, 10.0)
+    m_nan._verify_reads[pb.Param.REMOTE_CONTROL] = (1, 10.0)
+    b_nan.now = 10.05
+    b_nan.rx.append(pb.param_reply_frame(pb.Param.REMOTE_CONTROL, 0))
+    m_nan.poll()
+    assert m_nan._setup_owed is True and m_nan.key_cycle_owed is None and not sf_nan.exists()
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID
+    b_nan.rx.append(pb.Frame(reply_id, struct.pack("<HHI", int(pb.Param.DISCHARGE_VOLTAGE), 0, 0xFFFFFFFF)))
+    m_nan.poll()
+    assert m_nan.key_cycle_owed is not None and sf_nan.exists()
+    nan_data = json.loads(sf_nan.read_text())
+    assert "clamp" in nan_data and "stored" not in nan_data["clamp"]
+
+    # 3a) NEON-R22-2 / CARBON-R22-2: 100%-OOR paused episode (491.7 V with 0.45 s gaps, ZERO in-range frames)
+    #     must report VOLTS_ORDER and NEVER claim "among in-range readings"
+    b_oor_only = R23Board()
+    m_oor_only = pb.Monitor(
+        b_oor_only, pb.PowerSource.BENCH, lambda: b_oor_only.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0,
+        state_file=tmp_path / "r23-all-oor", verify_every=None,
+    )
+    b_oor_only.now = 0.0
+    b_oor_only.emit(48.0)
+    m_oor_only.poll()
+    t_cur = 5.0
+    for _ in range(5):  # 5 x 0.60 s bursts = 3.0 s > BENCH_CONFIRM_TIMEOUT (2.4 s), each burst < 0.80 s
+        for i in range(13):
+            b_oor_only.now = round(t_cur + i * 0.05, 3)
+            b_oor_only.emit(491.7)
+            m_oor_only.poll()
+        t_cur = round(t_cur + 0.60 + 0.45, 3)  # 0.45 s gap resets _oor_since before 0.80 s
+    assert [v for _, v in b_oor_only.clamp_writes] == [pytest.approx(50.4)]
+    assert m_oor_only.setup_error is not None
+    assert "VOLTS_ORDER" in m_oor_only.setup_error and "491.7 V" in m_oor_only.setup_error
+    assert "among in-range readings" not in m_oor_only.setup_error
+    assert check_blocked(m_oor_only).board_block() == m_oor_only.setup_error
+
+    # 3a-reset) After 0.80 s clean 48.0 V settle during BusError backoff, _confirm_saw_in_range resets to False
+    b_oor_rst = R23Board()
+    m_oor_rst = pb.Monitor(
+        b_oor_rst, pb.PowerSource.BENCH, lambda: b_oor_rst.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0,
+        state_file=tmp_path / "r23-all-oor-reset", verify_every=None,
+    )
+    b_oor_rst.now = 0.0
+    b_oor_rst.emit(48.0)
+    m_oor_rst.poll()
+    b_oor_rst.fail_next_auto = True
+    for i in range(17):  # 5.00..5.80: 0.80 s clean 48.0 V settles, _set_up_again hits BusError on auto_report
+        b_oor_rst.now = round(5.0 + i * 0.05, 3)
+        b_oor_rst.emit(48.0)
+        m_oor_rst.poll()
+    assert m_oor_rst._setup_owed is True and m_oor_rst._confirm_saw_in_range is False
+    t_cur = 6.25  # 0.45 s gap -> now 100%-OOR paused 491.7 V bursts
+    for _ in range(5):
+        for i in range(13):
+            b_oor_rst.now = round(t_cur + i * 0.05, 3)
+            b_oor_rst.emit(491.7)
+            m_oor_rst.poll()
+        t_cur = round(t_cur + 0.60 + 0.45, 3)
+    assert m_oor_rst.setup_error is not None and "VOLTS_ORDER" in m_oor_rst.setup_error
+    assert "among in-range readings" not in m_oor_rst.setup_error
+
+    # 3b) NEON-R22-2 / CARBON-R22-2: single high spike (49.2 V / 49.5 V) + repeated 0.0 V OOR glitches among 48.0 V
+    #     must report BOTH >49.0 V excursion AND OOR reading, and never advise `power_source: pack`
+    for peak_v in (49.2, 49.5):
+        b_mix = R23Board()
+        m_mix = pb.Monitor(
+            b_mix, pb.PowerSource.BENCH, lambda b=b_mix: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0,
+            state_file=tmp_path / f"r23-mix-{peak_v}", verify_every=None,
+        )
+        b_mix.now = 0.0
+        b_mix.emit(48.0)
+        m_mix.poll()
+        b_mix.now = 5.0
+        b_mix.emit(peak_v)  # single braking spike > 49.0 V
+        m_mix.poll()
+        for step in range(1, 60):  # 5.05..7.95: 48.0 V with 0.0 V OOR every 0.3 s
+            b_mix.now = round(5.0 + step * 0.05, 3)
+            b_mix.emit(0.0 if step % 6 == 0 else 48.0)
+            m_mix.poll()
+        assert [v for _, v in b_mix.clamp_writes] == [pytest.approx(50.4)]
+        assert m_mix.setup_error is not None
+        assert f"{peak_v:.1f} V" in m_mix.setup_error and "49.0 V" in m_mix.setup_error
+        assert "0.0 V" in m_mix.setup_error and "outside 15 to 70 V" in m_mix.setup_error
+        assert "sysid.bench power-raw" in m_mix.setup_error
+        assert "power_source: pack" not in m_mix.setup_error
+        assert "VOLTS_ORDER" not in m_mix.setup_error
+        assert check_blocked(m_mix).board_block() == m_mix.setup_error
+
+    # 4) OPUS-R22-3: multi-target loop pin ([50.4, 48.0] queued, reply 48.0 -> kills TARGETS_LAST_ONLY mutant)
+    sf_mt = tmp_path / "r23-multi-target"
+    b_mt = R23Board(clamp=48.0, trip=20.0)
+    m_mt = pb.Monitor(
+        b_mt, pb.PowerSource.BENCH, lambda: b_mt.now, LIMITS.battery_timeout,
+        overcurrent=20.0, state_file=sf_mt, verify_every=None,
+    )
+    m_mt._reads[pb.Param.DISCHARGE_VOLTAGE] = pb.deque([
+        pb._PendingRead(wanted=50.4, sent_at=5.0, written=True),
+        pb._PendingRead(wanted=48.0, sent_at=5.8, written=True),
+    ])
+    b_mt.now = 5.85
+    b_mt.rx.append(pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 48.0))
+    m_mt.poll()
+    assert m_mt.key_cycle_owed is not None
+    assert "50.4 V" in m_mt.key_cycle_owed and "48.0 V" in m_mt.key_cycle_owed
+    assert "replacing an unacknowledged 50.4 V write" in m_mt.key_cycle_owed
+    assert sf_mt.exists() and json.loads(sf_mt.read_text())["clamp"]["wanted"] == pytest.approx(48.0)
+
+    # 5) OPUS-R22-4: docs/build.md section 12 & C1 clarify pulling only the XT90-S key during --wait-cycle
+    build_md = (Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text()
+    c1_row = next(line for line in build_md.splitlines() if line.startswith("| C1 |"))
+    sec12 = build_md[build_md.index("## 12."):]
+    for label, text in (("C1", c1_row), ("section 12", sec12)):
+        low = " ".join(text.lower().split())
+        assert "pull only the xt90-s key" in low, f"{label} missing XT90-S-only --wait-cycle note"
+        assert "never the can lead or usb-can hub" in low, f"{label} missing CAN unplug warning"
+        assert "restart signature" in low and "volatile" in low, f"{label} missing restart signature / volatile note"
 
 
 
