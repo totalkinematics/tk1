@@ -8334,7 +8334,7 @@ def test_monitor_r23_fifo_conservation_verify_record_hover_and_docs(
     assert [v for _, v in b_oor_rst.clamp_writes] == [pytest.approx(50.4)]
     assert m_oor_rst.setup_error is not None
     assert "intermittently" in m_oor_rst.setup_error and "among in-range readings" in m_oor_rst.setup_error
-    assert "sysid.bench power-raw" in m_oor_rst.setup_error and "VOLTS_ORDER" not in m_oor_rst.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_oor_rst.setup_error and "VOLTS_ORDER" not in m_oor_rst.setup_error
     assert check_blocked(m_oor_rst).board_block() == m_oor_rst.setup_error
 
     # 3b) NEON-R22-2 / CARBON-R22-2: single high spike (49.2 V / 49.5 V) + repeated 0.0 V OOR glitches among 48.0 V
@@ -8360,7 +8360,7 @@ def test_monitor_r23_fifo_conservation_verify_record_hover_and_docs(
         assert m_mix.setup_error is not None
         assert f"{peak_v:.1f} V" in m_mix.setup_error and "49.0 V" in m_mix.setup_error
         assert "0.0 V" in m_mix.setup_error and "outside 15 to 70 V" in m_mix.setup_error
-        assert "sysid.bench power-raw" in m_mix.setup_error
+        assert "sysid.bench power-raw --channel can4" in m_mix.setup_error
         assert "power_source: pack" not in m_mix.setup_error
         assert "VOLTS_ORDER" not in m_mix.setup_error
         assert check_blocked(m_mix).board_block() == m_mix.setup_error
@@ -8771,7 +8771,7 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         t_cur = round(t_cur + 0.35 + 0.45, 3)
     assert [v for _, p, v in b_c6.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
     assert m_c6.setup_error is not None and "491.7 V" in m_c6.setup_error
-    assert "sysid.bench power-raw" in m_c6.setup_error and "VOLTS_ORDER" not in m_c6.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_c6.setup_error and "VOLTS_ORDER" not in m_c6.setup_error
     assert check_blocked(m_c6).board_block() == m_c6.setup_error
 
     # 2a-ii) OPUS-R23-1 (c7): _set_up_again()'s own auto_report hits BusError at the 0.80 s settle instant (after
@@ -8802,7 +8802,7 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         t_cur = round(t_cur + 0.35 + 0.45, 3)
     assert [v for _, p, v in b_c7.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(48.0), pytest.approx(50.4)]
     assert m_c7.setup_error is not None and "491.7 V" in m_c7.setup_error
-    assert "sysid.bench power-raw" in m_c7.setup_error and "VOLTS_ORDER" not in m_c7.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_c7.setup_error and "VOLTS_ORDER" not in m_c7.setup_error
     assert check_blocked(m_c7).board_block() == m_c7.setup_error
 
     # 2b) OPUS-R23-1 (c8): 0.30 s of 48.0 V then continuous 491.7 V (>= 0.80 s sustained OOR at :2011) ->
@@ -8830,7 +8830,8 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
     assert saw_transient_msg
     assert [v for _, p, v in b_c8.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
     assert m_c8.setup_error is not None and "491.7 V" in m_c8.setup_error and "outside 15 to 70 V" in m_c8.setup_error
-    assert "sysid.bench power-raw" in m_c8.setup_error and "VOLTS_ORDER" not in m_c8.setup_error
+    assert "continuously read" in m_c8.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_c8.setup_error and "VOLTS_ORDER" not in m_c8.setup_error
     assert check_blocked(m_c8).board_block() == m_c8.setup_error
 
     # 2c) OPUS-R23-1 (c9, c10, same-tick :2032, PACK :2317): first-frame 0.0 V (sustained OOR, paused hover OOR,
@@ -8842,13 +8843,20 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         query_after=LIMITS.battery_query_after, overcurrent=20.0, answered=False,
         state_file=tmp_path / "r24-0v-sust", verify_every=None,
     )
+    saw_zero_transient = False
     for i in range(20):
         b_z_sust.now = round(i * 0.05, 3)
         b_z_sust.emit(0.0)
         m_z_sust.poll()
+        if i == 0:
+            assert m_z_sust._source_refused is None and m_z_sust.setup_error is not None
+            assert "a telemetry fault" in m_z_sust.setup_error and "VOLTS_ORDER" not in m_z_sust.setup_error
+            saw_zero_transient = True
+    assert saw_zero_transient
     assert [v for _, p, v in b_z_sust.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
     assert m_z_sust.setup_error is not None and "0.0 V" in m_z_sust.setup_error
-    assert "sysid.bench power-raw" in m_z_sust.setup_error and "VOLTS_ORDER" not in m_z_sust.setup_error
+    assert "continuously read" in m_z_sust.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_z_sust.setup_error and "VOLTS_ORDER" not in m_z_sust.setup_error
     assert check_blocked(m_z_sust).board_block() == m_z_sust.setup_error
 
     # Paused first-frame 0.0 V hover timeout (c10): ZERO in-range frames -> neither VOLTS_ORDER nor "among in-range"
@@ -8867,7 +8875,8 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         t_cur = round(t_cur + 0.60 + 0.45, 3)
     assert [v for _, p, v in b_z_hov.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
     assert m_z_hov.setup_error is not None and "0.0 V" in m_z_hov.setup_error
-    assert "sysid.bench power-raw" in m_z_hov.setup_error and "VOLTS_ORDER" not in m_z_hov.setup_error
+    assert "did not report valid in-range telemetry" in m_z_hov.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_z_hov.setup_error and "VOLTS_ORDER" not in m_z_hov.setup_error
     assert "among in-range readings" not in m_z_hov.setup_error
 
     # Same-tick [status(0.0 V at >=0.8 s), verify_mismatch] (hits :2032) AND after prior 48.0 V with 491.7 V (:2032)
@@ -8894,7 +8903,8 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         b_st.emit(oor_v)
         b_st.rx.append(pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 60.0))
         m_st.poll()
-        assert m_st._source_refused is not None and "sysid.bench power-raw" in m_st._source_refused
+        assert m_st._source_refused is not None and "continuously read" in m_st._source_refused
+        assert "sysid.bench power-raw --channel can4" in m_st._source_refused
         assert "VOLTS_ORDER" not in m_st._source_refused
 
     # PACK first-frame 0.0 V (hits _set_up_again :2317): fails closed without blaming VOLTS_ORDER
@@ -8908,7 +8918,7 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
     b_pk0.emit(0.0)
     m_pk0.poll()
     assert m_pk0.setup_error is not None and "0.0 V" in m_pk0.setup_error
-    assert "sysid.bench power-raw" in m_pk0.setup_error and "VOLTS_ORDER" not in m_pk0.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_pk0.setup_error and "VOLTS_ORDER" not in m_pk0.setup_error
 
     # 2d) Contrast + M16 reset killers: first-frame 491.7 V, post-silence 491.7 V after prior 48.0 V,
     #     AND post-queried-restart (_queried_replies >= 2) 491.7 V after prior 48.0 V ALL DO blame VOLTS_ORDER!
@@ -8918,11 +8928,18 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         query_after=LIMITS.battery_query_after, overcurrent=20.0, answered=False,
         state_file=tmp_path / "r24-ff-491", verify_every=None,
     )
+    saw_ff491_transient = False
     for i in range(20):
         b_ff491.now = round(i * 0.05, 3)
         b_ff491.emit(491.7)
         m_ff491.poll()
+        if i == 0:
+            assert m_ff491._source_refused is None and m_ff491.setup_error is not None
+            assert "wrong VOLTS_ORDER" in m_ff491.setup_error
+            saw_ff491_transient = True
+    assert saw_ff491_transient
     assert m_ff491.setup_error is not None and "VOLTS_ORDER" in m_ff491.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_ff491.setup_error
 
     b_qr = R24Board()
     m_qr = pb.Monitor(
@@ -8952,7 +8969,354 @@ def test_monitor_r24_verify_write_gated_persistence_and_volts_order_proof(
         m_qr.poll()
     assert [v for _, p, v in b_qr.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
     assert m_qr.setup_error is not None and "VOLTS_ORDER" in m_qr.setup_error
+    assert "sysid.bench power-raw --channel can4" in m_qr.setup_error
     assert check_blocked(m_qr).board_block() == m_qr.setup_error
+
+
+def test_monitor_r25_power_raw_channel_swap_explains_and_baseline_bus_error(tmp_path) -> None:
+    """R25 closures for Round 24 Blind Council findings:
+    1. OPUS-R24-1: every standalone `sysid.bench power-*` diagnostic hint in `lowlevel/powerboard.py` specifies
+       `--channel can4` (matching `sysid/bench.py` and `config/robot.yaml`) and parses cleanly with `build_parser()`.
+    2. NEON-R24-1 + OPUS-R24-2 + NEON-R24-2: `_volts_order_explains()` gates `VOLTS_ORDER` uniformly across
+       `discharge_setting()`, `power_on()`, `_oor_refusal()`, `_latch_bench_hover_timeout()`, and transient
+       `_confirm_error` (never falsely blaming `VOLTS_ORDER` on 0x0000/0xFFFF/0x0101/0x0505/0x0001/NaN), and
+       `_confirm_oor_volts` lets a subsequent swap-explainable `491.7 V` reading supersede an initial 0.0 V / 0xFFFF
+       / 0x0001 reading.
+    3. OPUS-R24-3: a `BusError` on the BENCH baseline `0x8001` write persists NO phantom trip record (kills R15),
+       preserves cached `_verify_stored`, and persists the `80 -> 20` trip record once when the retry succeeds."""
+    import re
+    import shlex
+    from pathlib import Path
+
+    from lowlevel.bus import BusError
+    from lowlevel.safety import LIMITS
+    from sysid import bench
+
+    # 1) OPUS-R24-1: scan every standalone `sysid.bench power-*` command in lowlevel/powerboard.py
+    assert pb.POWER_RAW_HINT == "sysid.bench power-raw --channel can4"
+    parser = bench.build_parser()
+    assert parser.parse_args(shlex.split(pb.POWER_RAW_HINT)[1:]).channel == "can4"
+    pb_src = Path(pb.__file__).read_text()
+    assert "`sysid.bench power-raw`" not in pb_src
+    standalone_cmds: list[str] = [pb.POWER_RAW_HINT]
+    for lineno, line in enumerate(pb_src.splitlines(), 1):
+        for match in re.finditer(r"`(sysid\.bench power-[^`]*)`", line):
+            cmd = match.group(1)
+            # Whitelist only the KEY_CYCLE_STATE docstring cross-reference and the 3 relative follow-up hints
+            if (
+                line.strip() == '(`sysid.bench power-key-cycled`)."""'
+                or "then run `sysid.bench power-key-cycled` again" in line
+                or "run `sysid.bench power-key-cycled` without `--reset-corrupt`" in line
+            ):
+                continue
+            standalone_cmds.append(cmd)
+            assert "--channel can4" in cmd, f"lowlevel/powerboard.py:{lineno} missing --channel can4: {cmd!r}"
+    for cmd in standalone_cmds:
+        args = parser.parse_args(shlex.split(cmd)[1:])
+        assert args.channel == "can4", f"{cmd!r} resolved to {args.channel!r}"
+
+    # 2a) Pure helper `_volts_order_explains()` boundary and symmetry coverage
+    for not_explained in (
+        0.0, -0.0, 655.35, 2.57, 12.85, 87.38, 0.01, 2.56, 300.0, 560.69, 228.11,
+        48.0, 46.26, 15.0, 70.0, -1.0, 6553.5, float("nan"), float("inf"), float("-inf"),
+    ):
+        assert pb._volts_order_explains(not_explained) is False, f"unexpected True for {not_explained!r}"
+    for explained in (491.7, 12.98, 563.25, 225.55):
+        assert pb._volts_order_explains(explained) is True, f"unexpected False for {explained!r}"
+
+    # 2b) discharge_setting() across BENCH & PACK for byte-symmetric, non-swap-explainable, non-finite, and swapped
+    for source in (pb.PowerSource.BENCH, pb.PowerSource.PACK):
+        for bad_v in (0.0, 655.35, 2.57, 12.85, 87.38, 0.01, 2.56, 6553.5, float("nan"), float("inf")):
+            fc, refused = pb.discharge_setting(source, bad_v)
+            assert fc == pytest.approx(pb.FULL_CHARGE[pb.PowerSource.PACK])
+            assert refused is not None and "VOLTS_ORDER" not in refused
+            assert pb.POWER_RAW_HINT in refused
+        for swapped_v in (491.7, 12.98):
+            fc, refused = pb.discharge_setting(source, swapped_v)
+            assert fc == pytest.approx(pb.FULL_CHARGE[pb.PowerSource.PACK])
+            assert refused is not None and "VOLTS_ORDER" in refused and pb.POWER_RAW_HINT in refused
+
+    # 2c) power_on() across non-swap-explainable and swap-explainable OOR values
+    class StatusBoard:
+        def __init__(self, volts: float) -> None:
+            self.volts, self.t, self.rx, self.controls = volts, 0.0, [], []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = (frame.can_id >> 24) & 0x1F
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 30.0, False, ())))
+            elif kind == pb.Type.CONTROL:
+                self.controls.append(frame)
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    for bad_v in (0.0, 655.35, 2.57, 12.85, 0.01, 2.56):
+        sb = StatusBoard(bad_v)
+        with pytest.raises(pb.PackLow) as exc_info:
+            pb.power_on(sb, lambda b=sb: b.t, lambda dt, b=sb: setattr(b, "t", b.t + dt), stops_released=lambda: True)
+        msg = str(exc_info.value)
+        assert "VOLTS_ORDER" not in msg and pb.POWER_RAW_HINT in msg and "Motor power stays off" in msg
+        assert sb.controls == []
+    for swapped_v in (491.7, 12.98):
+        sb = StatusBoard(swapped_v)
+        with pytest.raises(pb.PackLow, match="VOLTS_ORDER"):
+            pb.power_on(sb, lambda b=sb: b.t, lambda dt, b=sb: setattr(b, "t", b.t + dt), stops_released=lambda: True)
+        assert sb.controls == []
+
+    # 2d) Monitor post-silence restart on BOTH PACK & BENCH with raw wire bytes:
+    #     0x0000 (0.00 V), 0xFFFF (655.35 V), 0x0101 (2.57 V), 0x0505 (12.85 V), 0x0001 (0.01 V), 0x0100 (2.56 V)
+    #     NEVER blame VOLTS_ORDER at transient confirm_error, sustained OOR, hover timeout, or PACK re-setup;
+    #     control 0xC012 (491.70 V <-> 48.00 V) DOES blame VOLTS_ORDER at every site!
+    class R25Board:
+        def __init__(self, *, clamp: float = 48.0, trip: float = 20.0) -> None:
+            self.now = 0.0
+            self.rx: list[pb.Frame] = []
+            self.drop_next_read: set[pb.Param] = set()
+            self.fail_next_write: set[pb.Param] = set()
+            self.writes: list[tuple[float, pb.Param, float]] = []
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp,
+                pb.Param.OVERCURRENT: trip,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+
+        def emit(self, v: float) -> None:
+            self.rx.append(pb.status_frame(pb.Status(v, v, 0.2, 30.0, True, ())))
+
+        def emit_raw(self, raw_two_bytes: bytes) -> None:
+            data = raw_two_bytes + raw_two_bytes + bytes([30]) + (1 << 22).to_bytes(3, "little")
+            self.rx.append(pb.Frame((pb.Type.STATUS << 24) | (20 << 8) | pb.HOST_ID, data))
+
+        def send(self, frame: pb.Frame) -> None:
+            k = (frame.can_id >> 24) & 0x1F
+            if k == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.drop_next_read:
+                    self.drop_next_read.remove(p)
+                    return
+                self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif k == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.fail_next_write:
+                    self.fail_next_write.remove(p)
+                    raise BusError(f"ENOBUFS once on 0x{int(p):04x}")
+                val = (
+                    struct.unpack_from("<I", frame.data, 4)[0]
+                    if p is pb.Param.REMOTE_CONTROL
+                    else round(struct.unpack_from("<f", frame.data, 4)[0], 3)
+                )
+                self.params[p] = val
+                self.writes.append((round(self.now, 3), p, float(val)))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    raw_cases = (
+        (b"\x00\x00", False),  # 0.00 V
+        (b"\xff\xff", False),  # 655.35 V
+        (b"\x01\x01", False),  # 2.57 V
+        (b"\x05\x05", False),  # 12.85 V
+        (b"\x01\x00", False),  # 0.01 V (<H) <-> 2.56 V (>H)
+        (b"\x00\x01", False),  # 2.56 V (<H) <-> 0.01 V (>H)
+        (b"\x12\xc0", True),   # 491.70 V (<H) <-> 48.00 V (>H)
+    )
+    for raw_bytes, expect_volts_order in raw_cases:
+        tag = raw_bytes.hex()
+        # PACK after > silence restart
+        bp = R25Board(clamp=50.4, trip=20.0)
+        mp = pb.Monitor(
+            bp, pb.PowerSource.PACK, lambda b=bp: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0,
+            state_file=tmp_path / f"r25-pack-{tag}", verify_every=None,
+        )
+        bp.now = 0.0
+        bp.emit(48.0)
+        mp.poll()
+        bp.now = 4.0  # > silence clears _ever_saw_in_range_volts
+        bp.emit_raw(raw_bytes)
+        mp.poll()
+        assert mp.setup_error is not None and pb.POWER_RAW_HINT in mp.setup_error
+        assert ("VOLTS_ORDER" in mp.setup_error) is expect_volts_order
+        assert [v for _, p, v in bp.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
+
+        # BENCH after > silence restart: transient confirm_error + sustained >= 0.8 s OOR
+        bs = R25Board()
+        ms = pb.Monitor(
+            bs, pb.PowerSource.BENCH, lambda b=bs: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0,
+            state_file=tmp_path / f"r25-bench-sust-{tag}", verify_every=None,
+        )
+        bs.now = 0.0
+        bs.emit(48.0)
+        ms.poll()
+        for i in range(20):
+            bs.now = round(4.0 + i * 0.05, 3)
+            bs.emit_raw(raw_bytes)
+            ms.poll()
+            if i == 0:
+                assert ms._source_refused is None and ms.setup_error is not None
+                if expect_volts_order:
+                    assert "wrong VOLTS_ORDER" in ms.setup_error
+                else:
+                    assert "a telemetry fault" in ms.setup_error and "VOLTS_ORDER" not in ms.setup_error
+        assert ms.setup_error is not None and pb.POWER_RAW_HINT in ms.setup_error
+        assert ("VOLTS_ORDER" in ms.setup_error) is expect_volts_order
+        if not expect_volts_order:
+            assert "continuously read" in ms.setup_error
+        assert [v for _, p, v in bs.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
+
+        # BENCH after > silence restart: paused hover timeout
+        bh = R25Board()
+        mh = pb.Monitor(
+            bh, pb.PowerSource.BENCH, lambda b=bh: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0,
+            state_file=tmp_path / f"r25-bench-hov-{tag}", verify_every=None,
+        )
+        bh.now = 0.0
+        bh.emit(48.0)
+        mh.poll()
+        t_cur = 4.0
+        for _ in range(5):
+            for i in range(13):
+                bh.now = round(t_cur + i * 0.05, 3)
+                bh.emit_raw(raw_bytes)
+                mh.poll()
+            t_cur = round(t_cur + 0.60 + 0.45, 3)
+        assert mh.setup_error is not None and pb.POWER_RAW_HINT in mh.setup_error
+        assert ("VOLTS_ORDER" in mh.setup_error) is expect_volts_order
+        assert "among in-range readings" not in mh.setup_error
+        if not expect_volts_order:
+            assert "did not report valid in-range telemetry" in mh.setup_error
+        assert [v for _, p, v in bh.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
+
+    # 2e) NEON-R24-1 Probe 1: initial 0.0 V / 0xFFFF / 0x0001 frame must NOT mask later paused 491.7 V bursts
+    for init_label, init_v in (("0v", 0.0), ("ffff", 655.35), ("0001", 0.01)):
+        bu = R25Board()
+        mu = pb.Monitor(
+            bu, pb.PowerSource.BENCH, lambda b=bu: b.now, LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after, overcurrent=20.0, answered=False,
+            state_file=tmp_path / f"r25-upgrade-{init_label}", verify_every=None,
+        )
+        bu.now = 0.0
+        bu.emit(init_v)
+        mu.poll()
+        assert mu._source_refused is None and mu._confirm_oor_volts == pytest.approx(init_v)
+        assert mu.setup_error is not None and "VOLTS_ORDER" not in mu.setup_error
+        t_cur = 0.05
+        for _ in range(6):  # paused 0.55 s bursts with 0.45 s pauses -> hover timeout
+            for i in range(12):
+                bu.now = round(t_cur + i * 0.05, 3)
+                bu.emit(491.7)
+                mu.poll()
+            t_cur = round(t_cur + 0.55 + 0.45, 3)
+        assert [v for _, p, v in bu.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(50.4)]
+        assert mu.setup_error is not None and "VOLTS_ORDER" in mu.setup_error and "491.7 V" in mu.setup_error
+        assert pb.POWER_RAW_HINT in mu.setup_error
+
+    # Same-tick [status(0.0 V), verify_mismatch] seeds _confirm_oor_volts=0.0, then paused 491.7 V upgrades it!
+    bst_u = R25Board()
+    mst_u = pb.Monitor(
+        bst_u, pb.PowerSource.BENCH, lambda: bst_u.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0,
+        state_file=tmp_path / "r25-upgrade-same-tick", verify_every=10.0,
+    )
+    mst_u._verify_reads[pb.Param.DISCHARGE_VOLTAGE] = (48.0, 0.0)
+    bst_u.now = 0.0
+    bst_u.emit(0.0)
+    bst_u.rx.append(pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 60.0))
+    mst_u.poll()
+    assert mst_u._confirm_oor_volts == pytest.approx(0.0) and mst_u._source_refused is None
+    t_cur = 0.05
+    for _ in range(6):
+        for i in range(12):
+            bst_u.now = round(t_cur + i * 0.05, 3)
+            bst_u.emit(491.7)
+            mst_u.poll()
+        t_cur = round(t_cur + 0.55 + 0.45, 3)
+    assert mst_u.setup_error is not None and "VOLTS_ORDER" in mst_u.setup_error and "491.7 V" in mst_u.setup_error
+
+    # Trailing 0.0 V on the exact 0.80 s sustained-OOR tick after 0.75 s of 491.7 V still diagnoses 491.7 V / VOLTS_ORDER
+    btr = R25Board()
+    mtr = pb.Monitor(
+        btr, pb.PowerSource.BENCH, lambda: btr.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, answered=False,
+        state_file=tmp_path / "r25-trailing-0v", verify_every=None,
+    )
+    for i in range(16):  # 0.00..0.75: 491.7 V
+        btr.now = round(i * 0.05, 3)
+        btr.emit(491.7)
+        mtr.poll()
+    btr.now = 0.80
+    btr.emit(0.0)
+    mtr.poll()
+    assert mtr._source_refused is not None and "VOLTS_ORDER" in mtr._source_refused and "491.7 V" in mtr._source_refused
+
+    # 3) OPUS-R24-3 (kills mutant R15): BENCH baseline 0x8001 BusError after cached OC verify mismatch must NOT
+    #    persist a trip record before bus.send() succeeds; subsequent baseline retry with dropped read persists once!
+    sf_r15 = tmp_path / "r25-r15-baseline-buserr"
+    b_r15 = R25Board(clamp=48.0, trip=20.0)
+    m_r15 = pb.Monitor(
+        b_r15, pb.PowerSource.BENCH, lambda: b_r15.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_r15, verify_every=10.0,
+    )
+    for t in (0.0, 2.5, 5.0, 7.5):
+        b_r15.now = t
+        b_r15.emit(48.0)
+        m_r15.poll()
+    # Sub-silence factory reset to 60.0 V / 80.0 A while auto-report continues
+    b_r15.params[pb.Param.DISCHARGE_VOLTAGE] = 60.0
+    b_r15.params[pb.Param.OVERCURRENT] = 80.0
+    b_r15.writes.clear()
+    b_r15.now = 10.0  # sends periodic verify reads; board queues 60.0 V and 80.0 A replies
+    b_r15.emit(48.0)
+    m_r15.poll()
+    # Baseline 0x8001 WRITE_PARAM raises BusError once on the next poll
+    b_r15.fail_next_write.add(pb.Param.OVERCURRENT)
+    b_r15.now = 10.05
+    b_r15.emit(48.0)
+    m_r15.poll()
+    assert [p for _, p, _ in b_r15.writes if p is pb.Param.OVERCURRENT] == []
+    assert m_r15.key_cycle_owed is None
+    assert not sf_r15.exists() and pb.load_key_cycle_owed(sf_r15) is None
+    assert m_r15.setup_error is not None and "could not be sent" in m_r15.setup_error
+    assert m_r15._verify_stored[pb.Param.OVERCURRENT] == pytest.approx(80.0)
+    # Consuming the pre-write READ_PARAM(0x8001) reply from the aborted baseline write must STILL not persist!
+    b_r15.now = 10.10
+    b_r15.emit(48.0)
+    m_r15.poll()
+    assert m_r15.key_cycle_owed is None
+    assert not sf_r15.exists() and pb.load_key_cycle_owed(sf_r15) is None
+    # Keep awaiting_confirm=True (0.45 s gap resets confirm_low_since) so _send_bench_baseline() itself retries at 11.10;
+    # drop the retry's pre-write READ_PARAM(0x8001) so persistence proves cached _verify_stored survived the BusError!
+    b_r15.drop_next_read.add(pb.Param.OVERCURRENT)
+    b_r15.now = 11.10
+    b_r15.emit(48.0)
+    m_r15.poll()
+    assert [v for _, p, v in b_r15.writes if p is pb.Param.OVERCURRENT] == [pytest.approx(20.0)]
+    assert m_r15._baseline_sent is True
+    assert m_r15.key_cycle_owed is not None and "80 A" in m_r15.key_cycle_owed and "20 A" in m_r15.key_cycle_owed
+    assert m_r15.key_cycle_owed.count("80 A") == 1
+    persisted_after_base = json.loads(sf_r15.read_text())
+    assert "trip" in persisted_after_base and "clamp" not in persisted_after_base
+    assert persisted_after_base["trip"]["stored"] == pytest.approx(80.0)
+    assert persisted_after_base["trip"]["wanted"] == pytest.approx(20.0)
+    # Finish 0.8 s confirm -> _set_up_again() writes 0x8003=48.0 and persists 60.0 -> 48.0 once without duplicating trip
+    b_r15.drop_next_read.add(pb.Param.DISCHARGE_VOLTAGE)
+    for step in range(1, 22):  # 11.15..12.20
+        b_r15.now = round(11.10 + step * 0.05, 3)
+        b_r15.emit(48.0)
+        m_r15.poll()
+    assert [v for _, p, v in b_r15.writes if p is pb.Param.DISCHARGE_VOLTAGE] == [pytest.approx(48.0)]
+    persisted_final = json.loads(sf_r15.read_text())
+    assert persisted_final["clamp"]["stored"] == pytest.approx(60.0)
+    assert persisted_final["clamp"]["wanted"] == pytest.approx(48.0)
+    assert persisted_final["trip"]["stored"] == pytest.approx(80.0)
+    assert persisted_final["trip"]["wanted"] == pytest.approx(20.0)
+    assert m_r15.key_cycle_owed is not None and m_r15.key_cycle_owed.count("80 A") == 1
+    assert m_r15.setup_error is None and m_r15.restarts == 1
 
 
 

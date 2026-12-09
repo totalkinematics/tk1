@@ -43,6 +43,8 @@ right in both, so nothing showed the guess was wrong, and on a pack a high-first
 narrow bands: 38.6 V read as 41 to 69 V, which clears the battery cut latch (Fable R4 R4-PW-3)."""
 VOLTS_RANGE = (LIMITS.battery_min, LIMITS.battery_max)
 """No input the board runs on reads outside this. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V."""
+POWER_RAW_HINT = "sysid.bench power-raw --channel can4"
+"""Standalone diagnostic command for inspecting raw power-board CAN status frames on `can4` (config/robot.yaml)."""
 DEFAULT_KEY_CYCLE_STATE = Path("/var/lib/tk1/key-cycle-owed")
 KEY_CYCLE_STATE = DEFAULT_KEY_CYCLE_STATE
 """Persistent record of an unacknowledged power-board setting write whose *_NEEDS_KEY_CYCLE flag is True.
@@ -364,6 +366,22 @@ def _setup_frames(full_charge: float, overcurrent: float) -> list[Frame]:
     ]
 
 
+def _volts_order_explains(volts: float) -> bool:
+    """True when `volts` is outside `VOLTS_RANGE` and swapping the two bytes of its 16-bit status encoding lands inside
+    `VOLTS_RANGE`.
+
+    Byte-symmetric readings (0.00 V = 0x0000, 655.35 V = 0xFFFF, 2.57 V = 0x0101, 12.85 V = 0x0505, ...), non-finite
+    or out-of-uint16 values, and readings whose byte-swapped decode is still outside `VOLTS_RANGE` (e.g. 0.01 V <->
+    2.56 V) cannot be explained by a wrong `VOLTS_ORDER` alone."""
+    if not math.isfinite(volts) or VOLTS_RANGE[0] <= volts <= VOLTS_RANGE[1]:
+        return False
+    raw = round(volts * 100.0)
+    if not 0 <= raw <= 0xFFFF or (raw >> 8) == (raw & 0xFF):
+        return False
+    swapped = (((raw & 0xFF) << 8) | (raw >> 8)) / 100.0
+    return VOLTS_RANGE[0] <= swapped <= VOLTS_RANGE[1]
+
+
 def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[float, str | None]:
     """The full-charge value to write for `source` at the measured input, and the reason to refuse, if any.
 
@@ -372,11 +390,19 @@ def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[f
     """
     if input_volts is not None and not VOLTS_RANGE[0] <= input_volts <= VOLTS_RANGE[1]:
         # Checked for the packs too: decoded wrongly, a flat pack reads hundreds of volts and nothing cuts it (Neon
-        # review 2026-12-02, M9 #16)
-        return FULL_CHARGE[PowerSource.PACK], (
-            f"the input reads {input_volts:.1f} V, which no supply on this robot makes: the status frame's voltages "
-            f"are probably not in the byte order lowlevel.powerboard.VOLTS_ORDER names ({VOLTS_ORDER!r}). Read the "
-            "first two data bytes of a status frame from `sysid.bench power-raw` and set it (docs/build.md, C2)"
+        # review 2026-12-02, M9 #16). Blame VOLTS_ORDER only when swapping the 16-bit status bytes lands inside
+        # VOLTS_RANGE; byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001, NaN) are telemetry faults.
+        full_charge = FULL_CHARGE[PowerSource.PACK]
+        if _volts_order_explains(input_volts):
+            return full_charge, (
+                f"the input reads {input_volts:.1f} V, which no supply on this robot makes: the status frame's voltages "
+                f"are probably not in the byte order lowlevel.powerboard.VOLTS_ORDER names ({VOLTS_ORDER!r}). Read the "
+                f"first two data bytes of a status frame from `{POWER_RAW_HINT}` and set it (docs/build.md, C2)"
+            )
+        return full_charge, (
+            f"the input reads {input_volts:.1f} V (outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V): "
+            f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
+            f"termination, and power-board telemetry (`{POWER_RAW_HINT}`)"
         )
     if source is PowerSource.PACK:
         return FULL_CHARGE[PowerSource.PACK], None
@@ -620,10 +646,17 @@ def power_on(
         raise StopActive(STOP_ACTIVE)
     before = read_status(bus, now, sleep)
     if before is not None and not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
-        # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5)
+        # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5),
+        # while byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001) indicate a telemetry/link fault.
+        if _volts_order_explains(before.battery_voltage):
+            raise PackLow(
+                f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
+                "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+            )
         raise PackLow(
             f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-            "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+            f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{POWER_RAW_HINT}`). "
+            "Motor power stays off"
         )
     if before is not None and before.battery_voltage < PACK_LOW:
         # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
@@ -1861,10 +1894,30 @@ class Monitor:
             )
         self._latch_bench_refusal(full_charge, refused)
 
+    def _record_confirm_oor(self, volts: float) -> None:
+        """Record an out-of-range reading seen during bench confirmation without letting a non-swap-explainable
+        reading (e.g. an initial `0.0 V` or `0xFFFF` frame) mask a later swap-explainable `VOLTS_ORDER` reading."""
+        if self._confirm_oor_volts is None or (
+            not _volts_order_explains(self._confirm_oor_volts) and _volts_order_explains(volts)
+        ):
+            self._confirm_oor_volts = volts
+
+    def _sustained_oor_volts(self, current_volts: float) -> float:
+        """Prefer a swap-explainable OOR reading captured earlier in the same unconfirmed episode so a trailing
+        byte-symmetric frame (e.g. `0.0 V`) cannot mask an otherwise wrong-`VOLTS_ORDER` episode."""
+        if (
+            not self._ever_saw_in_range_volts
+            and not _volts_order_explains(current_volts)
+            and self._confirm_oor_volts is not None
+            and _volts_order_explains(self._confirm_oor_volts)
+        ):
+            return self._confirm_oor_volts
+        return current_volts
+
     def _oor_refusal(self, oor_volts: float, *, sustained: bool = False) -> tuple[float, str | None]:
         """Refuse an out-of-range voltage reading, blaming `VOLTS_ORDER` only when no valid in-range frame has
-        proven byte order right and the reading is non-zero (`0.0 V` decodes identically in either byte order)."""
-        if not self._ever_saw_in_range_volts and oor_volts != 0.0:
+        proven byte order right and swapping the two status bytes lands inside `VOLTS_RANGE`."""
+        if not self._ever_saw_in_range_volts and _volts_order_explains(oor_volts):
             return discharge_setting(self.source, oor_volts)
         full_charge = FULL_CHARGE[PowerSource.PACK]
         if sustained:
@@ -1872,12 +1925,12 @@ class Monitor:
                 f"power_source is {self.source.value}, but the input continuously read {oor_volts:.1f} V "
                 f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) for {BENCH_REGEN_WINDOW:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
-                "termination, and power-board telemetry (`sysid.bench power-raw`)"
+                f"termination, and power-board telemetry (`{POWER_RAW_HINT}`)"
             )
         return full_charge, (
             f"the input reads {oor_volts:.1f} V (outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V): "
             f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
-            "termination, and power-board telemetry (`sysid.bench power-raw`)"
+            f"termination, and power-board telemetry (`{POWER_RAW_HINT}`)"
         )
 
     def _latch_bench_hover_timeout(self) -> None:
@@ -1890,7 +1943,7 @@ class Monitor:
                 f"{BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check both the supply/packs (pull any packs and "
                 "leave the supply at 48.0 V) and the power-board CAN link, 120 ohm termination, and telemetry "
-                "(`sysid.bench power-raw`)"
+                f"(`{POWER_RAW_HINT}`)"
             )
             self._latch_bench_refusal(full_charge, refused)
             return
@@ -1904,7 +1957,7 @@ class Monitor:
             self._latch_bench_refusal(full_charge, refused)
             return
         assert self._confirm_oor_volts is not None
-        if not self._ever_saw_in_range_volts and self._confirm_oor_volts != 0.0:
+        if not self._ever_saw_in_range_volts and _volts_order_explains(self._confirm_oor_volts):
             full_charge, refused = discharge_setting(self.source, self._confirm_oor_volts)
             self._latch_bench_refusal(full_charge, refused)
             return
@@ -1914,7 +1967,7 @@ class Monitor:
                 f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) among in-range readings and did not stay in range "
                 f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
-                "and power-board telemetry (`sysid.bench power-raw`)"
+                f"and power-board telemetry (`{POWER_RAW_HINT}`)"
             )
         else:
             refused = (
@@ -1922,7 +1975,7 @@ class Monitor:
                 f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) and did not report valid in-range telemetry "
                 f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
-                "and power-board telemetry (`sysid.bench power-raw`)"
+                f"and power-board telemetry (`{POWER_RAW_HINT}`)"
             )
         self._latch_bench_refusal(full_charge, refused)
 
@@ -2037,8 +2090,8 @@ class Monitor:
                 if self.source is PowerSource.BENCH:
                     if self._oor_since is None:
                         self._oor_since = now
-                    if self._setup_owed and self._source_refused is None and self._confirm_oor_volts is None:
-                        self._confirm_oor_volts = status.battery_voltage
+                    if self._setup_owed and self._source_refused is None:
+                        self._record_confirm_oor(status.battery_voltage)
             if self._source_refused is None:
                 if self._sustained_bench_overvoltage(now):
                     self._latch_sustained_bench_overvoltage(now)
@@ -2047,7 +2100,9 @@ class Monitor:
                     and self._oor_since is not None
                     and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9
                 ):
-                    full_charge, refused = self._oor_refusal(status.battery_voltage, sustained=True)
+                    full_charge, refused = self._oor_refusal(
+                        self._sustained_oor_volts(status.battery_voltage), sustained=True
+                    )
                     self._latch_bench_refusal(full_charge, refused)
                 elif self._confirm_hover_timed_out(now):
                     self._latch_bench_hover_timeout()
@@ -2064,10 +2119,10 @@ class Monitor:
             latest_v = self.latest.status.battery_voltage
             if not VOLTS_RANGE[0] <= latest_v <= VOLTS_RANGE[1]:
                 if self._oor_since is not None and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9:
-                    full_charge, refused = self._oor_refusal(latest_v, sustained=True)
+                    full_charge, refused = self._oor_refusal(self._sustained_oor_volts(latest_v), sustained=True)
                     self._latch_bench_refusal(full_charge, refused)
-                elif self._confirm_oor_volts is None:
-                    self._confirm_oor_volts = latest_v
+                else:
+                    self._record_confirm_oor(latest_v)
             elif latest_v <= BENCH_MAX_INPUT:
                 if self._confirm_low_since is None:
                     self._confirm_low_since = now
@@ -2100,7 +2155,7 @@ class Monitor:
                 when = "after silence" if self._recheck_source else "on re-setup"
                 cause = (
                     "wrong VOLTS_ORDER"
-                    if not self._ever_saw_in_range_volts and latest_v != 0.0
+                    if not self._ever_saw_in_range_volts and _volts_order_explains(latest_v)
                     else "a telemetry fault"
                 )
                 self._confirm_error = (

@@ -105,10 +105,16 @@ def test_an_id_change_refuses_a_bus_where_no_actuator_answers(monkeypatch) -> No
 
 
 def test_motor_power_stays_off_when_the_pack_reads_past_any_pack() -> None:
-    board = Board(volts=300.0)
+    board = Board(volts=491.7)
     with pytest.raises(pb.PackLow, match="VOLTS_ORDER"):
         pb.power_on(board, board.now, board.sleep, stops_released=lambda: True)
     assert board.controls() == []
+    # Non-swap-explainable OOR (300.0 V = 0x7530 -> 124.05 V swapped) still keeps motor power off as a telemetry fault.
+    board_telem = Board(volts=300.0)
+    with pytest.raises(pb.PackLow, match="sysid\\.bench power-raw --channel can4") as exc_info:
+        pb.power_on(board_telem, board_telem.now, board_telem.sleep, stops_released=lambda: True)
+    assert "VOLTS_ORDER" not in str(exc_info.value)
+    assert board_telem.controls() == []
 
 
 @pytest.mark.parametrize("n", [0, 1, 5])
