@@ -85,7 +85,7 @@ def test_a_pick_whose_object_slips_out_in_the_lift_forgets_its_grip_target() -> 
 
 def test_place_with_both_hands_full_uses_the_hand_on_the_side_of_the_spot() -> None:
     """place always took the left hand when both held something, and a spot on the right was out of its reach."""
-    link = _Hand(held={"left": 0.04, "right": 0.04})
+    link = _Hand(held={"left": 0.04, "right": 0.04}, held_heights={"left": 0.08, "right": 0.08})
     link.joints.update(carry_pose("left") | carry_pose("right"))  # as a walk leaves them
     outcome = Robot(link).place(0.25, -0.13, 0.105)  # type: ignore[arg-type]
     assert outcome.ok and "right" in outcome.detail, outcome.detail
@@ -97,7 +97,14 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     """A hand left hanging (a stop during a pick keeps the daemon's record of what it holds) went straight out to above
     the spot from below the table's top, sweeping what it held through the table's edge on the way, as pick's empty
     hand would without its tuck. The simulation has no contact at the arms, so this checks the order of the moves."""
-    link = _Hand(held={"left": 0.04})
+    import numpy as np
+
+    from skills.robot import grasp_plan
+
+    gp = grasp_plan("left", np.array([0.25, 0.13, 0.105]), 0.04, carry_pose("left"))
+    assert gp is not None
+    u = (kinematics._arm_poses("left", gp[-2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])).tolist()
+    link = _Hand(held={"left": 0.04}, held_up={"left": u})
     assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
     Robot(link).place(0.25, 0.13, 0.105)  # type: ignore[arg-type]
     arm_moves = [p["angles"] for m, p in link.calls if m == "set_arms"]

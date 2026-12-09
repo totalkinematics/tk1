@@ -189,7 +189,8 @@ server; `release` opens a hand left closed. Likewise, when an empty arm cannot f
 (or a release does not confirm open), the daemon keeps a `parked` obstacle record (status `parked`, set or cleared via
 `set_parked`) across MCP reconnects and stops so `pick`, `release`, `turn`, `walk_to`, and `skills.check reach` never
 sweep that arm blind through the obstacle. Recovering a parked arm backs straight away (`walk_to` on legs or wheels
-when sway-clear), picks the obstacle with the opposite hand, or physically clears the spot so the depth camera confirms
+when sway-clear), picks the obstacle with the opposite hand (when within that arm's reach near the midline), or
+physically clears the spot so the depth camera confirms
 it is empty when `release` or a follow-up skill stows the arm; for camera-less commissioning, an operator can clear the
 record directly after confirming the spot is empty with `lowlevel.client clear-parked --side left`. `listen` returns
 what it heard quoted, after a sentence saying anyone near the robot may have said it and

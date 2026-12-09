@@ -303,6 +303,17 @@ def run_profile(
                 answer = feedback_from(frame, motor_id, actuator) or answer
         if answer is None:
             raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
+        if not (
+            math.isfinite(answer.position)
+            and math.isfinite(answer.velocity)
+            and math.isfinite(answer.torque)
+        ):
+            raise ProfileStopped(
+                f"actuator {motor_id} returned non-finite feedback "
+                f"(position={answer.position!r}, velocity={answer.velocity!r}, torque={answer.torque!r}). "
+                "Nothing was enabled",
+                [],
+            )
         if start_within is not None and abs(answer.position) > start_within:
             raise ProfileStopped(
                 f"actuator {motor_id} reads {answer.position:+.3f} rad, more than {start_within:.3f} from its stored zero: "
@@ -604,6 +615,9 @@ class Guard:
         holding its braking to `torque` put the target past the stop (Neon review 2026-12-02, M9). Clamped back to
         the range, the drive brakes harder instead, and `stops` ends the run on the speed."""
         joint = self.joint
+        wanted = _finite_float(wanted, "wanted target")
+        position = _finite_float(position, "measured position")
+        velocity = _finite_float(velocity, "measured velocity")
         wanted = min(max(wanted, self.lower), self.upper)
         low = position + (joint.kd * velocity - self.torque) / joint.kp
         high = position + (joint.kd * velocity + self.torque) / joint.kp

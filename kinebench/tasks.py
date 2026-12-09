@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from sim.model import Prop
+from skills import kinematics
 from skills.kinematics import ARM_ORDER
 from skills.robot import DROP, grasp_plan, place_plan
 from spec.kinematics import BASE
@@ -156,10 +157,31 @@ def _graspable(x: float, y: float, kind: Kind) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
+def _table_held_up(
+    side: str, kind: Kind, xy: tuple[float, float] | None = None
+) -> tuple[float, float, float] | None:
+    sign = 1.0 if side == "left" else -1.0
+    gx, gy = (0.25, 0.13 * sign) if xy is None else xy
+    target = np.array([gx, gy, TABLE_TOP + kind.half_height - STAND.base_height])
+    gp = grasp_plan(side, target, kind.width, _hanging(side))  # type: ignore[arg-type]
+    if gp is None:
+        return None
+    u = kinematics._arm_poses(side, gp[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])  # type: ignore[arg-type]
+    return (float(u[0]), float(u[1]), float(u[2]))
+
+
+@lru_cache(maxsize=4096)
+def _placeable(
+    x: float, y: float, kind: Kind, top: float, item_xy: tuple[float, float] | None = None
+) -> bool:
     side = "left" if y >= 0.0 else "right"
     target = np.array([x, y, top + kind.half_height + DROP - STAND.base_height])
-    return place_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
+    u = _table_held_up(side, kind, item_xy)
+    held_up = None if u is None else np.array(u, dtype=float)
+    max_h = max(0.08, 2.0 * (TABLE_TOP + kind.half_height - 0.50))
+    return (
+        place_plan(side, target, kind.width, _hanging(side), held_up=held_up, max_height=max_h) is not None  # type: ignore[arg-type]
+    )
 
 
 def _spot(
@@ -322,7 +344,7 @@ def _place_setup(rng: np.random.Generator) -> Setup:
     colour, pad_colour = (str(c) for c in rng.choice(list(COLOURS), size=2, replace=False))
     item = Item("item0", colour, kind, _spot(rng, taken, side, lambda x, y: _graspable(x, y, kind)))
     pad = Pad(
-        "pad0", pad_colour, _spot(rng, taken, side, lambda x, y: _placeable(x, y, kind, Pad.top_height()))
+        "pad0", pad_colour, _spot(rng, taken, side, lambda x, y: _placeable(x, y, kind, Pad.top_height(), item.xy))
     )
     return Setup(
         f"Put the {item.label} on the {pad.colour} square pad, standing up.",
@@ -434,7 +456,7 @@ def _sort_setup(rng: np.random.Generator) -> Setup:
             Pad(
                 f"pad{n}",
                 colour,
-                _spot(rng, taken, side, lambda x, y: _placeable(x, y, BLOCK, Pad.top_height())),
+                _spot(rng, taken, side, lambda x, y, ixy=items[-1].xy: _placeable(x, y, BLOCK, Pad.top_height(), ixy)),
             )
         )
     return Setup(

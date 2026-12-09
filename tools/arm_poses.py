@@ -63,6 +63,7 @@ def targets() -> list[tuple[float, float, float, float | None]]:
 
 def plan_target(target: tuple[float, float, float] | tuple[float, float, float, float | None]) -> list[dict]:
     """Every pose pick and then place hold for an object at `target`, and whether the hand holds the object there."""
+    from skills import kinematics
     from skills.robot import DROP, grasp_plan, place_plan
 
     x, y, z = target[:3]
@@ -71,7 +72,8 @@ def plan_target(target: tuple[float, float, float] | tuple[float, float, float, 
     grasp = grasp_plan(SIDE, point, WIDTH, start_pose(), height=height)
     if grasp is None:
         return []
-    place = place_plan(SIDE, point + np.array([0.0, 0.0, DROP]), WIDTH, grasp[-1], height=height) or []
+    held_up = kinematics._arm_poses(SIDE, grasp[-2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+    place = place_plan(SIDE, point + np.array([0.0, 0.0, DROP]), WIDTH, grasp[-1], height=height, held_up=held_up) or []
     steps = [(f"grasp {i}", i == len(grasp) - 1, pose) for i, pose in enumerate(grasp)]
     steps += [(f"place {i}", True, pose) for i, pose in enumerate(place)]
     return [

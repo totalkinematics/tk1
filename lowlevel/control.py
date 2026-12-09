@@ -131,6 +131,9 @@ class Targets:
     held_heights: dict[str, float] = field(default_factory=dict)
     """Optional total height in metres of each held object, by side, so walk_to checks the carried object's bottom
     clearance against work tables rather than assuming its centre clears (Audit 2026-12-07, OPUS-3)."""
+    held_up: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    """Optional unit world-up vector in the hand frame at grasp time (`R_grasp^T @ [0, 0, 1]`), by side, so `place()`
+    tracks exact in-hand tilt even across skill/MCP client restarts (OPUS-R11-2)."""
     parked: dict[str, dict[str, Any]] = field(default_factory=dict)
     """Empty arms parked beside an un-retractable obstacle, by side: `{"spot": [x, y, z], "width": float | None,
     "height": float | None}`. Kept in the daemon alongside `held` so MCP/client reconnects never lose parked-arm
@@ -483,23 +486,62 @@ class ControlLoop:
             self.hardware.set_servo(name, angle)
         self._servos_frozen = all(servo.name in self._frozen for servo in SERVO_JOINTS)
 
-    def set_held(self, side: str, width: float | None, height: float | None = None) -> str | None:
-        """Record that `side`'s hand closed on an object `width` metres wide (and optionally `height` metres tall), or
-        with None that it holds nothing. Either way the side leaves `dropped`. Returns why it was refused, or None.
+    def set_held(
+        self,
+        side: str,
+        width: float | None,
+        height: float | None = None,
+        held_up: Sequence[float] | None = None,
+    ) -> str | None:
+        """Record that `side`'s hand closed on an object `width` metres wide (and optionally `height` metres tall and
+        in-hand world-up vector `held_up`), or with None that it holds nothing. Either way the side leaves `dropped`.
+        Returns why it was refused, or None.
 
         A jaw already resting at its target has nothing between its jaws, and recorded as holding, its contact was the
         target itself, so no closing target was ever below it and the hand never read as dropped: it is refused. The
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
-        if width is None or width <= 0.0:
+        if side not in ("left", "right"):
+            return f"no hand '{side}': left or right"
+        if width is None:
             self._forget(side)
             self.targets.held.pop(side, None)
             self.targets.held_heights.pop(side, None)
+            self.targets.held_up.pop(side, None)
             return None
-        if not math.isfinite(width):
-            return "object width is not finite"
-        if height is not None and (not math.isfinite(height) or height <= 0.0):
-            return "object height must be finite and positive"
+        w_val = _finite_servo(width)
+        if w_val is None:
+            return "object width must be a finite number"
+        if w_val <= 0.0:
+            self._forget(side)
+            self.targets.held.pop(side, None)
+            self.targets.held_heights.pop(side, None)
+            self.targets.held_up.pop(side, None)
+            return None
+        h_val: float | None = None
+        if height is not None:
+            h_val = _finite_servo(height)
+            if h_val is None or h_val <= 0.0:
+                return "object height must be finite and positive"
+        up_val: tuple[float, float, float] | None = None
+        if held_up is not None:
+            if (
+                isinstance(held_up, (str, bytes))
+                or not isinstance(held_up, (Sequence, np.ndarray))
+                or getattr(held_up, "ndim", 1) != 1
+                or len(held_up) != 3
+            ):
+                return "held_up must be a 3-element [ux, uy, uz] unit vector"
+            comps: list[float] = []
+            for comp in held_up:
+                val = _finite_servo(comp)
+                if val is None:
+                    return "held_up coordinates must be finite numbers"
+                comps.append(val)
+            norm = math.sqrt(comps[0] ** 2 + comps[1] ** 2 + comps[2] ** 2)
+            if not math.isfinite(norm) or norm < 1e-6:
+                return "held_up must be a non-zero vector"
+            up_val = (comps[0] / norm, comps[1] / norm, comps[2] / norm)
         name = f"{side}_gripper"
         angle = _finite_servo(self.hardware.servo_angles().get(name))
         target = _finite_servo(self.targets.servos.get(name))
@@ -510,11 +552,15 @@ class ControlLoop:
             return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
         self.targets.parked.pop(side, None)
-        self.targets.held[side] = float(width)
-        if height is not None:
-            self.targets.held_heights[side] = float(height)
+        self.targets.held[side] = w_val
+        if h_val is not None:
+            self.targets.held_heights[side] = h_val
         else:
             self.targets.held_heights.pop(side, None)
+        if up_val is not None:
+            self.targets.held_up[side] = up_val
+        else:
+            self.targets.held_up.pop(side, None)
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
             self._grip_contact[side] = angle
         return None
@@ -602,6 +648,7 @@ class ControlLoop:
                 if now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
                     del self.targets.held[side]
                     self.targets.held_heights.pop(side, None)
+                    self.targets.held_up.pop(side, None)
                     self.targets.payload.pop(side, None)
                     self._grip_contact.pop(side, None)
                     self._empty_since.pop(side, None)
@@ -611,6 +658,7 @@ class ControlLoop:
                 if now - self._open_since.setdefault(side, now) >= DROP_SECONDS:
                     del self.targets.held[side]
                     self.targets.held_heights.pop(side, None)
+                    self.targets.held_up.pop(side, None)
                     self.targets.payload.pop(side, None)
                     self._grip_contact.pop(side, None)
                     self._open_since.pop(side, None)

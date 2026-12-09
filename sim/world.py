@@ -263,7 +263,9 @@ class SimRobot:
 
     def _frame(self, renderer: mujoco.Renderer, name: str, depth: bool) -> dict:
         (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
-        renderer.update_scene(self.data, camera=name)
+        opt = mujoco.MjvOption()
+        opt.sitegroup[:] = 0
+        renderer.update_scene(self.data, camera=name, scene_option=opt)
         image = renderer.render()
         fovy = float(self.model.cam_fovy[self.model.camera(name).id])
         return {

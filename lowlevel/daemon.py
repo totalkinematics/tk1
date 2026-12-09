@@ -521,6 +521,7 @@ class Daemon:
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
             "held_heights": dict(loop.targets.held_heights),
+            "held_up": {side: list(vec) for side, vec in loop.targets.held_up.items()},
             "parked": {
                 side: {
                     "spot": list(entry["spot"]),
@@ -671,6 +672,9 @@ class Daemon:
         overloaded = self.loop.robot.supervisor.overloaded()
         if overloaded is not None:
             return {"ok": False, "reason": overloaded}
+        for param_name, val in (("forward", forward), ("sideways", sideways), ("turn", turn)):
+            if isinstance(val, bool):
+                return {"ok": False, "reason": f"{param_name} must be a number, not bool"}
         wanted = (float(forward), float(sideways), float(turn))
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
@@ -690,6 +694,9 @@ class Daemon:
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
+        for name, value in angles.items():
+            if isinstance(value, bool):
+                return {"ok": False, "reason": f"{name} must be a number, not bool"}
         applied = {
             name: max(known[name].lower, min(known[name].upper, float(value)))
             for name, value in angles.items()
@@ -714,6 +721,9 @@ class Daemon:
             if all(faulted[name].startswith(BUS_DOWN) for name in limp):  # R4-SW-8: the driver reopens the port itself
                 return {"ok": False, "reason": f"{named}. The servos answer again by themselves once the port is back"}
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
+        for name, value in angles.items():
+            if isinstance(value, bool):
+                return {"ok": False, "reason": f"{name} must be a number, not bool"}
         applied = {
             name: max(known[name].lower, min(known[name].upper, float(value)))
             for name, value in angles.items()
@@ -737,6 +747,8 @@ class Daemon:
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
             measured = self.loop.weigh(side)
             kg = measured
+        elif isinstance(kg, bool):
+            return {"ok": False, "reason": "payload kg must be a number, not bool", "applied": None, "measured": None}
         value = float(kg)
         if not math.isfinite(value):
             return {"ok": False, "reason": "measured payload is not finite", "applied": None, "measured": None}
@@ -748,24 +760,50 @@ class Daemon:
         return {"ok": True, "reason": "", "applied": applied, "measured": _clean(measured)}
 
     def rpc_set_held(
-        self, side: str, width: float | None = None, height: float | None = None
+        self,
+        side: str,
+        width: float | None = None,
+        height: float | None = None,
+        held_up: list[float] | None = None,
     ) -> dict[str, Any]:
-        """Record that `side`'s hand has closed on an object `width` metres wide (and optionally `height` metres tall)
-        or, with `width` left out, that it holds nothing. The skills read it back from status, so what a hand holds
-        survives a skill that ends early and a restart of the MCP server (Fable R3 R3-SW-6, OPUS-3)."""
+        """Record that `side`'s hand has closed on an object `width` metres wide (and optionally `height` metres tall
+        and in-hand world-up vector `held_up`) or, with `width` left out, that it holds nothing. The skills read it
+        back from status, so what a hand holds survives a skill that ends early and a restart of the MCP server
+        (Fable R3 R3-SW-6, OPUS-3, OPUS-R11-2)."""
+        def _held_up_out() -> dict[str, list[float]]:
+            return {s: list(v) for s, v in self.loop.targets.held_up.items()}
+
         if broken := self._broken():
             return {
                 "ok": False,
                 "reason": broken,
                 "held": dict(self.loop.targets.held),
                 "held_heights": dict(self.loop.targets.held_heights),
+                "held_up": _held_up_out(),
             }
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        if isinstance(width, bool):
+            return {
+                "ok": False,
+                "reason": "object width must be a finite number",
+                "held": dict(self.loop.targets.held),
+                "held_heights": dict(self.loop.targets.held_heights),
+                "held_up": _held_up_out(),
+            }
+        if isinstance(height, bool):
+            return {
+                "ok": False,
+                "reason": "object height must be finite and positive",
+                "held": dict(self.loop.targets.held),
+                "held_heights": dict(self.loop.targets.held_heights),
+                "held_up": _held_up_out(),
+            }
         refused = self.loop.set_held(
             side,
             None if width is None else float(width),
             None if height is None else float(height),
+            held_up=held_up,
         )
         if refused is not None:
             return {
@@ -773,12 +811,14 @@ class Daemon:
                 "reason": refused,
                 "held": dict(self.loop.targets.held),
                 "held_heights": dict(self.loop.targets.held_heights),
+                "held_up": _held_up_out(),
             }
         return {
             "ok": True,
             "reason": "",
             "held": dict(self.loop.targets.held),
             "held_heights": dict(self.loop.targets.held_heights),
+            "held_up": _held_up_out(),
         }
 
     def rpc_set_parked(

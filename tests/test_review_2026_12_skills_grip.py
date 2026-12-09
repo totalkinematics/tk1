@@ -19,10 +19,18 @@ class _Hand:
     """A standing robot whose left jaws close on an object that slips out once the arm takes its weight: from then the
     gripper reaches whatever target it is given."""
 
-    def __init__(self, held: dict[str, float] | None = None, slips: bool = True) -> None:
+    def __init__(
+        self,
+        held: dict[str, float] | None = None,
+        slips: bool = True,
+        held_heights: dict[str, float] | None = None,
+        held_up: dict[str, list[float]] | None = None,
+    ) -> None:
         self.time = 0.0
         self.calls: list[tuple[str, dict]] = []
         self.held = dict(held or {})
+        self.held_heights = dict(held_heights or {})
+        self.held_up = {k: list(v) for k, v in (held_up or {}).items()}
         self.payload: dict[str, float] = {}
         self.dropped: list[str] = []
         self.target = GRIP_OPEN
@@ -43,6 +51,7 @@ class _Hand:
             return {
                 "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
                 "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0], "held": dict(self.held),
+                "held_heights": dict(self.held_heights), "held_up": {k: list(v) for k, v in self.held_up.items()},
                 "payload": dict(self.payload), "dropped": list(self.dropped),
                 "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
                 "servos": {"left_gripper": self.grip(), "right_gripper": self.right_target, "neck_pan": 0.0, "neck_tilt": 0.0},
@@ -58,8 +67,14 @@ class _Hand:
         if method == "set_held":
             if "width" in params:
                 self.held[params["side"]] = params["width"]
+                if "height" in params:
+                    self.held_heights[params["side"]] = params["height"]
+                if "held_up" in params:
+                    self.held_up[params["side"]] = list(params["held_up"])
             else:
                 self.held.pop(params["side"], None)
+                self.held_heights.pop(params["side"], None)
+                self.held_up.pop(params["side"], None)
         if method == "set_payload":
             kg = params.get("kg", 0.15)
             self.payload[params["side"]] = kg

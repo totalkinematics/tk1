@@ -77,7 +77,8 @@ server = _Server(
         "Positions are in metres in the robot's frame: x ahead, y to its left, z above its hips. "
         "If an empty arm is listed in `parked` in get_status, it is held raised beside an object it cannot fold past; "
         "pick, release, turn, and non-clear walk_to refuse until you back straight away (on wheels/legs), pick the "
-        "obstacle with the other hand, or physically clear the spot and call release (depth verifies it is empty). "
+        "obstacle with the other hand (when within the opposite arm's reach near the midline), or physically clear the "
+        "spot and call release (depth verifies it is empty). "
         "On legs, walk_to and turn are refused until an operator at the robot arms walking with the robot hanging in "
         "the workshop hoist; no tool can do it, so ask a person. "
         "stop makes the robot go limp, so keep it for preventing harm."
@@ -446,9 +447,9 @@ async def pick(
     its width in metres, 0.01 to 0.05. Optional `height` (0.01 to 0.50 m) is the object's total height: pass it when
     known for exact tight clearances during pick approach, post-place retraction, and carried-bottom table approaches;
     omitting `height` conservatively bounds approach height from the 0.50 m work-table floor up to `MAX_HEIGHT`
-    (0.50 m), checks the inscribing square on horizontal back-in, and fails closed to 0.50 m across post-place
-    retraction, parked straight-back checks, and `walk_to` stop margins (expanded for carried forward protrusion and
-    overhead reach up to 0.50 m).
+    (0.50 m), widens horizontal back-in clearance by 12% for unknown cross-sections, and fails closed to 0.50 m across
+    post-place retraction, parked straight-back checks, and `walk_to` stop margins (expanded for carried forward
+    protrusion and overhead reach up to 0.50 m).
     Refuses if the arm on that side is parked beside an obstacle (`parked` in `get_status`) until stowed or cleared.
     Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
     A hand whose jaws close all the way onto the grip they were set to counts as empty, so something that squeezes about
