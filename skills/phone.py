@@ -449,6 +449,18 @@ class Phone:
                     sock.close()
         self._buffer = b""
 
+    def _close_socket_if_closed(self) -> None:
+        """Close and clear the live socket when close() has been requested (always called while holding _lock)."""
+        with self._sock_lock:
+            if not self._closed:
+                return
+            sock = self._socket
+            self._socket = None
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+        self._buffer = b""
+
     def close(self) -> None:
         """Close any open socket and reject further calls cleanly (idempotent)."""
         with self._sock_lock:
@@ -504,7 +516,10 @@ class Phone:
                 if not completed:
                     self._close_socket()
         finally:
-            self._lock.release()
+            try:
+                self._close_socket_if_closed()
+            finally:
+                self._lock.release()
         ok = reply.get("ok")
         if ok is not True:
             if ok is not False:
@@ -531,8 +546,9 @@ class Phone:
         with self._sock_lock:
             if self._closed:
                 return
-        self._lookup = threading.Thread(target=self._resolve, daemon=True)
-        self._lookup.start()
+            lookup = threading.Thread(target=self._resolve, daemon=True)
+            self._lookup = lookup
+            lookup.start()
 
     def _connect(self) -> socket.socket:
         if self._resolved is None:
@@ -547,6 +563,9 @@ class Phone:
         deadline = time.monotonic() + self.timeout
         failure: OSError = ConnectionError("the phone has no address")
         for family, address in self._resolved:  # the next address when one does not answer, within the one timeout
+            with self._sock_lock:
+                if self._closed:
+                    raise ConnectionError("the phone client is closed")
             connection = socket.socket(family, socket.SOCK_STREAM)
             try:
                 connection.settimeout(max(deadline - time.monotonic(), 1e-3))
