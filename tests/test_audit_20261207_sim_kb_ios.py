@@ -9510,64 +9510,75 @@ def test_rejects_post_float32_cast_overflow_and_verifies_dead_guard_invariants(t
         assert ppo.is_valid_log_std(ac_ok.log_std)
         ppo.assert_finite_model(ac_ok)
 
-    #    (b) assert_finite_learner rejects nn.Parameter and requires_grad=True in step/exp_avg/exp_avg_sq/max_exp_avg_sq,
-    #        and validate_model_state_dict / assert_finite_model reject requires_grad=True on model buffers.
+    #    (b) assert_finite_learner rejects nn.Parameter (even with requires_grad=False) and requires_grad=True plain
+    #        tensors in step/exp_avg/exp_avg_sq/max_exp_avg_sq, and validate_model_state_dict / assert_finite_model
+    #        reject requires_grad=True on model buffers.
     param_or_rg_cases = [
         (
             "step_parameter",
+            "expected plain torch.Tensor",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "step", torch.nn.Parameter(torch.tensor(1.0, dtype=torch.float32))
+                "step", torch.nn.Parameter(d["optimizer"]["state"][pid0]["step"].clone(), requires_grad=False)
             ),
         ),
         (
             "step_requires_grad",
+            "requires_grad=True",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "step", torch.tensor(1.0, dtype=torch.float32, requires_grad=True)
+                "step", d["optimizer"]["state"][pid0]["step"].clone().requires_grad_(True)
             ),
         ),
         (
             "exp_avg_parameter",
+            "expected plain torch.Tensor",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "exp_avg", torch.nn.Parameter(torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg"]))
+                "exp_avg", torch.nn.Parameter(d["optimizer"]["state"][pid0]["exp_avg"].clone(), requires_grad=False)
             ),
         ),
         (
             "exp_avg_requires_grad",
+            "requires_grad=True",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "exp_avg", torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg"], requires_grad=True)
+                "exp_avg", d["optimizer"]["state"][pid0]["exp_avg"].clone().requires_grad_(True)
             ),
         ),
         (
             "exp_avg_sq_parameter",
+            "expected plain torch.Tensor",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "exp_avg_sq", torch.nn.Parameter(torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"]))
+                "exp_avg_sq",
+                torch.nn.Parameter(d["optimizer"]["state"][pid0]["exp_avg_sq"].clone(), requires_grad=False),
             ),
         ),
         (
             "exp_avg_sq_requires_grad",
+            "requires_grad=True",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "exp_avg_sq", torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], requires_grad=True)
+                "exp_avg_sq", d["optimizer"]["state"][pid0]["exp_avg_sq"].clone().requires_grad_(True)
             ),
         ),
         (
             "max_exp_avg_sq_parameter",
+            "expected plain torch.Tensor",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "max_exp_avg_sq", torch.nn.Parameter(torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"]))
+                "max_exp_avg_sq",
+                torch.nn.Parameter(d["optimizer"]["state"][pid0]["exp_avg_sq"].clone(), requires_grad=False),
             ),
         ),
         (
             "max_exp_avg_sq_requires_grad",
+            "requires_grad=True",
             lambda d: d["optimizer"]["state"][pid0].__setitem__(
-                "max_exp_avg_sq", torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], requires_grad=True)
+                "max_exp_avg_sq", d["optimizer"]["state"][pid0]["exp_avg_sq"].clone().requires_grad_(True)
             ),
         ),
     ]
-    for label, mutator in param_or_rg_cases:
+    for label, expected_msg, mutator in param_or_rg_cases:
         bad = copy.deepcopy(base_learner)
         mutator(bad)
-        with pytest.raises(RuntimeError, match="refusing"):
+        with pytest.raises(RuntimeError, match=expected_msg):
             ppo.assert_finite_learner(bad, model=model)
-        with pytest.raises(RuntimeError, match="refusing"):
+        with pytest.raises(RuntimeError, match=expected_msg):
             learner.load_state_dict(bad)
         assert learner.learning_rate == lr_before, label
 

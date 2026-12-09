@@ -283,6 +283,23 @@ def test_channel_connect_closes_socket_on_makefile_failure_and_reentry(monkeypat
             assert live_sock.fileno() == -1
             assert ch._socket is None and ch._file is None
 
+            # 5. TcpLink.close() still drops _priority if _main.drop() raises BaseException.
+            link = TcpLink(host="127.0.0.1", port=port, timeout=1.0)
+            link._priority.connect()
+            main_sock = link._main._socket
+            prio_sock = link._priority._socket
+            assert main_sock is not None and prio_sock is not None
+            orig_main_drop = link._main.drop
+
+            def _interrupt_main_drop() -> None:
+                orig_main_drop()
+                raise KeyboardInterrupt("ctrl-c in main.drop")
+
+            link._main.drop = _interrupt_main_drop  # type: ignore[method-assign]
+            with pytest.raises(KeyboardInterrupt, match="ctrl-c in main.drop"):
+                link.close()
+            assert main_sock.fileno() == -1 and prio_sock.fileno() == -1
+
             gc.collect()
             res_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
             assert res_warnings == [], [str(w.message) for w in res_warnings]
