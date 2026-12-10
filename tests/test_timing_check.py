@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import configparser
 import io
+import time
 from pathlib import Path
 
 import pytest
@@ -184,7 +185,13 @@ def test_cpu_temperature_is_the_hottest_zone_and_none_without_any(tmp_path) -> N
 def test_the_check_times_a_loop_that_is_walking_on_its_policy() -> None:
     """R3-SW-3: the old check never called stand or walk, so the policy never inferred and no skill polled."""
     sim = SimRobot(realtime=True)
-    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY), scheduling=Scheduling(required=False), sched_os=FakeOs())
+    daemon = Daemon(
+        sim,
+        OnnxPolicy(DEFAULT_POLICY),
+        wall=time.thread_time,
+        scheduling=Scheduling(required=False),
+        sched_os=FakeOs(),
+    )
     daemon.start()
     try:
         yaw = daemon.call("status", {})["yaw"]

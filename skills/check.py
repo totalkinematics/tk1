@@ -41,6 +41,10 @@ from skills.robot import (
     _abortable,
     _finite_servos,
     _parked_hint,
+    _path_hits_arm,
+    _path_hits_object,
+    _transit_hits_arm,
+    _transit_hits_object,
     carry_pose,
     reach,
     tuck_from_below_clear,
@@ -92,9 +96,19 @@ def _reach_and_measure(
     if side in (status.get("held") or {}):
         print(f"the {side} hand holds something, and this opens it: place or release it first", file=out)
         return 1
-    if side in robot._parked and not robot._stow_empty_side(side, status):
+    if side in robot._parked:
+        if not robot._stow_empty_side(side, status):
+            print(
+                f"cannot stow the {side} arm without hitting an object it is parked beside; {_parked_hint(status)}",
+                file=out,
+            )
+            return 1
+        status = robot.status()
+    other_side: Side = "right" if side == "left" else "left"
+    ok_other, kind_other, avoid_obstacles, _other_angles, other_arm_pts = robot._other_arm_avoidance(side, status)
+    if not ok_other:
         print(
-            f"cannot stow the {side} arm without hitting an object it is parked beside; {_parked_hint(status)}",
+            f"cannot plan reach with the {side} arm because the {other_side} arm's joint angles are unreadable",
             file=out,
         )
         return 1
@@ -109,17 +123,38 @@ def _reach_and_measure(
     from_below = bool((link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2])
     tuck = robot._tuck(side)
     detour_tuck = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
+
+    def _obs_transit_ok(a: dict[str, float], b: dict[str, float]) -> bool:
+        if any(_transit_hits_object(side, a, b, sp, ow, oh, tip) for sp, ow, oh in avoid_obstacles):
+            return False
+        return not _transit_hits_arm(side, a, b, tip, other_arm_pts)
+
+    def _obs_leg_ok(a: dict[str, float], b: dict[str, float]) -> bool:
+        if any(
+            _path_hits_object(side, a, b, sp, ow, oh, tip, r_pad=0.008, z_pad=0.008)
+            for sp, ow, oh in avoid_obstacles
+        ):
+            return False
+        return not _path_hits_arm(side, a, b, other_arm_pts)
+
     if from_below:
-        transit_ok = tuck_from_below_clear(side, start, tip) and kinematics.transit_clear(side, tuck, high, tip)
+        torso_ok = tuck_from_below_clear(side, start, tip) and kinematics.transit_clear(side, tuck, high, tip)
+        other_ok = tuck_from_below_clear(
+            side, start, tip, extra_obstacles=avoid_obstacles, other_arm_pts=other_arm_pts
+        ) and _obs_transit_ok(tuck, high)
     else:
-        transit_ok = kinematics.transit_clear(side, start, high, tip) or (
-            kinematics.transit_clear(side, start, detour_tuck, tip)
-            and kinematics.transit_clear(side, detour_tuck, high, tip)
+        direct_torso = kinematics.transit_clear(side, start, high, tip)
+        detour_torso = kinematics.transit_clear(side, start, detour_tuck, tip) and kinematics.transit_clear(
+            side, detour_tuck, high, tip
+        )
+        torso_ok = direct_torso or detour_torso
+        other_ok = (direct_torso and _obs_transit_ok(start, high)) or (
+            detour_torso and _obs_transit_ok(start, detour_tuck) and _obs_transit_ok(detour_tuck, high)
         )
     if (
         kinematics.path_in_torso(side, high, above, tip)
         or kinematics.path_in_torso(side, above, at, tip)
-        or not transit_ok
+        or not torso_ok
     ):
         print(
             f"that point, or the way down to it from {(APPROACH + RAISE) * 100:.0f} cm above, "
@@ -127,9 +162,21 @@ def _reach_and_measure(
             file=out,
         )
         return 1
+    if not (other_ok and _obs_leg_ok(high, above) and _obs_leg_ok(above, at)):
+        if kind_other == "parked":
+            print(
+                f"that reach with the {side} arm would clip the parked {other_side} arm or obstacle; {_parked_hint(status)}",
+                file=out,
+            )
+        else:
+            print(
+                f"that reach with the {side} arm would clip the {other_side} arm or what it holds",
+                file=out,
+            )
+        return 1
     robot._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
     if from_below:
-        robot._tuck_from_below(side, tip)  # as pick does: a hand below the point comes up folded, clear of a table
+        robot._tuck_from_below(side, tip, avoid_obstacles=avoid_obstacles, other_arm_pts=other_arm_pts)  # as pick does: a hand below the point comes up folded, clear of a table
     robot._transit_arm(side, high, tip)
     robot._move_arm(side, above, 1.5)
     robot._move_arm(side, at, 1.5)

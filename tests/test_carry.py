@@ -13,10 +13,16 @@ ARM = [j.name for j in ARM_JOINTS]
 class _Holding:
     """A standing legs robot whose daemon refuses walk, so walk_to ends right after it has prepared."""
 
-    def __init__(self, held: dict[str, float], joints: dict[str, float] | None = None) -> None:
+    def __init__(
+        self,
+        held: dict[str, float],
+        joints: dict[str, float] | None = None,
+        held_heights: dict[str, float] | None = None,
+    ) -> None:
         self.time = 0.0
         self.calls: list[tuple[str, dict]] = []
         self.held = held
+        self.held_heights = dict(held) if held_heights is None else dict(held_heights)
         self.joints = joints or {name: (0.4 if name.endswith("wrist_roll") else 0.0) for name in ARM}
 
     def call(self, method: str, **params):
@@ -32,6 +38,7 @@ class _Holding:
                 "body": "legs",
                 "max_speed": [0.3, 0.15, 0.6],
                 "held": dict(self.held),
+                "held_heights": dict(self.held_heights),
                 "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
                 "servos": {},
                 "yaw": 0.0,
@@ -75,6 +82,10 @@ def test_an_arm_already_folded_is_not_moved_again():
     link = _Holding({"right": 0.05}, joints)
     Robot(link).walk_to(1.0)
     assert "set_arms" not in [method for method, _ in link.calls]
+    # OPUS-R13-2: when height is unknown (held_heights={}), plain carry_pose folds up to a height-cleared carry pose
+    link_unk = _Holding({"right": 0.05}, joints, held_heights={})
+    Robot(link_unk).walk_to(1.0)
+    assert "set_arms" in [method for method, _ in link_unk.calls]
 
 
 def test_the_carry_pose_mirrors_left_and_right():

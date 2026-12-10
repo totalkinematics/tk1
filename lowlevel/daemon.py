@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,18 @@ WALK_ARMING = Path("/run/tk1-walk-armed")
 """The operator's arming: the Unix time it runs out, in a file only root can write. `lowlevel.client arm-walk` writes it
 through sudo, which asks for the password at the operator's terminal, so the robot user's SSH login, which a model
 driving the robot holds, cannot arm walking (check 2026-12-02, CRC-1). /run is root's alone and is emptied at boot."""
+
+
+def _finite_number(value: Any) -> float | None:
+    """Convert real numeric `value` to a finite float, rejecting booleans, strings, non-numbers, overflow ints, and
+    NaN/Inf (NEON-R13-5, CARBON-R13-5)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _clean(value: float | None, digits: int | None = None) -> float | None:
@@ -397,16 +409,20 @@ class Daemon:
         while self._thread.is_alive() and self.hardware.now() < until and self._wall() < give_up:
             time.sleep(0.01)
 
-    def call(self, method: str, params: dict[str, Any]) -> Any:
+    def call(self, method: str, params: Mapping[str, Any]) -> Any:
+        if not isinstance(method, str):
+            raise ValueError("method must be a string")
         handler = getattr(self, f"rpc_{method}", None)
         if handler is None:
             raise ValueError(f"unknown method '{method}'")
+        if not isinstance(params, Mapping) or not all(isinstance(k, str) for k in params):
+            raise ValueError(f"{method}: params must be a mapping with string keys")
         bad = non_finite(params)
         if bad is not None:
             # min/max clamps pass NaN through as a limit, so a NaN would reach the robot as full speed or full range
             raise ValueError(f"{method}: {bad} is not a finite number")
         with self.lock:
-            self.calls.append((self.hardware.now(), method, params))
+            self.calls.append((self.hardware.now(), method, dict(params)))
             try:
                 self.loop.check_diverged()
                 result = handler(**params)
@@ -600,6 +616,18 @@ class Daemon:
         """Stand. A skill passes the stop_count and epoch it saw when it began, so a stop or safety trip that arrived
         since is never silently undone (Audit 2026-12-07, tk1-ctrl-4 / tk1-skills-mcp-1 / CROSS-04)."""
         supervisor = self.loop.robot.supervisor
+        if stop_count is not None and (isinstance(stop_count, (bool, np.bool_)) or not isinstance(stop_count, int)):
+            return {
+                "ok": False,
+                "reason": "stop_count must be an integer",
+                "epoch": supervisor.epoch,
+            }
+        if epoch is not None and (isinstance(epoch, (bool, np.bool_)) or not isinstance(epoch, int)):
+            return {
+                "ok": False,
+                "reason": "epoch must be an integer",
+                "epoch": supervisor.epoch,
+            }
         if stop_count is not None and stop_count != self.stop_count:
             return {
                 "ok": False,
@@ -724,11 +752,13 @@ class Daemon:
         if overloaded is not None:
             return {"ok": False, "reason": overloaded}
         wanted_list: list[float] = []
-        for axis, raw in (("forward", forward), ("sideways", sideways), ("turn", turn)):
-            number = _parse_finite(raw)
-            if number is None:
-                return {"ok": False, "reason": f"velocity {axis} must be finite, got {_short_repr(raw)}"}
-            wanted_list.append(number)
+        for param_name, val in (("forward", forward), ("sideways", sideways), ("turn", turn)):
+            if isinstance(val, (bool, np.bool_)):
+                return {"ok": False, "reason": f"{param_name} must be a number, not bool"}
+            num = _finite_number(val)
+            if num is None:
+                return {"ok": False, "reason": f"{param_name} must be a finite number"}
+            wanted_list.append(num)
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted_list, caps, strict=True))
         if math.hypot(*limited) < MIN_COMMAND:
@@ -737,7 +767,9 @@ class Daemon:
         self._velocity_until = self.hardware.now() + VELOCITY_HOLD
         return {"ok": True, "reason": "", "applied": list(limited)}
 
-    def rpc_set_arms(self, angles: dict[str, float]) -> dict[str, Any]:
+    def rpc_set_arms(self, angles: Mapping[str, float]) -> dict[str, Any]:
+        if not isinstance(angles, Mapping) or not all(isinstance(k, str) for k in angles):
+            return {"ok": False, "reason": "angles must be a mapping of joint names to finite numbers"}
         known = {j.name: j for j in self.loop._arm_joints}
         unknown = sorted(set(angles) - set(known))
         if unknown:
@@ -757,15 +789,19 @@ class Daemon:
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
         applied: dict[str, float] = {}
-        for name, raw in angles.items():
-            number = _parse_finite(raw)
-            if number is None:
-                return {"ok": False, "reason": f"arm joint '{name}' angle must be finite, got {_short_repr(raw)}"}
-            applied[name] = max(known[name].lower, min(known[name].upper, number))
+        for name, value in angles.items():
+            if isinstance(value, (bool, np.bool_)):
+                return {"ok": False, "reason": f"{name} must be a number, not bool"}
+            num = _finite_number(value)
+            if num is None:
+                return {"ok": False, "reason": f"{name} must be a finite number"}
+            applied[name] = max(known[name].lower, min(known[name].upper, num))
         self.loop.targets.arms.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
-    def rpc_set_servos(self, angles: dict[str, float]) -> dict[str, Any]:
+    def rpc_set_servos(self, angles: Mapping[str, float]) -> dict[str, Any]:
+        if not isinstance(angles, Mapping) or not all(isinstance(k, str) for k in angles):
+            return {"ok": False, "reason": "angles must be a mapping of joint names to finite numbers"}
         if broken := self._broken():
             return {"ok": False, "reason": broken}
         locked = self.loop.servo_lock()
@@ -783,11 +819,13 @@ class Daemon:
                 return {"ok": False, "reason": f"{named}. The servos answer again by themselves once the port is back"}
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
         applied: dict[str, float] = {}
-        for name, raw in angles.items():
-            number = _parse_finite(raw)
-            if number is None:
-                return {"ok": False, "reason": f"servo '{name}' angle must be finite, got {_short_repr(raw)}"}
-            applied[name] = max(known[name].lower, min(known[name].upper, number))
+        for name, value in angles.items():
+            if isinstance(value, (bool, np.bool_)):
+                return {"ok": False, "reason": f"{name} must be a number, not bool"}
+            num = _finite_number(value)
+            if num is None:
+                return {"ok": False, "reason": f"{name} must be a finite number"}
+            applied[name] = max(known[name].lower, min(known[name].upper, num))
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -800,38 +838,36 @@ class Daemon:
         if broken := self._broken():
             return {"ok": False, "reason": broken, "applied": None, "measured": None}
         if side not in ("left", "right"):
-            return {"ok": False, "reason": f"no hand '{side}': left or right"}
+            return {"ok": False, "reason": f"no hand '{side}': left or right", "applied": None, "measured": None}
         diverged = self.loop.check_diverged()
         if diverged is not None:
-            return {"ok": False, "reason": diverged}
+            return {"ok": False, "reason": diverged, "applied": None, "measured": None}
         measured = None
         if kg is None:
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
-                return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
+                return {
+                    "ok": False,
+                    "reason": "the robot is not standing, so its arm cannot weigh anything",
+                    "applied": None,
+                    "measured": None,
+                }
             if self.loop.robot.imu is not None and self.loop.robot.fresh_imu() is None:
                 return {
                     "ok": False,
                     "reason": "cannot weigh payload: invalid, non-finite, or stale IMU reading",
-                    "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                    "applied": None,
                     "measured": None,
                 }
             measured = self.loop.weigh(side)
-            if not math.isfinite(measured):
-                return {
-                    "ok": False,
-                    "reason": "cannot weigh payload: non-finite arm or IMU reading",
-                    "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
-                    "measured": None,
-                }
-            kg = measured
-        value = _parse_finite(kg)
-        if value is None:
-            return {
-                "ok": False,
-                "reason": f"payload kg must be finite, got {_short_repr(kg)}",
-                "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
-                "measured": None,
-            }
+            value = _finite_number(measured)
+            if value is None:
+                return {"ok": False, "reason": "measured payload is not finite", "applied": None, "measured": None}
+        else:
+            if isinstance(kg, (bool, np.bool_)):
+                return {"ok": False, "reason": "payload kg must be a number, not bool", "applied": None, "measured": None}
+            value = _finite_number(kg)
+            if value is None:
+                return {"ok": False, "reason": "payload kg must be a finite number", "applied": None, "measured": None}
         applied = max(0.0, min(MAX_PAYLOAD_KG, value))
         if applied > 0.0:
             self.loop.targets.payload[side] = applied
@@ -868,16 +904,16 @@ class Daemon:
             return {"ok": False, "reason": f"no hand '{side}': left or right", **_held_out()}
         w_val: float | None = None
         if width is not None:
-            w_val = _parse_finite(width)
+            w_val = _finite_number(width)
             if w_val is None:
-                return {"ok": False, "reason": f"held width must be finite, got {_short_repr(width)}", **_held_out()}
+                return {"ok": False, "reason": "object width must be a finite number", **_held_out()}
             if w_val > 0.0:
                 diverged = self.loop.check_diverged()
                 if diverged is not None:
                     return {"ok": False, "reason": diverged, **_held_out()}
         h_val: float | None = None
         if height is not None:
-            h_val = _parse_finite(height)
+            h_val = _finite_number(height)
             if h_val is None or h_val <= 0.0:
                 return {"ok": False, "reason": "object height must be finite and positive", **_held_out()}
         refused = self.loop.set_held(side, w_val, h_val, held_up=held_up)
@@ -982,11 +1018,19 @@ class _Handler(socketserver.StreamRequestHandler):
                 return
             try:
                 request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ValueError("request must be a JSON object")
                 raw_id = request.get("id")
                 request_id = raw_id if non_finite(raw_id, "id") is None else None
+                method = request.get("method")
+                if not isinstance(method, str):
+                    raise ValueError("request method must be a string")
+                params = request.get("params", {})
+                if not isinstance(params, Mapping):
+                    raise ValueError(f"{method}: params must be a mapping")
                 reply = {
                     "id": request_id,
-                    "result": daemon.call(request["method"], request.get("params", {})),
+                    "result": daemon.call(method, params),
                 }
                 payload = (json.dumps(_sanitize_json(reply), allow_nan=False) + "\n").encode()
             except Exception as error:
