@@ -7065,7 +7065,10 @@ def test_w4_pp_m4_pick_checks_live_daemon_held_dropped_not_just_rounded_status_g
     must NOT apply phantom `payload` or return `Outcome(True)`."""
     from lowlevel.client import SteppingLink
     from lowlevel.daemon import Daemon
-    from skills.robot import GRIP_OPEN, Robot, carry_pose
+    from skills.robot import GRIP_OPEN, GRIP_SQUEEZE, Robot, carry_pose
+
+    contact_angle = 0.300
+    slip_angle = round(contact_angle - GRIP_SQUEEZE + 0.0096, 4)
 
     def run_rounding_slip(slip_phase: str) -> None:
         sim = SimRobot(body=STAND)
@@ -7092,11 +7095,11 @@ def test_w4_pp_m4_pick_checks_live_daemon_held_dropped_not_just_rounded_status_g
                         if g == GRIP_OPEN:
                             live_grip[0] = GRIP_OPEN
                         elif g is not None and g < 0.1:  # GRIP_CLOSED
-                            live_grip[0] = 0.300  # contact = 0.300 -> target = 0.19999999999999998
+                            live_grip[0] = contact_angle
                         elif g is not None and slip_phase == "during_lift":
-                            live_grip[0] = 0.2096  # unrounded delta 0.0096 < 0.01; round(0.2096, 3) == 0.210!
+                            live_grip[0] = slip_angle
                     if method == "set_payload" and "kg" not in params and slip_phase == "after_weigh":
-                        live_grip[0] = 0.2096
+                        live_grip[0] = slip_angle
                     return reply
 
             out = Robot(_RoundingSlipLink(daemon)).pick(0.25, 0.13, 0.105, width=0.04)
