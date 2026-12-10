@@ -2051,3 +2051,232 @@ def test_deep_safety_m1_reset_clears_low_since_so_battery_cut_never_drops_runnin
     later = 70.0
     assert not supervisor.battery_cut_due(later, BatteryReading(42.0, later), MotorPowerReading(True, later), voltage_untrusted=False)
     assert supervisor.mode == Mode.RUNNING and supervisor.battery_cut is None
+def test_supervisor_blocked_refuses_untrusted_low_pack_alias_and_allows_non_alias_or_high_swap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R29-1 (S7c): Supervisor.blocked() refuses unproven byte-swap aliases whose swapped voltage is a flat pack
+    in [battery_min, battery_low), without falsely blocking proven readings, high-swapped aliases, or non-aliases."""
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    sup = Supervisor(LIMITS)
+    # None battery with voltage_untrusted=True does not raise or block via alias check
+    assert sup.blocked(None, voltage_untrusted=True) is None
+    # Proven reading (voltage_untrusted=False) in alias band is allowed
+    assert sup.blocked(BatteryReading(46.23, 0.0), voltage_untrusted=False) is None
+    # Unproven alias 46.23 V <-> 38.58 V (< 43.2 V) and 48.80 V <-> 41.15 V (< 43.2 V) MUST block
+    ref_4623 = sup.blocked(BatteryReading(46.23, 0.0), voltage_untrusted=True)
+    assert ref_4623 is not None and "VOLTS_ORDER" in ref_4623 and "38.6 V" in ref_4623
+    ref_4880 = sup.blocked(BatteryReading(48.80, 0.0), voltage_untrusted=True)
+    assert ref_4880 is not None and "VOLTS_ORDER" in ref_4880 and "41.1 V" in ref_4880
+    # Unproven alias whose swapped voltage is >= battery_low (46.27 V <-> 48.82 V) is allowed
+    assert sup.blocked(BatteryReading(46.27, 0.0), voltage_untrusted=True) is None
+    # Unproven sub-15 V aliases (46.08 V = 0x1200 <-> 0.18 V, 51.25 V = 0x1405 <-> 13.00 V) MUST also block (OPUS-R30-1)
+    ref_4608 = sup.blocked(BatteryReading(46.08, 0.0), voltage_untrusted=True)
+    assert ref_4608 is not None and "VOLTS_ORDER" in ref_4608 and "0.2 V" in ref_4608
+    ref_5125 = sup.blocked(BatteryReading(51.25, 0.0), voltage_untrusted=True)
+    assert ref_5125 is not None and "VOLTS_ORDER" in ref_5125 and "13.0 V" in ref_5125
+    # Non-alias (48.00 V = 0x12C0 <-> 491.70 V >= battery_low) is allowed when untrusted without an OOR reason
+    assert sup.blocked(BatteryReading(48.00, 0.0), voltage_untrusted=True) is None
+
+    # End-to-end SafeRobot.reset() forwards board_report()["voltage_untrusted"] to Supervisor.blocked()
+    sim = SimRobot(body=STAND)
+    monkeypatch.setattr(sim, "battery", lambda: BatteryReading(46.23, sim.now()))
+    monkeypatch.setattr(sim, "motor_power", lambda: MotorPowerReading(True, sim.now()))
+    monkeypatch.setattr(
+        sim,
+        "board_report",
+        lambda: {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None, "voltage_untrusted": True},
+    )
+    safe = SafeRobot(sim, LIMITS)
+    safe.balancing = False
+    safe.read()
+    refused = safe.reset()
+    assert refused is not None and "VOLTS_ORDER" in refused and "38.6 V" in refused
+
+
+def test_r31_supervisor_untrusted_live_fault_cut_reset_and_wording(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """R31 NEON-R30-1 + OPUS-R30-1(b) + OPUS-R30-2(2):
+    - Supervisor._fault(), Supervisor.filter(), Supervisor.battery_cut_due(), and direct Supervisor.reset() enforce
+      voltage_untrusted byte-swap checks consistently with Supervisor.blocked() across all 10 flat-pack BE alias bands
+      (15.53..38.67 V) and sub-15 V aliases (e.g. 13.00 V -> 51.25 V).
+    - Proven-order OOR recovery (`voltage_untrusted_reason` set) refuses stand without blaming VOLTS_ORDER (B4),
+      preserves a latched battery_cut, and does not falsely start _low_since on 46.23 V.
+    - SafeRobot.reset() explains untrusted >= 43.2 V readings when battery_cut is latched (B3)."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.safety import _swapped_low_voltage, _swapped_volts
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    # Helper boundary & non-finite/OOR checks (kills _swapped_volts / _swapped_low_voltage guards)
+    assert _swapped_volts(math.nan) is None and _swapped_volts(-1.0) is None and _swapped_volts(700.0) is None
+    assert _swapped_low_voltage(math.nan, LIMITS.battery_low) is None
+    assert _swapped_low_voltage(700.0, LIMITS.battery_low) is None
+    assert _swapped_low_voltage(46.23, LIMITS.battery_low) == pytest.approx(38.58)
+    assert _swapped_low_voltage(51.25, LIMITS.battery_trip) == pytest.approx(13.00)
+    assert _swapped_low_voltage(48.00, LIMITS.battery_low) is None
+
+    # Direct Supervisor.reset() accepts and enforces voltage_untrusted & voltage_untrusted_reason
+    sim_d = SimRobot(body=STAND)
+    states_d = {j.name: JointState(0.0, 0.0, 0.0, 25.0, True, (), 1.0) for j in STAND.joints}
+    sup_d = Supervisor(LIMITS, STAND.joints)
+    ref_direct = sup_d.reset(1.0, states_d, None, False, False, BatteryReading(46.23, 1.0), voltage_untrusted=True)
+    assert ref_direct is not None and "VOLTS_ORDER" in ref_direct and "38.6 V" in ref_direct
+    assert sup_d.mode == Mode.DAMPING
+    ref_oor = sup_d.reset(
+        1.0,
+        states_d,
+        None,
+        False,
+        False,
+        BatteryReading(46.23, 1.0),
+        voltage_untrusted=True,
+        voltage_untrusted_reason="recent out-of-range reading confirming recovery",
+    )
+    assert ref_oor is not None and "recent out-of-range" in ref_oor and "VOLTS_ORDER" not in ref_oor
+    assert sup_d.reset(1.0, states_d, None, False, False, BatteryReading(46.23, 1.0), voltage_untrusted=False) is None
+    assert sup_d.mode == Mode.RUNNING
+    # Proven-order OOR recovery in _fault() does NOT falsely blame VOLTS_ORDER on 46.23 V
+    sup_d.filter(
+        1.01,
+        None,
+        1.01,
+        states_d,
+        None,
+        False,
+        False,
+        BatteryReading(46.23, 1.01),
+        voltage_untrusted=True,
+        voltage_untrusted_reason="recent out-of-range reading confirming recovery",
+    )
+    assert sup_d.mode == Mode.RUNNING and not sup_d.tripped
+
+    # battery_cut_due(): rebound to 41.15 V BE (48.80 V LE) continues countdown; 38.56 V <-> 41.11 V keeps min();
+    # proven-order OOR recovery (voltage_untrusted_reason set) preserves cut without starting a false cut on 46.23 V!
+    sup_c = Supervisor(LIMITS)
+    assert not sup_c.battery_cut_due(0.0, BatteryReading(46.23, 0.0), voltage_untrusted=True)  # swap 38.58 < 40.8 starts
+    assert not sup_c.battery_cut_due(30.0, BatteryReading(48.80, 30.0), voltage_untrusted=True)  # swap 41.15 continues
+    assert sup_c.battery_cut_due(60.0, BatteryReading(48.80, 60.0), voltage_untrusted=True)
+    assert sup_c.battery_cut is not None
+    # Sub-15 V alias 51.25 V (swap 13.00 < 40.8) also starts & fires cut when untrusted
+    sup_sub = Supervisor(LIMITS)
+    assert not sup_sub.battery_cut_due(0.0, BatteryReading(51.25, 0.0), voltage_untrusted=True)
+    assert sup_sub.battery_cut_due(60.0, BatteryReading(51.25, 60.0), voltage_untrusted=True)
+    # 38.56 V (< 40.8) whose swap is 41.11 V (>= 40.8, < 43.2) MUST still start _low_since (kills dropping min())
+    sup_min = Supervisor(LIMITS)
+    assert not sup_min.battery_cut_due(0.0, BatteryReading(38.56, 0.0), voltage_untrusted=True)
+    assert sup_min.battery_cut_due(60.0, BatteryReading(38.56, 60.0), voltage_untrusted=True)
+    # Proven-order OOR recovery does NOT start a false cut on 46.23 V, yet preserves an existing cut on 44.0 V
+    sup_prov = Supervisor(LIMITS)
+    assert not sup_prov.battery_cut_due(
+        0.0, BatteryReading(46.23, 0.0), voltage_untrusted=True, voltage_untrusted_reason="recent OOR recovery"
+    )
+    assert not sup_prov.battery_cut_due(
+        65.0, BatteryReading(46.23, 65.0), voltage_untrusted=True, voltage_untrusted_reason="recent OOR recovery"
+    )
+    assert sup_prov.battery_cut is None
+    sup_prov.battery_cut = "latched cut"
+    assert not sup_prov.battery_cut_due(
+        66.0, BatteryReading(44.0, 66.0), voltage_untrusted=True, voltage_untrusted_reason="recent OOR recovery"
+    )
+    assert sup_prov.battery_cut == "latched cut"
+
+    # End-to-end NEON-R30-1 Probe T: SafeRobot + Monitor stands on BE 43.70 V (LE 46.25 V, vu=True),
+    # then steps to BE 38.58 V (LE 46.23 V, vu=True) -> trips immediately and cuts motor power at 60 s!
+    class ProbeBus:
+        def __init__(self) -> None:
+            self.now = 0.0
+            self.rx: list[pb.Frame] = []
+            self.cuts = 0
+
+        def emit_be(self, volts: float) -> None:
+            b2 = struct.pack(">H", round(volts * 100))
+            data = b2 + b2 + bytes([25]) + (1 << 22).to_bytes(3, "little")
+            self.rx.append(pb.Frame((pb.Type.STATUS << 24) | pb.HOST_ID, data))
+
+        def send(self, frame: pb.Frame) -> None:
+            pass
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    bus_t = ProbeBus()
+    mon_t = pb.Monitor(
+        bus_t, pb.PowerSource.PACK, lambda: bus_t.now, LIMITS.battery_timeout,
+        overcurrent=40.0, answered=True, state_file=tmp_path / "r31-probe-t", verify_every=None,
+    )
+    sim_t = SimRobot(body=STAND)
+    monkeypatch.setattr(sim_t, "now", lambda: bus_t.now)
+    monkeypatch.setattr(
+        sim_t, "battery", lambda: None if (r := mon_t.poll()) is None else BatteryReading(r.status.battery_voltage, r.time)
+    )
+    monkeypatch.setattr(
+        sim_t, "motor_power", lambda: None if (r := mon_t.poll()) is None else MotorPowerReading(r.status.motor_power_on, r.time)
+    )
+    monkeypatch.setattr(sim_t, "board_report", mon_t.report)
+    cuts = [0]
+    monkeypatch.setattr(sim_t, "cut_motor_power", lambda: cuts.__setitem__(0, cuts[0] + 1))
+    safe_t = SafeRobot(sim_t, LIMITS)
+    safe_t.balancing = False
+    safe_t.start()
+    bus_t.now = 0.05
+    bus_t.emit_be(43.70)  # LE 46.25 V, vu=True -> reset() admits
+    safe_t.read()
+    assert safe_t.reset() is None and safe_t.supervisor.mode == Mode.RUNNING
+    # Step into flat-pack BE alias band 38.58 V (LE 46.23 V, vu=True)
+    bus_t.now = 0.10
+    bus_t.emit_be(38.58)
+    safe_t.read()
+    safe_t.command(None)
+    assert safe_t.supervisor.mode == Mode.DAMPING and safe_t.supervisor.tripped
+    assert "VOLTS_ORDER" in safe_t.supervisor.reason and "38.6 V" in safe_t.supervisor.reason
+    for step in range(1, 65):
+        bus_t.now = round(0.10 + step * 1.0, 3)
+        bus_t.emit_be(38.58)
+        safe_t.read()
+        safe_t.command(None)
+    assert safe_t.supervisor.battery_cut is not None and cuts[0] >= 1
+
+    # Verify all 10 contiguous flat-pack BE alias bands (< 40.8 V -> LE >= 43.2 V) trip _fault() when untrusted
+    for raw_be in range(1500, 4080):
+        raw_le = ((raw_be & 0xFF) << 8) | (raw_be >> 8)
+        v_le = raw_le / 100.0
+        if LIMITS.battery_low <= v_le <= LIMITS.battery_max:
+            fault = sup_d._fault(
+                1.0, 1.0, states_d, None, False, False, BatteryReading(v_le, 1.0), voltage_untrusted=True
+            )
+            assert fault is not None and "VOLTS_ORDER" in fault, (raw_be / 100.0, v_le, fault)
+
+    # OPUS-R30-2 B3: SafeRobot.reset() explains untrusted >= 43.2 V readings while battery_cut is latched
+    sim_b3 = SimRobot(body=STAND)
+    rep_b3: dict[str, object] = {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None, "voltage_untrusted": True}
+    volts_b3 = [48.80]
+    monkeypatch.setattr(sim_b3, "battery", lambda: BatteryReading(volts_b3[0], sim_b3.now()))
+    monkeypatch.setattr(sim_b3, "motor_power", lambda: MotorPowerReading(True, sim_b3.now()))
+    monkeypatch.setattr(sim_b3, "board_report", lambda: dict(rep_b3))
+    safe_b3 = SafeRobot(sim_b3, LIMITS)
+    safe_b3.supervisor.battery_cut = "battery under 40.8 V 60 s ago: power-clear is refused until the pack reads 43.2 V or more"
+    # Alias reading 48.80 V (swap 41.15 V) with VOLTS_ORDER unconfirmed
+    msg_alias = safe_b3.reset()
+    assert msg_alias is not None and "currently reads 48.8 V" in msg_alias and "41.1 V" in msg_alias and "non-alias" in msg_alias
+    # Non-alias 48.00 V with OOR untrusted_reason
+    volts_b3[0] = 48.00
+    rep_b3["voltage_untrusted_reason"] = "recent out-of-range power-board voltage reading is still confirming recovery (0.8 s of unbroken in-range telemetry required)"
+    msg_oor = safe_b3.reset()
+    assert msg_oor is not None and "currently reads 48.0 V" in msg_oor and "recent out-of-range" in msg_oor and "VOLTS_ORDER" not in msg_oor
+    # Non-alias 48.00 V untrusted without untrusted_reason
+    rep_b3.pop("voltage_untrusted_reason")
+    msg_gen = safe_b3.reset()
+    assert msg_gen is not None and "currently reads 48.0 V" in msg_gen and "currently untrusted" in msg_gen
+    # Out-of-range 491.7 V (> battery_max) does NOT emit the in-range alias note
+    volts_b3[0] = 491.7
+    assert safe_b3.reset() == safe_b3.supervisor.battery_cut
+    del sim_d
+
+
+

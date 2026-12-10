@@ -62,12 +62,17 @@ def test_c2_records_the_voltage_byte_order_from_the_raw_log() -> None:
     assert "It no longer guesses" in row and "_volts" not in row
     from lowlevel import powerboard
 
-    assert powerboard.VOLTS_ORDER == "<H" and not hasattr(powerboard, "_volts")
+    assert powerboard.VOLTS_ORDER == "<H" and powerboard.VOLTS_ORDER_VERIFIED is False
+    assert not hasattr(powerboard, "_volts")
+    assert "That passes for either byte order at every voltage the bench supply can make" not in row
+    assert "`VOLTS_ORDER_VERIFIED = True`" in row and "46.28 V <-> 51.38 V" in row
     wrong = struct.unpack("<H", struct.pack(">H", round(48.0 * 100)))[0] / 100.0
     assert f"with the constant wrong 48.0 V reads {wrong:.1f} V" in row
     assert f"reads 48.0 V as {wrong:.1f} V" in PLAN.read_text()
     assert "on one conductor of that actuator's branch lead" in row and "within 10% or 0.1 A" in row
     assert "The driver reads either byte order" not in PLAN.read_text()
+    sw_text = (BUILD.parent / "software.md").read_text()
+    assert "VOLTS_ORDER_VERIFIED" in sw_text and "voltage_untrusted" in sw_text and "0.8 s" in sw_text
 
 
 def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
