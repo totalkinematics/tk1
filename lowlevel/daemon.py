@@ -535,6 +535,7 @@ class Daemon:
                 "error": self.scheduling_error,
             },
             "wiring_fault": robot.supervisor.wiring_fault,
+            "battery_cut": robot.supervisor.battery_cut,
             "tilt_degrees": _clean(tilt),
             "yaw": _clean(yaw),
             "gravity": gravity,

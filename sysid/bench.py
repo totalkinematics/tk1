@@ -46,7 +46,7 @@ import math
 import struct
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1642,16 +1642,26 @@ STOPS_RELEASED_WORD = "released"
 def daemon_released(link) -> Callable[[], bool]:
     """The stop check through a running daemon. It owns the IMU bridge's port, so its `status` is the one reader of
     the e-stop and RC flags. No answer, or no flag, counts as a stop. A hot dump resistor (cutoff 1, its own flag since
-    Fable R3 R3-PW-6) also holds the clear."""
+    Fable R3 R3-PW-6), a latched `battery_cut`, or untrusted power-board voltage telemetry also holds the clear."""
 
     def check() -> bool:
         try:
             status = link.call("status")
         except RuntimeError:
             return False
-        if status.get("emergency_stop") is False and status.get("resistor_hot") is True:
+        if status.get("emergency_stop") is not False:
+            return False
+        if status.get("resistor_hot") is True:
             raise powerboard.ResistorHot
-        return status.get("emergency_stop") is False and status.get("resistor_hot") is False
+        battery_cut = status.get("battery_cut")
+        if battery_cut:
+            raise powerboard.PackLow(str(battery_cut))
+        board = status.get("power_board")
+        if isinstance(board, Mapping) and board.get("voltage_untrusted") is True:
+            reason = board.get("voltage_untrusted_reason")
+            detail = str(reason) if reason else "power-board voltage telemetry is untrusted (VOLTS_ORDER unconfirmed)"
+            raise powerboard.PackLow(f"daemon reports untrusted battery telemetry: {detail}. Motor power stays off")
+        return status.get("resistor_hot") is False
 
     return check
 

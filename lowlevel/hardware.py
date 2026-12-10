@@ -103,8 +103,8 @@ class Hardware(Protocol):
         a restart, why the last setup did not go as configured (`setup_error`), what to do when a setting changed
         and the old one may still act (`key_cycle_owed`, None otherwise), an optional `readback_lost` warning
         when startup setup or mid-run re-setup `READ_PARAM` replies timed out, and optional `voltage_untrusted` /
-        `voltage_untrusted_reason` / `telemetry_latched` fields when voltage telemetry cannot be trusted to clear
-        `Supervisor.battery_cut`, for status."""
+        `voltage_untrusted_reason` / `volts_order_unproven` / `telemetry_latched` / `latched_raw_volts` fields when
+        voltage telemetry cannot be trusted to clear `Supervisor.battery_cut`, for status."""
         ...
 
     def set_servo(self, name: str, angle: float) -> None: ...

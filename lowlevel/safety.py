@@ -253,6 +253,20 @@ def _swapped_low_voltage(volts: float, limit: float) -> float | None:
     return swapped if swapped is not None and swapped < limit else None
 
 
+def _is_volts_order_unproven(
+    voltage_untrusted: bool,
+    voltage_untrusted_reason: str | None,
+    volts_order_unproven: bool | None,
+) -> bool:
+    """True while `VOLTS_ORDER` has not been proven in this session. Defaults to
+    `voltage_untrusted and voltage_untrusted_reason is None` for direct unit-caller compatibility."""
+    if not voltage_untrusted:
+        return False
+    if volts_order_unproven is not None:
+        return volts_order_unproven
+    return voltage_untrusted_reason is None
+
+
 def non_finite_command(commands: Mapping[str, JointCommand]) -> str | None:
     """Why a command set must not be sent, or None. NaN passes every min/max clamp, so it is refused here by name
     instead of relying on the CAN encoder to raise."""
@@ -459,6 +473,7 @@ class Supervisor:
         *,
         voltage_untrusted: bool = False,
         voltage_untrusted_reason: str | None = None,
+        volts_order_unproven: bool | None = None,
     ) -> str | None:
         limits = self.limits
         if estop:
@@ -476,7 +491,7 @@ class Supervisor:
                 f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
                 f"off at the power board {limits.battery_cut_after:.0f} s after this trip"
             )
-        if voltage_untrusted and voltage_untrusted_reason is None:
+        if _is_volts_order_unproven(voltage_untrusted, voltage_untrusted_reason, volts_order_unproven):
             swapped = _swapped_low_voltage(battery.volts, limits.battery_trip)
             if swapped is not None:
                 return (
@@ -650,6 +665,7 @@ class Supervisor:
         *,
         voltage_untrusted: bool = False,
         voltage_untrusted_reason: str | None = None,
+        volts_order_unproven: bool | None = None,
     ) -> dict[str, JointCommand]:
         """What may be sent to the actuators right now. Damping when tripped or when there is nothing valid to send."""
         self._track_overload(now, states)
@@ -663,6 +679,7 @@ class Supervisor:
             battery,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=voltage_untrusted_reason,
+            volts_order_unproven=volts_order_unproven,
         )
         if fault is None and commands is not None:
             fault = non_finite_command(commands)
@@ -693,12 +710,14 @@ class Supervisor:
         *,
         voltage_untrusted: bool = False,
         voltage_untrusted_reason: str | None = None,
+        volts_order_unproven: bool | None = None,
     ) -> str | None:
         """Leave damping if the robot is healthy. Returns the reason it cannot, or None on success."""
         blocked = self.blocked(
             battery,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=voltage_untrusted_reason,
+            volts_order_unproven=volts_order_unproven,
         )
         if blocked is not None:
             return blocked
@@ -712,6 +731,7 @@ class Supervisor:
             battery,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=voltage_untrusted_reason,
+            volts_order_unproven=volts_order_unproven,
         )
         if fault is None:
             self._stalled_since.clear()
@@ -760,6 +780,7 @@ class Supervisor:
         *,
         voltage_untrusted: bool = False,
         voltage_untrusted_reason: str | None = None,
+        volts_order_unproven: bool | None = None,
     ) -> str | None:
         """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a corrupt/out-of-range,
         overvoltage or low pack reading, an unproven byte-swap alias whose swapped voltage is below `battery_low` (or
@@ -785,15 +806,19 @@ class Supervisor:
                 f"packs to {self.limits.battery_low:.1f} V or more"
             )
         if battery is not None and voltage_untrusted:
+            order_unproven = (
+                voltage_untrusted_reason is None if volts_order_unproven is None else volts_order_unproven
+            )
+            if order_unproven:
+                swapped = _swapped_low_voltage(battery.volts, self.limits.battery_low)
+                if swapped is not None:
+                    return (
+                        f"battery reads {battery.volts:.1f} V, which matches a byte-swapped {swapped:.1f} V input "
+                        f"(below {self.limits.battery_low:.1f} V) before VOLTS_ORDER is confirmed: verify power-board "
+                        "voltage byte order (docs/build.md, C2) or charge both packs before standing"
+                    )
             if voltage_untrusted_reason is not None:
                 return f"battery reads {battery.volts:.1f} V while {voltage_untrusted_reason}"
-            swapped = _swapped_low_voltage(battery.volts, self.limits.battery_low)
-            if swapped is not None:
-                return (
-                    f"battery reads {battery.volts:.1f} V, which matches a byte-swapped {swapped:.1f} V input "
-                    f"(below {self.limits.battery_low:.1f} V) before VOLTS_ORDER is confirmed: verify power-board "
-                    "voltage byte order (docs/build.md, C2) or charge both packs before standing"
-                )
         if key_cycle_owed:
             return key_cycle_owed
         return None
@@ -815,6 +840,8 @@ class Supervisor:
         *,
         voltage_untrusted: bool,
         voltage_untrusted_reason: str | None = None,
+        volts_order_unproven: bool | None = None,
+        latched_raw_volts: float | None = None,
     ) -> bool:
         """True when the caller must switch motor power off at the board now.
 
@@ -828,19 +855,35 @@ class Supervisor:
             return False
         if battery is None or not sensor_age_valid(now, battery.time, limits.battery_timeout):
             return False
-        if not math.isfinite(battery.volts) or not limits.battery_min <= battery.volts <= limits.battery_max:
-            return False  # corrupt or out-of-range (e.g. wrong VOLTS_ORDER): neither ends the count nor starts it
-        effective_volts = battery.volts
-        if voltage_untrusted and voltage_untrusted_reason is None:
-            swapped_low = _swapped_low_voltage(battery.volts, limits.battery_low)
-            if swapped_low is not None:
-                effective_volts = min(battery.volts, swapped_low)
+        order_unproven = _is_volts_order_unproven(voltage_untrusted, voltage_untrusted_reason, volts_order_unproven)
+        in_range_volts: float | None = None
+        if limits.battery_min <= battery.volts <= limits.battery_max:
+            in_range_volts = battery.volts
+        elif (
+            order_unproven
+            and latched_raw_volts is not None
+            and limits.battery_min <= latched_raw_volts <= limits.battery_max
+        ):
+            in_range_volts = latched_raw_volts
+        if in_range_volts is not None:
+            effective_volts = in_range_volts
+            if order_unproven:
+                swapped_low = _swapped_low_voltage(in_range_volts, limits.battery_low)
+                if swapped_low is not None:
+                    effective_volts = min(in_range_volts, swapped_low)
+        elif order_unproven:
+            swapped = _swapped_volts(battery.volts)
+            if swapped is None or not limits.battery_min <= swapped <= limits.battery_max:
+                return False
+            effective_volts = swapped
+        else:
+            return False  # corrupt or out-of-range on a proven board: neither ends the count nor starts it
         if limits.battery_low <= effective_volts <= limits.battery_overvoltage:
             if voltage_untrusted:
                 return False  # never let an aliased/untrusted reading clear a low-battery cut latch
             self._low_since = self.battery_cut = None
             return False
-        if battery.volts > limits.battery_overvoltage:
+        if effective_volts > limits.battery_overvoltage:
             return False
         if self._low_since is None:
             if effective_volts >= limits.battery_trip:
@@ -1026,7 +1069,7 @@ class SafeRobot:
         power = self._telemetry("motor_power", None, failed)
         battery = self._telemetry("battery", None, failed)
         board = self._telemetry("board_report", None, failed) if hasattr(self.hardware, "board_report") else None
-        voltage_untrusted, untrusted_reason = self._board_untrusted(board, failed)
+        voltage_untrusted, untrusted_reason, order_unproven, latched_raw = self._board_untrusted(board, failed)
         self._hot = hot
         self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
         # Sample now AFTER telemetry reads so fresh power-board reports stamped during poll() never read as future-dated.
@@ -1060,6 +1103,7 @@ class SafeRobot:
             battery,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=untrusted_reason,
+            volts_order_unproven=order_unproven,
         )
         was_running = self.supervisor.mode == Mode.RUNNING
         failed = self._io.write(sent)
@@ -1078,6 +1122,8 @@ class SafeRobot:
             power,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=untrusted_reason,
+            volts_order_unproven=order_unproven,
+            latched_raw_volts=latched_raw,
         )
         resistor_due = self.supervisor.resistor_cut_due(now, hot, power)  # both run every period: each keeps its count
         if battery_due or resistor_due:
@@ -1097,13 +1143,19 @@ class SafeRobot:
             return fallback
 
     @staticmethod
-    def _board_untrusted(board: object, failed: Iterable[str] = ()) -> tuple[bool, str | None]:
+    def _board_untrusted(board: object, failed: Iterable[str] = ()) -> tuple[bool, str | None, bool, float | None]:
         if any(ch.startswith("board_report:") for ch in failed):
-            return True, "power-board status report failed"
+            return True, "power-board status report failed", False, None
         if isinstance(board, Mapping) and bool(board.get("voltage_untrusted", False)):
             reason = board.get("voltage_untrusted_reason")
-            return True, str(reason) if reason else None
-        return False, None
+            reason_str = str(reason) if reason else None
+            order_unproven = (
+                bool(board["volts_order_unproven"]) if "volts_order_unproven" in board else reason_str is None
+            )
+            raw = board.get("latched_raw_volts")
+            latched_raw = raw if isinstance(raw, float) else None
+            return True, reason_str, order_unproven, latched_raw
+        return False, None, False, None
 
     @staticmethod
     def _board_reasons(board: object) -> tuple[str | None, str | None]:
@@ -1138,7 +1190,7 @@ class SafeRobot:
             return BRIDGE_SILENT
         if hot:
             return resistor_hot_reason(self._power_channel)  # no stand, and no wake, until cutoff 1 closes again (Fable R3 R3-PW-6)
-        voltage_untrusted, untrusted_reason = self._board_untrusted(board)
+        voltage_untrusted, untrusted_reason, order_unproven, _ = self._board_untrusted(board)
         if self.supervisor.battery_cut is not None:
             if (
                 battery is not None
@@ -1152,11 +1204,16 @@ class SafeRobot:
                     )
                 swapped = _swapped_volts(battery.volts)
                 assert swapped is not None
-                if swapped <= self.supervisor.limits.battery_max:
+                if swapped < self.supervisor.limits.battery_low:
                     return (
                         f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, which could be a "
-                        f"byte-swapped {swapped:.1f} V before VOLTS_ORDER is confirmed; waiting for a non-alias "
-                        "reading)"
+                        f"byte-swapped {swapped:.1f} V below {self.supervisor.limits.battery_low:.1f} V before "
+                        "VOLTS_ORDER is confirmed; waiting for a non-alias reading)"
+                    )
+                if swapped <= self.supervisor.limits.battery_max:
+                    return (
+                        f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, in a byte-swap "
+                        "alias band before VOLTS_ORDER is confirmed; waiting for a non-alias reading)"
                     )
                 return (
                     f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, "
@@ -1170,6 +1227,7 @@ class SafeRobot:
             setup_error=setup_error,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=untrusted_reason,
+            volts_order_unproven=order_unproven,
         )
         if blocked is not None:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
@@ -1279,6 +1337,7 @@ class SafeRobot:
             battery,
             voltage_untrusted=voltage_untrusted,
             voltage_untrusted_reason=untrusted_reason,
+            volts_order_unproven=order_unproven,
         )
 
     def shutdown(self) -> None:
