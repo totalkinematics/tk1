@@ -51,3 +51,41 @@ def test_locate_puts_the_image_centre_on_the_depth_cameras_own_axis():
     intrinsics = Intrinsics.from_fov(640, 480, 58.0)
     point = pixel_to_base(320.0, 240.0, 0.5, intrinsics, "depth", {"neck_pan": 0.0, "neck_tilt": 0.0})
     assert point[1] == pytest.approx(DIMENSIONS.depth_left, abs=1e-9)
+
+
+def test_camera_offset_matches_left_eye_for_head_and_rejects_unknown_names() -> None:
+    """NEON-R29-4: 'head' is an alias for 'eye_left' (+eye_baseline/2), not 'eye_right' (-eye_baseline/2),
+    and unknown camera names raise ValueError instead of silently mapping to 'eye_right'."""
+    import numpy as np
+    import pytest
+
+    from skills.vision import Intrinsics, base_to_pixel, camera_offset, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    zeros = {"neck_pan": 0.0, "neck_tilt": 0.0}
+    intrinsics = Intrinsics.from_fov(640, 480, 62.0)
+
+    head_off = camera_offset("head")
+    left_off = camera_offset("eye_left")
+    right_off = camera_offset("eye_right")
+    assert np.allclose(head_off, left_off, atol=1e-12)
+    assert head_off[1] == pytest.approx(DIMENSIONS.eye_baseline / 2.0, abs=1e-12)
+    assert right_off[1] == pytest.approx(-DIMENSIONS.eye_baseline / 2.0, abs=1e-12)
+    assert np.allclose(head_off - right_off, [0.0, DIMENSIONS.eye_baseline, 0.0], atol=1e-12)
+
+    p_head = pixel_to_base(320.0, 240.0, 1.0, intrinsics, "head", zeros)
+    p_left = pixel_to_base(320.0, 240.0, 1.0, intrinsics, "eye_left", zeros)
+    p_right = pixel_to_base(320.0, 240.0, 1.0, intrinsics, "eye_right", zeros)
+    assert np.allclose(p_head, p_left, atol=1e-12)
+    assert np.allclose(p_head - p_right, [0.0, DIMENSIONS.eye_baseline, 0.0], atol=1e-12)
+    assert base_to_pixel(p_head, intrinsics, "head", zeros) == pytest.approx((320.0, 240.0), abs=1e-9)
+    assert base_to_pixel(p_left, intrinsics, "head", zeros) == pytest.approx((320.0, 240.0), abs=1e-9)
+
+    for unknown in ("phone_rear", "left_wrist", "right_wrist", "rear", ""):
+        with pytest.raises(ValueError, match="unknown head camera"):
+            camera_offset(unknown)
+        with pytest.raises(ValueError, match="unknown head camera"):
+            pixel_to_base(320.0, 240.0, 1.0, intrinsics, unknown, zeros)
+        with pytest.raises(ValueError, match="unknown head camera"):
+            base_to_pixel(p_left, intrinsics, unknown, zeros)
+

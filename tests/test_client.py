@@ -424,3 +424,124 @@ def test_malformed_idna_host_raises_daemon_not_answering() -> None:
     with pytest.raises(DaemonNotAnswering, match="not answering"):
         TcpLink(host="..", port=1, timeout=0.5)
 
+
+def test_channel_hardens_deep_json_oversized_reply_slow_drip_and_timeout_reset() -> None:
+    """NEON-R29-5: _Channel.call catches RecursionError on deeply nested JSON replies, enforces REPLY_MAX
+    line-length bounds, enforces an overall reply deadline against slow-drip peers, clears buffered bytes on drop,
+    and restores the per-call socket timeout on subsequent calls."""
+    from lowlevel.client import REPLY_MAX
+
+    connections: list[int] = []
+    stop_drip = threading.Event()
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            connections.append(1)
+            for line in self.rfile:
+                request = json.loads(line)
+                method = request["method"]
+                req_id = request["id"]
+                if method == "deep_json":
+                    self.wfile.write(("[" * 10000 + "]" * 10000 + "\n").encode())
+                    self.wfile.flush()
+                    return
+                if method == "oversized_no_nl":
+                    chunk = b"x" * 65536
+                    sent = 0
+                    try:
+                        while sent < REPLY_MAX + 500_000:
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                            sent += len(chunk)
+                    except OSError:
+                        pass
+                    return
+                if method == "oversized_with_nl":
+                    try:
+                        self.wfile.write(b" " * (REPLY_MAX + 1) + b"\n")
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
+                if method == "slow_drip":
+                    try:
+                        for _ in range(16):
+                            if stop_drip.wait(0.05):
+                                return
+                            self.wfile.write(b" ")
+                            self.wfile.flush()
+                        self.wfile.write((json.dumps({"id": req_id, "result": "too_late"}) + "\n").encode())
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
+                if method == "pipelined_bad":
+                    self.wfile.write(b'{"id": 999, "result": "wrong"}\nleftover_garbage\n')
+                    self.wfile.flush()
+                    return
+                if method == "slow_two_chunk":
+                    time.sleep(0.15)
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.02)
+                    self.wfile.write((json.dumps({"id": req_id, "result": method}) + "\n").encode())
+                    self.wfile.flush()
+                    continue
+                if method == "slow_ok":
+                    time.sleep(0.15)
+                self.wfile.write((json.dumps({"id": req_id, "result": method}) + "\n").encode())
+                self.wfile.flush()
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    link = TcpLink(port=server.server_address[1], timeout=0.25)
+    try:
+        # 1. Deeply nested JSON reply raises DaemonNotAnswering (not RecursionError), drops socket, reconnects cleanly.
+        sock_before = link._main._socket
+        assert sock_before is not None
+        with pytest.raises(DaemonNotAnswering):
+            link.call("deep_json")
+        assert link._main._socket is None and link._main._file is None and sock_before.fileno() == -1
+        assert link.call("status") == "status"
+
+        # 2. Oversized newline-free reply rejected by REPLY_MAX cap, drops socket, reconnects cleanly.
+        with pytest.raises(DaemonNotAnswering, match="ran past"):
+            link.call("oversized_no_nl")
+        assert link._main._socket is None
+        assert link.call("status") == "status"
+
+        # 3. Oversized reply ending with '\n' past REPLY_MAX rejected cleanly.
+        with pytest.raises(DaemonNotAnswering, match="ran past"):
+            link.call("oversized_with_nl")
+        assert link._main._socket is None
+        assert link.call("status") == "status"
+
+        # 4. Slow-drip peer sending 1 byte every 0.05s for 0.8s times out within overall 0.25s deadline.
+        started = time.monotonic()
+        with pytest.raises(DaemonNotAnswering, match=r"did not end|timed out"):
+            link.call("slow_drip")
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.6, f"slow-drip peer held call open for {elapsed:.2f} s (> 0.25 s timeout)"
+        assert link._main._socket is None
+        assert link.call("status") == "status"
+
+        # 5. Pipelined leftover buffer is cleared on drop so the reconnected call sees only its own reply.
+        with pytest.raises(DaemonNotAnswering, match="malformed"):
+            link.call("pipelined_bad")
+        assert link._main._buffer == bytearray()
+        assert link.call("status") == "status"
+
+        # 6. Subsequent calls on the same connection restore the full timeout after a prior multi-chunk call
+        #    lowered socket.settimeout(left) down to ~0.09 s.
+        conns_before = len(connections)
+        assert link.call("slow_two_chunk") == "slow_two_chunk"
+        assert link.call("slow_ok") == "slow_ok"
+        assert len(connections) == conns_before, "both calls should succeed on the same connection"
+    finally:
+        stop_drip.set()
+        link.close()
+        server.shutdown()
+        server.server_close()
+
+

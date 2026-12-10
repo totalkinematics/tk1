@@ -38,6 +38,10 @@ POLL_PAUSE = 0.02
 """Longest pause between status polls on a live daemon: about 50 polls a second instead of a tight loop."""
 PRIORITY = frozenset({"stop"})
 """Methods sent on their own connection, so they never queue behind a slow call on the shared one."""
+REPLY_MAX = 16 << 20
+"""Maximum bytes accepted for one daemon reply line (16 MiB): large enough for a camera frame, bounded against OOM."""
+STATUS_INTERVAL_MAX = 86_400.0
+"""Longest status --watch interval, seconds (one day): prevents overflowing platform time_t in time.sleep."""
 
 
 class DaemonNotAnswering(RuntimeError):
@@ -68,6 +72,7 @@ class _Channel:
         self.lock = threading.Lock()
         self._socket: socket.socket | None = None
         self._file: Any = None
+        self._buffer = bytearray()
         self._next_id = 0
 
     def connect(self) -> None:
@@ -94,6 +99,7 @@ class _Channel:
     def drop(self) -> None:
         file, sock = self._file, self._socket
         self._file = self._socket = None
+        self._buffer.clear()
         pending: BaseException | None = None
         for closable in (file, sock):
             if closable is None:
@@ -108,6 +114,37 @@ class _Channel:
         if pending is not None:
             raise pending
 
+    def _read_line(self, deadline: float) -> bytes:
+        limit = REPLY_MAX
+        read1 = getattr(self._file, "read1", None)
+        if read1 is None:
+            answer = self._file.readline()
+            if len(answer) > limit + (1 if answer.endswith(b"\n") else 0):
+                raise ConnectionError(f"the daemon's reply ran past {limit >> 20} MB without ending")
+            return answer
+        while True:
+            nl = self._buffer.find(b"\n")
+            if nl != -1:
+                line = bytes(self._buffer[: nl + 1])
+                del self._buffer[: nl + 1]
+                return line
+            if len(self._buffer) > limit:
+                raise ConnectionError(f"the daemon's reply ran past {limit >> 20} MB without ending")
+            left = deadline - time.monotonic()
+            if left <= 0.0:
+                raise TimeoutError(f"the daemon's reply did not end within {self._timeout:.1f} s")
+            if self._socket is not None:
+                self._socket.settimeout(left)
+            budget = limit + 1 - len(self._buffer)
+            chunk = read1(min(65536, budget))
+            if not chunk:
+                if self._buffer:
+                    line = bytes(self._buffer)
+                    self._buffer.clear()
+                    return line
+                return b""
+            self._buffer.extend(chunk)
+
     def call(self, method: str, params: dict[str, Any]) -> Any:
         with self.lock:
             self._next_id += 1
@@ -119,13 +156,16 @@ class _Channel:
             if self._file is None:
                 self.connect()
             try:
+                deadline = time.monotonic() + self._timeout
+                if self._socket is not None:
+                    self._socket.settimeout(self._timeout)
                 self._file.write(line)
                 self._file.flush()
-                answer = self._file.readline()
+                answer = self._read_line(deadline)
                 if not answer:
                     raise ConnectionError("the daemon closed the connection")
                 reply = json.loads(answer)
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, RecursionError) as error:
                 self.drop()
                 raise DaemonNotAnswering(f"the daemon is not answering: {error}") from error
             except BaseException:
@@ -285,6 +325,12 @@ def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    if not (math.isfinite(args.interval) and 0.0 <= args.interval <= STATUS_INTERVAL_MAX):
+        print(f"refused: --interval must be finite and between 0 and {STATUS_INTERVAL_MAX:g} seconds", file=out)
+        return 1
+    if args.count is not None and args.count <= 0:
+        print("refused: --count must be above 0", file=out)
+        return 1
     keys = None if args.keys is None else [k.strip() for k in args.keys.split(",") if k.strip()]
     reads = 0
     while True:
@@ -300,7 +346,7 @@ def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
         reads += 1
         if not args.watch or (args.count is not None and reads >= args.count):
             return 0
-        time.sleep(max(0.0, args.interval))
+        time.sleep(args.interval)
 
 
 def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:

@@ -1014,3 +1014,171 @@ def test_check_main_handles_keyboard_interrupt_and_base_exception_teardown(monke
     assert rs.pipeline.return_value.stop.called
     assert server._robot is None
     assert events == ["phone", "link"]
+
+
+def test_phone_track_rejects_invalid_seconds_and_every() -> None:
+    """NEON-R29-1: phone_track refuses negative/non-finite --seconds and non-positive/non-finite --every
+    upfront without touching the robot (no infinite loop, no 0-sleep tight spin, no silent exit-0)."""
+
+    class _SpyLink:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def call(self, method: str, **params):
+            self.calls.append(method)
+            raise AssertionError(f"robot should not be queried on invalid arguments, got {method}")
+
+        def pause(self, seconds: float) -> None:
+            raise AssertionError("pause should not be called on invalid arguments")
+
+    class _SpyPhone:
+        def new_origin(self) -> None:
+            raise AssertionError("new_origin should not be called on invalid arguments")
+
+        def pose(self):
+            raise AssertionError("pose should not be called on invalid arguments")
+
+    for bad_seconds in (-1.0, -1e-6, float("nan"), float("inf"), float("-inf")):
+        link = _SpyLink()
+        out = io.StringIO()
+        assert check.phone_track(Robot(link, phone=_SpyPhone()), bad_seconds, 0.5, out) == 1
+        assert "seconds" in out.getvalue().lower() and link.calls == [], (bad_seconds, out.getvalue())
+
+    for bad_every in (0.0, -1.0, -1e-6, float("nan"), float("inf"), float("-inf")):
+        link = _SpyLink()
+        out = io.StringIO()
+        assert check.phone_track(Robot(link, phone=_SpyPhone()), 1.0, bad_every, out) == 1
+        assert "every" in out.getvalue().lower() and link.calls == [], (bad_every, out.getvalue())
+
+    # CLI path through check.main refuses invalid flags cleanly with rc=1.
+    for argv in (
+        ["phone-track", "--seconds", "-1"],
+        ["phone-track", "--seconds", "nan"],
+        ["phone-track", "--seconds", "inf"],
+        ["phone-track", "--every", "0"],
+        ["phone-track", "--every", "-0.5"],
+        ["phone-track", "--every", "nan"],
+        ["phone-track", "--every", "inf"],
+    ):
+        out = io.StringIO()
+        assert check.main(argv, Robot(_SpyLink(), phone=_SpyPhone()), out) == 1, argv
+
+    # Valid single-shot seconds=0.0 still takes one reading and exits 0 cleanly.
+    out = io.StringIO()
+    assert check.phone_track(Robot(_Standing(NECK), phone=SimPhone(_Pose())), 0.0, 0.5, out) == 0
+    assert "moved 0.000 m" in out.getvalue()
+
+
+def test_on_floor_handles_overflow_pose_non_finite_neck_and_bad_shapes_over_live_tcp() -> None:
+    """NEON-R29-2: _on_floor catches ValueError from base_on_floor so phone_track and coast_check never crash
+    uncaught on valid finite wire poses that overflow float64 or on non-finite/invalid neck servo angles."""
+    import json
+
+    from skills.phone import _rear_camera
+
+    inv_rear_t = np.linalg.inv(_rear_camera(NECK))[:3, 3]
+    huge = np.eye(4, dtype=np.float64)
+    for col in range(3):
+        huge[0, col] = math.copysign(1.7e308, inv_rear_t[col] if inv_rear_t[col] != 0.0 else 1.0)
+    huge[0, 3] = 1.7e308
+    huge[1, 1] = 1.0
+    col_major = [float(v) for v in huge.T.reshape(-1)]
+
+    class _OverflowApp(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            for raw in self.rfile:
+                req = json.loads(raw)
+                reply = {
+                    "id": req["id"],
+                    "ok": True,
+                    "tracking": "normal",
+                    "age": 0.01,
+                    "session": "s1",
+                    "transform": col_major,
+                }
+                self.wfile.write((json.dumps(reply) + "\n").encode())
+                self.wfile.flush()
+
+    app = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _OverflowApp)
+    app.daemon_threads = True
+    threading.Thread(target=app.serve_forever, daemon=True).start()
+    phone = Phone("127.0.0.1", app.server_address[1])
+    try:
+        # 1. phone_track fails closed (rc=1) instead of raising uncaught ValueError over live TCP.
+        out = io.StringIO()
+        assert check.phone_track(Robot(_Standing(NECK), phone=phone), 0.25, 0.25, out) == 1
+        assert "base_on_floor produced a non-finite pose" in out.getvalue(), out.getvalue()
+
+        # 2. coast_check fails closed (rc=1) without commanding any walk velocity.
+        class _WalkableStanding(_Standing):
+            def __init__(self) -> None:
+                super().__init__(NECK)
+                self.methods: list[str] = []
+
+            def call(self, method: str, **params):
+                self.methods.append(method)
+                base = super().call(method, **params)
+                return base | {"max_speed": [0.4, 0.2], "body": "legs"}
+
+        walk_link = _WalkableStanding()
+        coast_out = io.StringIO()
+        assert check.coast_check(Robot(walk_link, phone=phone), 0.2, 0.5, coast_out) == 1
+        assert "base_on_floor produced a non-finite pose" in coast_out.getvalue()
+        assert "set_velocity" not in walk_link.methods
+    finally:
+        phone.close()
+        app.shutdown()
+        app.server_close()
+
+    # 3. Non-finite / bool / string / non-mapping servos fail closed as (None, reason).
+    robot = Robot(_Standing(NECK), phone=SimPhone(_Pose()))
+    for bad in (float("nan"), float("inf"), float("-inf"), True, "0.0"):
+        floor_p, reason_p = check._on_floor(robot, {"neck_pan": bad, "neck_tilt": 0.0})
+        floor_t, reason_t = check._on_floor(robot, {"neck_pan": 0.0, "neck_tilt": bad})
+        assert floor_p is None and "neck_pan" in reason_p, (bad, reason_p)
+        assert floor_t is None and "neck_tilt" in reason_t, (bad, reason_t)
+    for bad_servos in ("not-a-mapping", None, 123):
+        floor_m, reason_m = check._on_floor(robot, bad_servos)  # type: ignore[arg-type]
+        assert floor_m is None and "neck angles" in reason_m, (bad_servos, reason_m)
+
+    # 4. Wrong-shape, non-numeric, and non-finite poses return (None, state) cleanly.
+    for bad_pose in (np.eye(3), np.full((4, 4), "x", dtype=object), np.full((4, 4), np.nan)):
+
+        class _BadPosePhone:
+            last_pose = {"tracking": "normal", "age": 0.02}
+
+            def pose(self, _p=bad_pose):
+                return _p
+
+        floor_b, state_b = check._on_floor(Robot(_Standing(NECK), phone=_BadPosePhone()), NECK)
+        assert floor_b is None and state_b == "tracking normal, frame 0.02 s old", (bad_pose, state_b)
+
+
+def test_reach_check_rejects_non_finite_target_without_warnings() -> None:
+    """NEON-R29-I1: reach_check validates finite 3-vector targets upfront before querying the robot or invoking IK."""
+    import warnings
+
+    class _NoTouchLink:
+        def call(self, method: str, **params):
+            raise AssertionError(f"robot should not be called on non-finite target: {method}")
+
+        def pause(self, seconds: float) -> None:
+            raise AssertionError("pause should not be called")
+
+    robot = Robot(_NoTouchLink())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for bad in (
+            np.array([float("inf"), 0.15, 0.04]),
+            np.array([0.25, float("nan"), 0.04]),
+            np.array([0.25, 0.15, float("-inf")]),
+            np.array([0.25, 0.15]),
+        ):
+            out = io.StringIO()
+            assert check.reach_check(robot, "left", bad, out) == 1
+            assert "finite" in out.getvalue().lower(), (bad, out.getvalue())
+
+        cli_out = io.StringIO()
+        assert check.main(["reach", "--x", "inf", "--y", "0.15", "--z", "0.04"], robot, cli_out) == 1
+        assert "finite" in cli_out.getvalue().lower()
+

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,10 @@ UP = np.array([0.0, 0.0, 1.0])
 def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured=input) -> int:
     """Bring the open hand down from above until the middle of the fixed jaw's end is on `target`, hold it there for
     a ruler, and go back up. Prints where the arm's own angles put that point."""
+    target = np.asarray(target, dtype=float)
+    if target.shape != (3,) or not np.all(np.isfinite(target)):
+        print("give finite --x, --y and --z coordinates", file=out)
+        return 1
     status = robot.status()
     if status["behaviour"] != "stand":
         print("the robot is not standing still: run `python -m lowlevel.client stand` first", file=out)
@@ -103,7 +108,7 @@ def look_check(robot: Robot, cameras: list[str], folder: Path | None, out: Any) 
     return 1 if failed else 0
 
 
-def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, float, float] | None, str]:
+def _on_floor(robot: Robot, servos: Mapping[str, float]) -> tuple[tuple[float, float, float] | None, str]:
     """Where the phone puts the base, as walk_to reads it, and what the phone said about the frame it came from."""
     try:
         pose = robot.phone.pose()
@@ -116,15 +121,26 @@ def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, floa
     except OverflowError:
         old = ""
     state = f"tracking {said.get('tracking', 'normal')}" + old
-    if pose is None or not np.all(np.isfinite(pose)):
+    if pose is None or not isinstance(pose, np.ndarray) or pose.shape != (4, 4):
         return None, state
-    if not all(name in servos for name in NECK):
+    try:
+        if not np.all(np.isfinite(pose)):
+            return None, state
+    except TypeError:
+        return None, state
+    if not isinstance(servos, Mapping) or not all(name in servos for name in NECK):
         return None, "no current reading of the neck angles, so the phone's pose cannot be carried to the base"
-    return base_on_floor(pose, servos), state
+    try:
+        return base_on_floor(pose, servos), state
+    except ValueError as error:
+        return None, str(error)
 
 
 def phone_track(robot: Robot, seconds: float, every: float, out: Any) -> int:
     """Print how far the base has moved since the first reading, by the phone's tracking, in that reading's frame."""
+    if not (math.isfinite(seconds) and seconds >= 0.0 and math.isfinite(every) and every > 0.0):
+        print("give finite --seconds (0 or above) and --every above 0", file=out)
+        return 1
     if robot.phone is None:
         print("no phone is on the head", file=out)
         return 1

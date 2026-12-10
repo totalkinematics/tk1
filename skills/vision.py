@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 import yaml
@@ -56,8 +56,11 @@ def camera_offset(name: str) -> np.ndarray:
     d = DIMENSIONS
     if name == "depth":
         return np.array([d.eye_forward, d.depth_left, d.eye_height + d.depth_above_eyes])
-    side = 1.0 if name == "eye_left" else -1.0
-    return np.array([d.eye_forward, side * d.eye_baseline / 2, d.eye_height])
+    if name in ("head", "eye_left"):
+        return np.array([d.eye_forward, d.eye_baseline / 2, d.eye_height])
+    if name == "eye_right":
+        return np.array([d.eye_forward, -d.eye_baseline / 2, d.eye_height])
+    raise ValueError(f"unknown head camera {name!r}: expected 'depth', 'head', 'eye_left', or 'eye_right'")
 
 
 def pixel_to_base(
@@ -255,7 +258,13 @@ class RealCameras:
         import pyrealsense2 as rs
 
         self._cv2, self._rs = cv2, rs
-        settings = yaml.safe_load(config.read_text()) if config.exists() else {}
+        raw = yaml.safe_load(config.read_text()) if config.exists() else {}
+        if raw is None:
+            settings: dict[str, Any] = {}
+        elif isinstance(raw, dict):
+            settings = raw
+        else:
+            raise ValueError(f"{config} must hold a YAML mapping, got {type(raw).__name__}")
         self._devices: dict[str, int | str] = settings.get(
             "devices", {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
         )

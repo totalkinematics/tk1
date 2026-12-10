@@ -192,3 +192,45 @@ def test_level_and_walk_reject_non_finite_and_invalid_arguments() -> None:
             assert "refused" in out.getvalue(), (flag, bad_vel, out.getvalue())
             assert link.calls == [], (flag, bad_vel, link.calls)
 
+
+def test_status_rejects_invalid_interval_and_count() -> None:
+    """NEON-R29-3: `_status` refuses non-finite, negative, or overflowing `--interval` and non-positive `--count`
+    with exit 1 before polling (no OverflowError, no 0-sleep busy spin)."""
+
+    class SpyLink:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def call(self, method: str, **params):
+            self.calls.append((method, params))
+            return {"safety": "running", "loop_overruns": 0}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for bad_interval in ("nan", "inf", "-inf", "-1", "-0.001", "1e20"):
+        link = SpyLink()
+        out = io.StringIO()
+        args = client.build_parser().parse_args(
+            ["status", "--watch", f"--interval={bad_interval}", "--count", "2"]
+        )
+        assert client._run(link, args, out) == 1
+        assert "refused" in out.getvalue(), (bad_interval, out.getvalue())
+        assert link.calls == [], (bad_interval, link.calls)
+
+    for bad_count in ("0", "-1", "-5"):
+        link = SpyLink()
+        out = io.StringIO()
+        args = client.build_parser().parse_args(["status", "--watch", "--interval=0.01", f"--count={bad_count}"])
+        assert client._run(link, args, out) == 1
+        assert "refused" in out.getvalue(), (bad_count, out.getvalue())
+        assert link.calls == [], (bad_count, link.calls)
+
+    # Valid --interval 0 with positive --count succeeds cleanly.
+    link = SpyLink()
+    out = io.StringIO()
+    args = client.build_parser().parse_args(["status", "--watch", "--interval=0", "--count=2"])
+    assert client._run(link, args, out) == 0
+    assert len(out.getvalue().splitlines()) == 2 and len(link.calls) == 2
+
+
