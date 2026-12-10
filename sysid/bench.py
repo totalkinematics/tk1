@@ -920,14 +920,17 @@ def write_board_log(samples: list[tuple[float, Frame]], path: Path) -> None:
 STOPS_RELEASED_WORD = "released"
 
 
-def daemon_released(link) -> Callable[[], bool]:
-    """The stop check through a running daemon. It owns the IMU bridge's port, so its `status` is the one reader of
-    the e-stop and RC flags. No answer, or no flag, counts as a stop. A hot dump resistor (cutoff 1, its own flag since
-    Fable R3 R3-PW-6), a latched `battery_cut`, or untrusted power-board voltage telemetry also holds the clear."""
+class _DaemonReleased:
+    """Stop check through a running daemon, carrying its live session `VOLTS_ORDER` proof for `powerboard.power_on`."""
 
-    def check() -> bool:
+    def __init__(self, link) -> None:
+        self._link = link
+        self.volts_order_verified = False
+
+    def __call__(self) -> bool:
+        self.volts_order_verified = False
         try:
-            status = link.call("status")
+            status = self._link.call("status")
         except RuntimeError:
             return False
         if status.get("emergency_stop") is not False:
@@ -938,13 +941,59 @@ def daemon_released(link) -> Callable[[], bool]:
         if battery_cut:
             raise powerboard.PackLow(str(battery_cut))
         board = status.get("power_board")
-        if isinstance(board, Mapping) and board.get("voltage_untrusted") is True:
-            reason = board.get("voltage_untrusted_reason")
-            detail = str(reason) if reason else "power-board voltage telemetry is untrusted (VOLTS_ORDER unconfirmed)"
-            raise powerboard.PackLow(f"daemon reports untrusted battery telemetry: {detail}. Motor power stays off")
+        if isinstance(board, Mapping):
+            raw_volts = status.get("battery_volts")
+            raw_age = status.get("battery_age")
+            volts = float(raw_volts) if powerboard.is_finite_number(raw_volts) else None
+            age = float(raw_age) if powerboard.is_finite_number(raw_age) else None
+            fresh = age is not None and 0.0 <= age <= LIMITS.battery_timeout
+            if board.get("telemetry_latched") is True:
+                raise powerboard.PackLow(
+                    "daemon reports untrusted battery telemetry: power-board VOLTS_ORDER fault is latched "
+                    "for this session. Motor power stays off"
+                )
+            if board.get("voltage_untrusted") is True:
+                reason = board.get("voltage_untrusted_reason")
+                if reason:
+                    raise powerboard.PackLow(
+                        f"daemon reports untrusted battery telemetry: {reason}. Motor power stays off"
+                    )
+                if (
+                    board.get("volts_order_unproven") is not False
+                    and fresh
+                    and volts is not None
+                    and powerboard.PACK_LOW <= volts <= powerboard.VOLTS_RANGE[1]
+                ):
+                    swapped = powerboard.swapped_low_voltage(volts, powerboard.PACK_LOW)
+                    if swapped is None:
+                        return True
+                    raise powerboard.PackLow(
+                        f"daemon reports untrusted battery telemetry: pack reads {volts:.1f} V, which matches a "
+                        f"byte-swapped {swapped:.1f} V input (under {powerboard.PACK_LOW:.1f} V) before "
+                        "VOLTS_ORDER is confirmed. Motor power stays off"
+                    )
+                raise powerboard.PackLow(
+                    "daemon reports untrusted battery telemetry: "
+                    "power-board voltage telemetry is untrusted (VOLTS_ORDER unconfirmed). Motor power stays off"
+                )
+            if (
+                board.get("volts_order_unproven") is not True
+                and fresh
+                and volts is not None
+                and powerboard.VOLTS_RANGE[0] <= volts <= powerboard.VOLTS_RANGE[1]
+            ):
+                self.volts_order_verified = True
         return True
 
-    return check
+
+def daemon_released(link) -> Callable[[], bool]:
+    """The stop check through a running daemon. It owns the IMU bridge's port, so its `status` is the one reader of
+    the e-stop and RC flags. No answer, or no flag, counts as a stop. A hot dump resistor (cutoff 1, its own flag since
+    Fable R3 R3-PW-6), a latched `battery_cut`, or untrusted power-board voltage telemetry (session latch, active OOR
+    recovery, stale/missing reading, or an unproven byte-swap alias below `PACK_LOW`) also holds the clear. When the
+    daemon reports trusted, fresh, in-range telemetry, the returned checker exposes `volts_order_verified=True` so
+    `powerboard.power_on` shares the daemon's active session `VOLTS_ORDER` proof across `< PACK_LOW` swap aliases."""
+    return _DaemonReleased(link)
 
 
 # How long the bridge must read released before motor power may come on: twice the packets the reader counts before

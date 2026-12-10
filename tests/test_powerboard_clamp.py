@@ -12966,10 +12966,14 @@ def test_monitor_r31_sub15_oor_high_alias_buserror_and_mutant_killers(
         assert mf1._oor_latched_volts is None and mf1._ever_saw_in_range_volts is True
         assert mf1.voltage_untrusted is False and mf1.setup_error is None and sf1.reset() is None
 
-    # B6: unverified <H PACK resting at 46.30 V (or 48.85 V) with one 20 ms 363.7 V glitch -> admitted again within ~1 s!
+    # B6: on an unverified PACK resting in an alias band (46.30 V / 48.85 V):
+    # - a non-latching 20 ms glitch (0.00 V / 12.85 V) recovers in 0.80 s without latching;
+    # - a latching (> 70 V swap-explainable 363.7 V) reading followed only by alias frames MUST NOT be wiped by
+    #   alias frames (R33 NEON-R32-1 / CARBON-R32-2) and latches at 2.4 s, whereas once VOLTS_ORDER_VERIFIED=True
+    #   (or a non-alias frame proves <H) a 20 ms 363.7 V glitch recovers in 0.80 s without latching.
     for rest_v in (46.30, 48.85):
         bk38 = R31Board(volts=rest_v, clamp=50.4, trip=40.0)
-        mk38 = pb.Monitor(bk38, pb.PowerSource.PACK, lambda b=bk38: b.now, LIMITS.battery_timeout, overcurrent=40.0, state_file=tmp_path / f"r31-b6-{rest_v}", verify_every=None)
+        mk38 = pb.Monitor(bk38, pb.PowerSource.PACK, lambda b=bk38: b.now, LIMITS.battery_timeout, overcurrent=40.0, state_file=tmp_path / f"r31-b6-nonlatch-{rest_v}", verify_every=None)
         sk38 = make_safe(mk38, bk38)
         for k in range(1, 25):  # 0.02..0.48 s resting at alias
             bk38.now = round(k * 0.02, 3)
@@ -12978,10 +12982,10 @@ def test_monitor_r31_sub15_oor_high_alias_buserror_and_mutant_killers(
             sk38.command(None)
         assert sk38.reset() is None
         bk38.now = 0.50
-        bk38.emit_be(47.50)  # single 20 ms 363.7 V glitch
+        bk38.emit_raw(b"\x05\x05")  # single 20 ms non-latching 12.85 V glitch
         sk38.command(None)
-        assert mk38.setup_error is not None and sk38.reset() is not None
-        for k in range(1, 150):  # 0.52..3.48 s resting at alias (> 2.4 s!)
+        assert sk38.reset() is not None
+        for k in range(1, 60):  # 0.52..1.68 s resting at alias
             bk38.now = round(0.50 + k * 0.02, 3)
             bk38.emit(rest_v)
             sk38.read()
@@ -12989,6 +12993,25 @@ def test_monitor_r31_sub15_oor_high_alias_buserror_and_mutant_killers(
             if bk38.now >= 1.35:
                 assert mk38._confirm_oor_volts is None and mk38.setup_error is None
         assert mk38._oor_latched_volts is None and sk38.reset() is None
+
+        # Verified session (VOLTS_ORDER_VERIFIED=True): single 20 ms 363.7 V glitch in alias band recovers in 0.80 s!
+        with monkeypatch.context() as mp:
+            mp.setattr(pb, "VOLTS_ORDER_VERIFIED", True)
+            bkv = R31Board(volts=rest_v, clamp=50.4, trip=40.0)
+            mkv = pb.Monitor(bkv, pb.PowerSource.PACK, lambda b=bkv: b.now, LIMITS.battery_timeout, overcurrent=40.0, state_file=tmp_path / f"r31-b6-ver-{rest_v}", verify_every=None)
+            skv = make_safe(mkv, bkv)
+            bkv.now = 0.50
+            bkv.emit_be(47.50)  # single 20 ms 363.7 V glitch
+            skv.command(None)
+            assert skv.reset() is not None
+            for k in range(1, 60):
+                bkv.now = round(0.50 + k * 0.02, 3)
+                bkv.emit(rest_v)
+                skv.read()
+                skv.command(None)
+                if bkv.now >= 1.35:
+                    assert mkv._confirm_oor_volts is None and mkv.setup_error is None
+            assert mkv._oor_latched_volts is None and skv.reset() is None
 
     # --- 5) CARBON-R30-3: jammed BENCH bus (tx == 0) preserves ENOBUFS across _latch_bench_refusal() ---
     b3 = R31Board(volts=48.0, clamp=48.0, trip=20.0)
@@ -13683,6 +13706,307 @@ def test_r32_powerboard_r30_r31_mutant_killers(tmp_path: Path) -> None:
     bu.emit(48.0)
     mu.poll()
     assert mu._oor_latched_volts is None and "latched_raw_volts" not in mu.report()
+
+
+def test_r33_oor_alias_guard_blocks_pack_and_post_refusal_bench_wipe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R33 NEON-R32-1 / CARBON-R32-2: byte-swap alias frames NEVER wipe unlatched _volts_order_latch_oor evidence,
+    setup_error, or _source_refused on PACK or post-refusal BENCH while VOLTS_ORDER is unproven; non-latching OOR
+    and proven boards still recover in 0.80 s."""
+    # A1: PACK live (VOLTS_ORDER_VERIFIED=False): 0.40 s of 46.40 V BE (82.10 V LE) -> 48.82 V LE (46.27 V BE alias)
+    # MUST NOT wipe _confirm_oor_volts or admit stand; latches _oor_latched_volts = 82.10 V at 2.4 s!
+    ba1 = _R32Board(volts=48.82, clamp=50.4, trip=40.0)
+    ma1 = pb.Monitor(
+        ba1, pb.PowerSource.PACK, lambda: ba1.now, LIMITS.battery_timeout, overcurrent=40.0,
+        answered=True, state_file=tmp_path / "r33-a1", verify_every=None,
+    )
+    sa1 = _r32_make_safe(monkeypatch, ma1, ba1)
+    for k in range(1, 9):  # 0.05..0.40 s of 46.40 V BE -> 82.10 V LE
+        ba1.now = round(k * 0.05, 3)
+        ba1.emit_be(46.40)
+        sa1.read()
+        sa1.command(None)
+    assert ma1._confirm_oor_volts == pytest.approx(82.1) and ma1._ever_saw_in_range_volts is False
+    assert ma1.setup_error is not None and sa1.reset() is not None and sa1.supervisor.mode == Mode.DAMPING
+    for k in range(1, 20):  # 0.45..1.40 s (> 0.80 s) of 48.82 V LE alias
+        ba1.now = round(0.40 + k * 0.05, 3)
+        ba1.emit_be(46.27)
+        sa1.read()
+        sa1.command(None)
+    assert ma1._confirm_oor_volts == pytest.approx(82.1) and ma1._ever_saw_in_range_volts is False
+    assert ma1.setup_error is not None and sa1.reset() is not None and sa1.supervisor.mode == Mode.DAMPING
+    for k in range(20, 45):  # 1.45..2.65 s -> passes BENCH_CONFIRM_TIMEOUT (2.4 s) and latches!
+        ba1.now = round(0.40 + k * 0.05, 3)
+        ba1.emit_be(46.27)
+        sa1.read()
+        sa1.command(None)
+    assert ma1._oor_latched_volts == pytest.approx(82.1)
+    assert ma1.report().get("telemetry_latched") is True
+    assert ma1.setup_error is not None and "VOLTS_ORDER" in ma1.setup_error and sa1.reset() is not None
+
+    # A2: PACK post-restart (answered=False): 491.70 V LE triggers _set_up_again() refusal -> 0.85 s of 48.82 V alias
+    # MUST preserve _source_refused & setup_error, then latch _oor_latched_volts = 491.70 V at 2.4 s!
+    ba2 = _R32Board(volts=48.82, clamp=50.4, trip=40.0)
+    ma2 = pb.Monitor(
+        ba2, pb.PowerSource.PACK, lambda: ba2.now, LIMITS.battery_timeout, overcurrent=40.0,
+        answered=False, state_file=tmp_path / "r33-a2", verify_every=None,
+    )
+    ba2.now = 0.05
+    ba2.emit_be(48.00)  # 491.70 V LE -> _set_up_again() latches _source_refused blaming VOLTS_ORDER
+    ma2.poll()
+    assert ma2._source_refused is not None and "VOLTS_ORDER" in ma2._source_refused
+    assert ma2._oor_latched_volts is None
+    for k in range(1, 20):  # 0.10..1.05 s (> 0.80 s) of 48.82 V alias
+        ba2.now = round(0.05 + k * 0.05, 3)
+        ba2.emit_be(46.27)
+        ma2.poll()
+    assert ma2._source_refused is not None and ma2.setup_error is not None
+    assert ma2._confirm_oor_volts == pytest.approx(491.7) and ma2._ever_saw_in_range_volts is False
+    for k in range(20, 52):  # through 2.65 s -> latches _oor_latched_volts = 491.7 V
+        ba2.now = round(0.05 + k * 0.05, 3)
+        ba2.emit_be(46.27)
+        ma2.poll()
+    assert ma2._oor_latched_volts == pytest.approx(491.7) and ma2.report().get("telemetry_latched") is True
+
+    # A2b control (real <H board): single non-alias 48.00 V frame proves <H and clears _source_refused after 0.80 s
+    ba2c = _R32Board(volts=48.00, clamp=50.4, trip=40.0)
+    ma2c = pb.Monitor(
+        ba2c, pb.PowerSource.PACK, lambda: ba2c.now, LIMITS.battery_timeout, overcurrent=40.0,
+        answered=False, state_file=tmp_path / "r33-a2c", verify_every=None,
+    )
+    ba2c.now = 0.05
+    ba2c.emit_be(48.00)
+    ma2c.poll()
+    assert ma2c._source_refused is not None
+    for k in range(1, 18):  # 0.10..0.95 s of non-alias 48.00 V
+        ba2c.now = round(0.05 + k * 0.05, 3)
+        ba2c.emit(48.00)
+        ma2c.poll()
+    assert ma2c._ever_saw_in_range_volts is True and ma2c._source_refused is None and ma2c.setup_error is None
+
+    # A3: Post-refusal BENCH (46.28 V hover timeout sets _source_refused, _ever_saw=False, _oor_latched=None):
+    # 0.40 s of 491.70 V -> 46.28 V alias frames MUST NOT wipe _confirm_oor_volts and MUST upgrade to _oor_latched_volts!
+    ba3 = _R32Board(volts=46.28, clamp=48.0, trip=20.0)
+    ma3 = pb.Monitor(
+        ba3, pb.PowerSource.BENCH, lambda: ba3.now, LIMITS.battery_timeout, overcurrent=20.0,
+        answered=True, state_file=tmp_path / "r33-a3", verify_every=None,
+    )
+    for k in range(1, 52):  # 0.05..2.55 s of 46.28 V -> hover timeout refusal
+        ba3.now = round(k * 0.05, 3)
+        ba3.emit(46.28)
+        ma3.poll()
+    assert ma3._source_refused is not None and ma3._oor_latched_volts is None and ma3._ever_saw_in_range_volts is False
+    for k in range(1, 9):  # 2.60..2.95 s (0.40 s) of 491.70 V
+        ba3.now = round(2.55 + k * 0.05, 3)
+        ba3.emit_be(48.00)
+        ma3.poll()
+    assert ma3._confirm_oor_volts == pytest.approx(491.7) and ma3._oor_latched_volts is None
+    for k in range(1, 20):  # 3.00..3.95 s (> 0.80 s) of 46.28 V alias -> must NOT wipe!
+        ba3.now = round(2.95 + k * 0.05, 3)
+        ba3.emit(46.28)
+        ma3.poll()
+    assert ma3._confirm_oor_volts == pytest.approx(491.7) and ma3._ever_saw_in_range_volts is False
+    for k in range(20, 48):  # through 5.35 s -> reaches 2.4 s and upgrades to session VOLTS_ORDER latch!
+        ba3.now = round(2.95 + k * 0.05, 3)
+        ba3.emit(46.28)
+        ma3.poll()
+    assert ma3._oor_latched_volts == pytest.approx(491.7)
+    assert ma3.setup_error is not None and "491.7 V" in ma3.setup_error and "VOLTS_ORDER" in ma3.setup_error
+
+
+def test_r33_powerboard_restart_reset_exact_pack_low_and_mutant_killers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R33 NEON-R32-3, CARBON-R32-3, CARBON-R32-4:
+    - Exact PACK_LOW (43.20 V allowed, 43.19 V refused) in power_on() and clear_faults() (kills PB_06 / PB_08).
+    - Rising-voltage continuous AND cumulative unproven BENCH OOR+overvoltage (kills PB_16 both directions).
+    - Post-refusal BENCH with _setup_owed=True (BusError) recovers non-latching OOR across 49.2 V bumps and keeps
+      _confirm_low_since=None (kills PB_28 and PB_24).
+    - Monitor._reset_for_board_restart() immediately clears _latched_raw_volts=None (CARBON-R32-4).
+    - power_on() strict `is True` on stops_released.volts_order_verified and post-second-check verification."""
+    # 1) PB_06 / PB_08: exact 43.20 V (0x10E0, swap 573.60 V) allowed; 43.19 V (0x10DF) refused
+    for fn in (pb.power_on, pb.clear_faults):
+        b_ok = _R32Board(volts=43.20)
+        fn(b_ok, lambda b=b_ok: b.now, b_ok.sleep, stops_released=lambda: True)
+        assert len([f for f in b_ok.tx if (f.can_id >> 24) == pb.Type.CONTROL]) == 1
+        b_lo = _R32Board(volts=43.19)
+        with pytest.raises(pb.PackLow, match="43.2 V"):
+            fn(b_lo, lambda b=b_lo: b.now, b_lo.sleep, stops_released=lambda: True)
+        assert [f for f in b_lo.tx if (f.can_id >> 24) == pb.Type.CONTROL] == []
+
+    # 2) PB_16 continuous branch (kills `if False`): 491.7 V -> 51.20 V opening sample -> 53.76 V for 0.80 s
+    #    Opening 51.20 V has prev_was_high=False so it is ONLY in _high_volts_min, NOT in _high_intervals!
+    bc = _R32Board(volts=53.76, clamp=58.0, trip=20.0)
+    mc = pb.Monitor(
+        bc, pb.PowerSource.BENCH, lambda: bc.now, LIMITS.battery_timeout, overcurrent=20.0,
+        answered=False, state_file=tmp_path / "r33-pb16-cont", verify_every=None,
+    )
+    bc.now = 0.05
+    bc.emit_be(48.00)  # 491.7 V latching OOR
+    mc.poll()
+    bc.now = 0.10
+    bc.emit(51.20)  # alias opening sample (swap 0.20 V <= 70 V) -> _high_volts_min=51.20, NOT in _high_intervals
+    mc.poll()
+    for k in range(1, 17):  # 0.15..0.90 s continuous 53.76 V (alias, swap 0.21 V) -> 0.80 s continuous
+        bc.now = round(0.10 + k * 0.05, 3)
+        bc.emit(53.76)
+        mc.poll()
+    assert mc._oor_latched_volts == pytest.approx(491.7)
+    assert mc._source_refused is not None and "at least 51.2 V" in mc._source_refused
+    assert "at least 53.8 V" not in mc._source_refused
+
+    # 2b) PB_16 cumulative branch (kills `if True`): 491.7 V -> 0.60 s of 51.20 V -> 48.83 V -> 0.60 s of 53.76 V
+    #     -> 48.83 V -> 0.40 s of 53.76 V (hits 1.60 s cumulative duty with _high_volts_min=53.76, min(intervals)=51.20)
+    bd = _R32Board(volts=53.76, clamp=58.0, trip=20.0)
+    md = pb.Monitor(
+        bd, pb.PowerSource.BENCH, lambda: bd.now, LIMITS.battery_timeout, overcurrent=20.0,
+        answered=False, state_file=tmp_path / "r33-pb16-cum", verify_every=None,
+    )
+    bd.now = 0.05
+    bd.emit_be(48.00)
+    md.poll()
+    seq = (
+        [(round(0.10 + i * 0.05, 3), 51.20) for i in range(13)]  # 0.10..0.70 (0.60 s)
+        + [(0.75, 48.83)]  # > 48.5 V alias: resets _high_volts_since, keeps _high_intervals
+        + [(round(0.80 + i * 0.05, 3), 53.76) for i in range(13)]  # 0.80..1.40 (0.60 s -> 1.20 s)
+        + [(1.45, 48.83)]
+        + [(round(1.50 + i * 0.05, 3), 53.76) for i in range(9)]  # 1.50..1.90 (0.40 s -> 1.60 s duty)
+    )
+    for ts, v in seq:
+        bd.now = ts
+        bd.emit(v)
+        md.poll()
+    assert md._oor_latched_volts == pytest.approx(491.7)
+    assert md._source_refused is not None and "at least 51.2 V" in md._source_refused
+    assert "at least 53.8 V" not in md._source_refused
+
+    # 3) PB_28 + PB_24: post-refusal BENCH with _setup_owed=True (BusError on setup retry):
+    #    - 0.0 V non-latching OOR -> 0.80 s of 48.0 V (with a 49.2 V braking bump inside) MUST recover
+    #      _confirm_oor_volts=None (kills PB_28) AND keep _confirm_low_since=None throughout (kills PB_24)!
+    from lowlevel.bus import BusError
+
+    class _FailOnceSetupBoard(_R32Board):
+        def __init__(self) -> None:
+            super().__init__(volts=48.0, clamp=48.0, trip=20.0)
+            self.fail_writes = False
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.fail_writes and (frame.can_id >> 24) == pb.Type.WRITE_PARAM:
+                raise BusError("ENOBUFS")
+            super().send(frame)
+
+    bp = _FailOnceSetupBoard()
+    mp = pb.Monitor(
+        bp, pb.PowerSource.BENCH, lambda: bp.now, LIMITS.battery_timeout, overcurrent=20.0,
+        answered=True, state_file=tmp_path / "r33-pb28-24", verify_every=None,
+    )
+    bp.now = 0.0
+    bp.emit(48.0)  # proves <H
+    mp.poll()
+    bp.fail_writes = True
+    for k in range(1, 18):  # 0.05..0.85 s of 50.2 V -> sustained bench refusal, BusError leaves _setup_owed=True!
+        bp.now = round(k * 0.05, 3)
+        bp.emit(50.2)
+        mp.poll()
+    assert mp._source_refused is not None and mp._setup_owed is True and mp._confirm_low_since is None
+    # Straight 48.0 V with no OOR still keeps _confirm_low_since=None (PB_24)
+    bp.now = 0.90
+    bp.emit(48.0)
+    mp.poll()
+    assert mp._setup_owed is True and mp._confirm_low_since is None
+    # Non-latching 0.0 V OOR -> 0.80 s of in-range frames (with 49.2 V bump at 1.35 s) recovers cleanly!
+    bp.now = 0.95
+    bp.emit_raw(b"\x00\x00")
+    mp.poll()
+    assert mp._confirm_oor_volts == pytest.approx(0.0) and mp._setup_owed is True
+    for k in range(1, 18):  # 1.00..1.80 s
+        bp.now = round(0.95 + k * 0.05, 3)
+        bp.emit(49.2 if bp.now == 1.35 else 48.0)
+        mp.poll()
+        assert mp._confirm_low_since is None  # kills PB_24
+    assert mp._confirm_oor_volts is None and "voltage_untrusted_reason" not in mp.report()  # kills PB_28
+
+    # 3b) PACK with _setup_owed=True (BusError on setup retry, _source_refused=None): non-latching 0.0 V OOR
+    #     recovers in 0.80 s of 48.0 V (kills dropping `self.source is PowerSource.PACK` in oor_recovering_in_range!)
+    bpk = _FailOnceSetupBoard()
+    bpk.fail_writes = True
+    mpk = pb.Monitor(
+        bpk, pb.PowerSource.PACK, lambda: bpk.now, LIMITS.battery_timeout, overcurrent=40.0,
+        answered=False, state_file=tmp_path / "r33-pack-owed-oor", verify_every=None,
+    )
+    bpk.now = 0.05
+    bpk.emit(48.0)  # proves <H, BusError keeps _setup_owed=True and _source_refused=None
+    mpk.poll()
+    assert mpk._setup_owed is True and mpk._source_refused is None
+    bpk.now = 0.10
+    bpk.emit_raw(b"\x00\x00")  # non-latching 0.0 V OOR
+    mpk.poll()
+    assert mpk._confirm_oor_volts == pytest.approx(0.0)
+    for k in range(1, 18):  # 0.15..0.95 s of 48.0 V while BusError keeps _setup_owed=True
+        bpk.now = round(0.10 + k * 0.05, 3)
+        bpk.emit(48.0)
+        mpk.poll()
+    assert mpk._setup_owed is True and mpk._source_refused is None
+    assert mpk._confirm_oor_volts is None and "voltage_untrusted_reason" not in mpk.report()
+
+    # 4) CARBON-R32-4: Monitor._reset_for_board_restart() immediately clears _latched_raw_volts=None
+    for clear_reads in (True, False):
+        br = _R32Board(volts=48.0, clamp=50.4, trip=40.0)
+        mr = pb.Monitor(
+            br, pb.PowerSource.PACK, lambda b=br: b.now, LIMITS.battery_timeout, overcurrent=40.0,
+            answered=True, state_file=tmp_path / f"r33-reset-raw-{clear_reads}", verify_every=None,
+        )
+        for k in range(1, 18):  # 0.05..0.85 s of 491.7 V latches session
+            br.now = round(k * 0.05, 3)
+            br.emit_be(48.00)
+            mr.poll()
+        br.now = 0.90
+        br.emit(38.45)
+        mr.poll()
+        assert mr._oor_latched_volts == pytest.approx(491.7) and mr._latched_raw_volts == pytest.approx(38.45)
+        mr._reset_for_board_restart(clear_verify_reads=clear_reads)
+        assert mr._oor_latched_volts is None and mr._latched_raw_volts is None
+
+    # 5) power_on() strict `is True` on stops_released.volts_order_verified, explicit override, and second-check drop
+    class _Checker:
+        def __init__(self, values: list[object]) -> None:
+            self._values = list(values)
+            self.volts_order_verified: object = False
+
+        def __call__(self) -> bool:
+            self.volts_order_verified = self._values.pop(0) if len(self._values) > 1 else self._values[0]
+            return True
+
+    for truthy_non_bool in (1, "true"):
+        bt = _R32Board(volts=46.23)
+        with pytest.raises(pb.PackLow, match="VOLTS_ORDER"):
+            pb.power_on(bt, lambda b=bt: b.now, bt.sleep, stops_released=_Checker([truthy_non_bool]))
+        assert [f for f in bt.tx if (f.can_id >> 24) == pb.Type.CONTROL] == []
+
+    # Explicit volts_order_verified=False overrides stops_released.volts_order_verified=True
+    bo = _R32Board(volts=46.23)
+    with pytest.raises(pb.PackLow, match="VOLTS_ORDER"):
+        pb.power_on(
+            bo, lambda: bo.now, bo.sleep, stops_released=_Checker([True]), volts_order_verified=False
+        )
+    assert [f for f in bo.tx if (f.can_id >> 24) == pb.Type.CONTROL] == []
+
+    # Proof lost between first and second stops_released() call during read_status() MUST refuse 46.23 V
+    bd2 = _R32Board(volts=46.23)
+    with pytest.raises(pb.PackLow, match="VOLTS_ORDER"):
+        pb.power_on(bd2, lambda: bd2.now, bd2.sleep, stops_released=_Checker([True, False]))
+    assert [f for f in bd2.tx if (f.can_id >> 24) == pb.Type.CONTROL] == []
+
+    # Session proof True on both checks admits 46.23 V while VOLTS_ORDER_VERIFIED is False
+    bp_ok = _R32Board(volts=46.23)
+    pb.power_on(bp_ok, lambda: bp_ok.now, bp_ok.sleep, stops_released=_Checker([True, True]))
+    assert len([f for f in bp_ok.tx if (f.can_id >> 24) == pb.Type.CONTROL]) == 1
+
+    # Public swapped_low_voltage helper parity check
+    assert pb.swapped_low_voltage(46.23) == pytest.approx(38.58)
+    assert pb.swapped_low_voltage(48.83) is None
+
 
 
 

@@ -2496,5 +2496,97 @@ def test_r32_saferobot_reset_latched_cut_bounds_and_wording(monkeypatch: pytest.
         assert "which could be a byte-swapped" not in msg_sym
 
 
+def test_r33_safety_order_unproven_reset_latched_raw_type_and_exact_thresholds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R33 NEON-R32-2, NEON-R32-3 (SF_17), CARBON-R32-3 (SF_18..21), CARBON-R32-4:
+    - SafeRobot.reset() only blames VOLTS_ORDER on latched battery_cut when order_unproven is True.
+    - SafeRobot._board_untrusted() rejects non-numeric/bool latched_raw_volts and accepts int/float cleanly.
+    - Exact inclusive 40.80 V and 43.20 V boundaries are pinned across _fault(), blocked(), and battery_cut_due()."""
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    # 1) NEON-R32-2 / CARBON-R32-4: SafeRobot.reset() honors order_unproven=False without blaming VOLTS_ORDER
+    sim = SimRobot(body=STAND)
+    rep: dict[str, object] = {"voltage_untrusted": True, "volts_order_unproven": False}
+    volts = [46.23]
+    monkeypatch.setattr(sim, "battery", lambda: BatteryReading(volts[0], sim.now()))
+    monkeypatch.setattr(sim, "motor_power", lambda: MotorPowerReading(True, sim.now()))
+    monkeypatch.setattr(sim, "board_report", lambda: dict(rep))
+    safe = SafeRobot(sim, LIMITS)
+    safe.supervisor.battery_cut = "latched battery cut"
+
+    for alias_v in (46.23, 48.83):
+        volts[0] = alias_v
+        msg = safe.reset()
+        assert msg is not None and "but voltage telemetry is currently untrusted" in msg
+        assert "VOLTS_ORDER" not in msg and "byte-swapped" not in msg and "alias band" not in msg
+
+    # Control: with volts_order_unproven=True, alias readings blame VOLTS_ORDER while non-alias 48.00 V falls through
+    rep["volts_order_unproven"] = True
+    volts[0] = 46.23
+    msg_unp = safe.reset()
+    assert msg_unp is not None and "VOLTS_ORDER" in msg_unp and "38.6 V" in msg_unp
+    volts[0] = 48.00
+    msg_non = safe.reset()
+    assert msg_non is not None and "but voltage telemetry is currently untrusted" in msg_non
+    assert "VOLTS_ORDER" not in msg_non
+
+    # 2) SF_17: SafeRobot._board_untrusted() latched_raw_volts type guard (rejects str/bool, accepts int/float)
+    for bad_raw in ("38.0", True, False, None, [38.0]):
+        untrusted, reason, unproven, raw = SafeRobot._board_untrusted(
+            {"voltage_untrusted": True, "latched_raw_volts": bad_raw}
+        )
+        assert untrusted is True and reason is None and unproven is True and raw is None
+    assert SafeRobot._board_untrusted({"voltage_untrusted": True, "latched_raw_volts": 38})[3] == 38.0
+    assert isinstance(SafeRobot._board_untrusted({"voltage_untrusted": True, "latched_raw_volts": 38})[3], float)
+    assert SafeRobot._board_untrusted({"voltage_untrusted": True, "latched_raw_volts": 38.5})[3] == 38.5
+    # End-to-end SafeRobot.command() with malformed latched_raw_volts never crashes battery_cut_due()
+    for bad_raw in ("38.0", True):
+        rep.clear()
+        rep.update({"voltage_untrusted": True, "volts_order_unproven": True, "latched_raw_volts": bad_raw})
+        volts[0] = 491.7
+        safe.read()
+        safe.command(None)
+
+    # 3) CARBON-R32-3 (SF_18..SF_21): exact inclusive 40.80 V (0x0FF0) and 43.20 V (0x10E0) thresholds
+    states = {j.name: JointState(0.0, 0.0, 0.0, 25.0, True, (), 1.0) for j in STAND.joints}
+    sup = Supervisor(LIMITS, STAND.joints)
+
+    # SF_18: Supervisor._fault() allows exact 40.80 V, trips at 40.79 V
+    assert sup._fault(1.0, 1.0, states, None, False, False, BatteryReading(40.80, 1.0)) is None
+    assert sup._fault(
+        1.0, 1.0, states, None, False, False, BatteryReading(40.80, 1.0), voltage_untrusted=True
+    ) is None
+    f_low = sup._fault(1.0, 1.0, states, None, False, False, BatteryReading(40.79, 1.0))
+    assert f_low is not None and "40.8 V" in f_low
+
+    # SF_19: Supervisor.blocked() allows exact 43.20 V, refuses at 43.19 V
+    assert sup.blocked(BatteryReading(43.20, 1.0)) is None
+    assert sup.blocked(BatteryReading(43.20, 1.0), voltage_untrusted=True) is None
+    b_low = sup.blocked(BatteryReading(43.19, 1.0))
+    assert b_low is not None and "43.2 V" in b_low
+
+    # SF_20: Supervisor.battery_cut_due() clears latched battery_cut at exact 43.20 V, holds at 43.19 V
+    sup_clear = Supervisor(LIMITS)
+    sup_clear.battery_cut = "latched"
+    sup_clear._low_since = 0.0
+    assert not sup_clear.battery_cut_due(10.0, BatteryReading(43.19, 10.0), voltage_untrusted=False)
+    assert sup_clear.battery_cut == "latched" and sup_clear._low_since == 0.0
+    assert not sup_clear.battery_cut_due(11.0, BatteryReading(43.20, 11.0), voltage_untrusted=False)
+    assert sup_clear.battery_cut is None and sup_clear._low_since is None
+
+    # SF_21: Supervisor.battery_cut_due() does NOT start countdown at exact 40.80 V, starts & cuts at 40.79 V
+    sup_trip = Supervisor(LIMITS)
+    assert not sup_trip.battery_cut_due(0.0, BatteryReading(40.80, 0.0), voltage_untrusted=False)
+    assert not sup_trip.battery_cut_due(65.0, BatteryReading(40.80, 65.0), voltage_untrusted=False)
+    assert sup_trip._low_since is None and sup_trip.battery_cut is None
+    assert not sup_trip.battery_cut_due(100.0, BatteryReading(40.79, 100.0), voltage_untrusted=False)
+    assert sup_trip._low_since == 100.0
+    assert sup_trip.battery_cut_due(160.0, BatteryReading(40.79, 160.0), voltage_untrusted=False)
+    assert sup_trip.battery_cut is not None
+
+
+
 
 

@@ -75,6 +75,8 @@ def test_c2_records_the_voltage_byte_order_from_the_raw_log() -> None:
     sw_text = (BUILD.parent / "software.md").read_text()
     assert "VOLTS_ORDER_VERIFIED" in sw_text and "voltage_untrusted" in sw_text and "0.8 s" in sw_text
     assert "22 narrow bands" in sw_text and "such as" in sw_text
+    assert "shares that session proof" in row and "single status snapshot" in row
+    assert "shares a running daemon's session proof" in sw_text and "single snapshot" in sw_text
 
 
 def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
