@@ -37,10 +37,15 @@ def _dowelled_order_2_parts() -> dict[str, float]:
 
 
 def test_the_arm_dowel_parts_are_found() -> None:
+    from cad import c3
+
     assert set(_dowelled_order_2_parts()) == {"A02", "A11"}
-    assert set(_dowelled_parts()) == {
-        "A02", "A11", "W06", "W03", "W04", "W07", "L01", "L02", "L05", "L06", "L12", "L13", "L14"
+    expected = {
+        "A02", "A11", "W06", "W03", "W04", "W07", "L01", "L02", "L05", "L06", "L12", "L13", "L14",
     }
+    if c3.CONFIG.locate_hip_pitch != c3.CONFIG.locate_knee:
+        expected.add("L16")
+    assert set(_dowelled_parts()) == expected
 
 
 def _brep_pin_circle_counts(part, diameter: float) -> tuple[int, int]:
@@ -251,9 +256,12 @@ def test_two_dowels_locate_and_the_third_hole_is_free(part_id: str) -> None:
 
 
 def test_every_stopping_inside_output_adapter_uses_located_dowels() -> None:
-    """CARBON-2 & OPUS-R12-1: output adapters whose dowels stop inside the adapter (carrying zero dowel torque to the
-    driven part: A11) use locate=True (dowel_located=True, 2 dowels per side); torque-carrying through-dowelled
-    adapters and outer driven parts (L13+L14, W06+W03/W04/W07) use 3-pin dowel_located=False."""
+    """CARBON-2, OPUS-R12-1, OPUS-R17-1 & CARBON-R17-1: output adapters whose dowels stop inside the adapter (carrying
+    zero dowel torque to the driven part: A11) use locate=True (dowel_located=True, 2 dowels per side); torque-carrying
+    through-dowelled RS00 adapters and outer driven parts (L13+L14, W06+W03/W04/W07) follow `cad.c3.CONFIG.locate_rs00`
+    and always declare `dowel_torque=True`."""
+    from cad import c3
+
     everything = assembly.everything()
     parts = {p.id: p for p in everything.parts}
     stopping = [
@@ -268,7 +276,11 @@ def test_every_stopping_inside_output_adapter_uses_located_dowels() -> None:
             assert per_side == 2, f"CARBON-2: {pid} expected 2 dowels per side (located), got {per_side}"
     assert found_ids == {"A11"}
     for pid in ("L13", "L14", "W06", "W03", "W04", "W07"):
-        assert parts[pid].dowel_located is False, f"OPUS-R12-1: {pid} must use 3-pin torque dowels (dowel_located=False)"
+        assert parts[pid].dowel_located is c3.CONFIG.locate_rs00, (
+            f"OPUS-R17-1: {pid} dowel_located ({parts[pid].dowel_located!r}) disagrees with "
+            f"cad.c3.CONFIG.locate_rs00 ({c3.CONFIG.locate_rs00!r})"
+        )
+        assert parts[pid].dowel_torque is True, f"OPUS-R12-1: {pid} must carry torque via through-dowels"
 
 
 def test_each_arm_output_takes_two_dowels() -> None:
@@ -600,7 +612,7 @@ def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
     and verify L16 pricing, docs, and stale STEP/PNG pruning when toggling L16 back off."""
     import yaml
 
-    from cad import arm, bench, check, head, leg, stand, torso, wheels
+    from cad import arm, bench, c3, check, head, leg, stand, torso, wheels
     from tests.test_part_files import _verify_step_reamed_and_dowel_bores
     from tools import bom
 
@@ -664,9 +676,23 @@ def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
         monkeypatch.setattr(export, "OUT", out_dir)
         monkeypatch.setattr(assembly, "everything", lambda: full_asm)
         monkeypatch.setattr(assembly, "robot", lambda: robot_asm)
+        monkeypatch.setattr(
+            c3,
+            "CONFIG",
+            c3.C3Locate(
+                locate_hip_pitch=locate_hip_pitch,
+                locate_knee=locate_knee,
+                locate_ankle_pitch=locate_ankle_pitch,
+                locate_rs00=locate_rs00,
+            ),
+        )
         monkeypatch.setattr(bom, "PARTS_CSV", out_dir / "parts.csv")
         monkeypatch.setattr(bom, "COMPONENTS_CSV", out_dir / "components.csv")
         monkeypatch.setattr(bom, "FASTENERS_CSV", out_dir / "fasteners.csv")
+
+        # CARBON-R17-1: baseline dowel-set and RS00-invariant tests stay green under active C3 flags.
+        test_the_arm_dowel_parts_are_found()
+        test_every_stopping_inside_output_adapter_uses_located_dowels()
 
         export.write_part_files(drawings=False)
 
@@ -715,3 +741,99 @@ def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
             assert not (shared_out / "step" / "L16_R.step").exists()
             assert not (shared_out / "drawings" / "L16.pdf").exists()
             assert not (shared_out / "drawings" / "L16.png").exists()
+
+
+def test_r18_c3_single_source_config_propagates_to_all_leg_and_wheel_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R17-1 & CARBON-R17-1:
+    1. `cad/c3.py` (`CONFIG = C3Locate(...)`) is the single source of truth for all six C3 `locate_*` flags;
+       no builder in `cad/leg.py` or `cad/wheels.py` carries a dead `= False` default.
+    2. Patching `cad.c3.CONFIG` directly propagates through `assembly.everything()`, `assembly.robot()`,
+       `assembly.lower_modules()`, and inner section builders (`leg.hip_yaw_link()`, `leg.hip_roll_link()`,
+       `leg.shin()`, `leg.foot()`, `wheels.build()`) — keeping L13/L14 and W06/W03/W04/W07 strictly locked
+       together on `locate_rs00=True` and switching every 4 mm joint's exact parts.
+    3. `docs/build.md` points C3 at `cad/c3.py` (with zero dead `cad/leg.py:foot` / `cad/wheels.py:build`
+       pointers) and instructs rerunning section 1's full generator chain including `tools.fixtures` and
+       `tools.renders`."""
+    import inspect
+
+    from cad import c3, leg, wheels
+
+    # 1. Fail-closed bool validation on C3Locate and c3.resolve, and zero dead False defaults in leg/wheels.
+    for bad in (1, 0, "true", None):
+        with pytest.raises(ValueError):
+            c3.C3Locate(locate_rs00=bad)  # type: ignore[arg-type]
+        if bad is not None:
+            with pytest.raises(ValueError):
+                c3.resolve("locate_rs00", bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown C3 locate flag"):
+        c3.resolve("locate_bogus", None)
+
+    for fn in (leg.hip_yaw_link, leg.hip_roll_link, leg.shin, leg.foot, leg.build, wheels.build, wheels.hub):
+        sig = inspect.signature(fn)
+        for pname, param in sig.parameters.items():
+            if pname == "locate" or pname.startswith("locate_"):
+                assert param.default is None, (
+                    f"OPUS-R17-1: {fn.__module__}.{fn.__name__}({pname}={param.default!r}) has a dead non-None default"
+                )
+    assert inspect.signature(wheels._disc).parameters["locate"].default is inspect.Parameter.empty
+
+    # 2. Docs point exclusively at cad/c3.py and the full section-1 generator chain (including tools.fixtures & renders).
+    build_md = (export.REPO / "docs" / "build.md").read_text()
+    assert "cad/leg.py:foot" not in build_md
+    assert "cad/wheels.py:build" not in build_md
+    assert "cad/leg.py` (`hip_yaw_link`" not in build_md
+    assert build_md.count("cad/c3.py") >= 4
+    c3_row = next(line for line in build_md.splitlines() if line.startswith("| C3 |"))
+    for token in ("cad/c3.py", "C3Locate", "tools.fixtures", "tools.renders", "TK1_REQUIRE_CAD=1 uv run pytest"):
+        assert token in c3_row, f"CARBON-R17-1/OPUS-R17-1: C3 row missing {token!r}"
+    sec4 = build_md.split("## 4. Hardware standards")[1].split("## 5. ")[0]
+    for token in ("cad/c3.py", "C3Locate", "tools.fixtures", "tools.renders", "TK1_REQUIRE_CAD=1 uv run pytest"):
+        assert token in sec4, f"CARBON-R17-1/OPUS-R17-1: section 4 missing {token!r}"
+
+    # 3. Default baseline C3Locate has every flag False and matches fresh leg.foot() / wheels.build().
+    assert c3.CONFIG == c3.C3Locate()
+    assert all(p.dowel_located is False for p in leg.foot().parts if p.id in ("L13", "L14"))
+    assert all(p.dowel_located is False for p in wheels.build().parts if p.id in ("W06", "W03", "W04", "W07"))
+
+    # 4. Patching c3.CONFIG.locate_rs00=True flips BOTH L13/L14 AND W06/W03/W04/W07 through assembly.everything()!
+    monkeypatch.setattr(c3, "CONFIG", c3.C3Locate(locate_rs00=True))
+    rs00_all = assembly.everything()
+    rs00_parts = {p.id: p for p in rs00_all.parts}
+    for pid in ("L13", "L14", "W06", "W03", "W04", "W07"):
+        assert rs00_parts[pid].dowel_located is True and rs00_parts[pid].dowel_torque is True, pid
+    # Inner builders called with no args also follow c3.CONFIG.
+    assert {p.id: p.dowel_located for p in leg.foot().parts if p.dowel_fit} == {"L13": True, "L14": True}
+    assert {p.id: p.dowel_located for p in wheels.build().parts if p.dowel_fit} == {
+        "W06": True, "W03": True, "W04": True, "W07": True,
+    }
+    l13_dowel = next(f for f in rs00_all.fasteners if f.use.startswith("L13 and L14") and "dowel" in f.spec)
+    w06_dowel = next(f for f in rs00_all.fasteners if f.use.startswith("W06 and wheel discs") and "dowel" in f.spec)
+    assert l13_dowel.count == 2 and w06_dowel.count == 4
+    test_the_arm_dowel_parts_are_found()
+    test_every_stopping_inside_output_adapter_uses_located_dowels()
+
+    # 5. Each individual 4 mm flag in c3.CONFIG propagates through assembly.robot() / assembly.everything() and inner builders!
+    expected_4mm = [
+        ("locate_hip_yaw", {"L01": True}, leg.hip_yaw_link),
+        ("locate_hip_roll", {"L02": (False, True)}, leg.hip_roll_link),
+        ("locate_hip_pitch", {"L02": (True, False), "L05": True, "L16": False}, leg.hip_roll_link),
+        ("locate_knee", {"L06": (True, False), "L05": False, "L16": True}, leg.shin),
+        ("locate_ankle_pitch", {"L06": (False, True), "L12": True}, leg.shin),
+    ]
+    for flag_name, want_map, inner_fn in expected_4mm:
+        monkeypatch.setattr(c3, "CONFIG", c3.C3Locate(**{flag_name: True}))
+        asm_all = assembly.everything()
+        by_id = {p.id: p for p in asm_all.parts}
+        for pid, want_loc in want_map.items():
+            assert pid in by_id, (flag_name, pid)
+            assert by_id[pid].dowel_located == want_loc, (flag_name, pid, by_id[pid].dowel_located, want_loc)
+        inner_by_id = {p.id: p for p in inner_fn().parts}
+        for pid, want_loc in want_map.items():
+            if pid in inner_by_id:
+                assert inner_by_id[pid].dowel_located == want_loc, (flag_name, inner_fn.__name__, pid)
+        if flag_name == "locate_knee":
+            assert "L16" in inner_by_id and inner_by_id["L16"].dowel_located is True
+        test_the_arm_dowel_parts_are_found()
+        test_every_stopping_inside_output_adapter_uses_located_dowels()

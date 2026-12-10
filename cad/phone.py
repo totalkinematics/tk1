@@ -40,6 +40,8 @@ USB_CABLE_LEN = 30.0
 """Outward USB-C plug + cable-bend keep-out beyond the phone's +Y end (through H04's slot), mm (CARBON-R4-4)."""
 CLIP = 4.0
 """End clip thickness, mm."""
+MJF_TOL = 0.15
+"""+-mm dimensional tolerance on MJF PA12 end clip H04 (same tolerance band as cad/head.py YOKE_MJF_TOL)."""
 INSERT_DEPTH = 6.0
 """Thread depth of the heat-set insert holes in the frame, mm."""
 
@@ -139,10 +141,11 @@ def phone() -> Component:
     )
 
 
-H04_CLIP_TORQUE = 0.4
-"""Upper-bound N·m for H04's two M3x8 screws into H02's M3x4 brass heat-set inserts in MJF PA12 (snug with the L-key's
-short arm, <= 0.4 N·m, no Loctite: cured Loctite 243 breakaway exceeds an M3x4 insert's torque-out in PA12;
-CARBON-R11-1)."""
+H04_CLIP_TORQUE = 0.35
+"""Upper-bound N·m for H04's two M3x8 screws on DIN 125 M3 washers into H02's M3x4 brass heat-set inserts in MJF PA12
+(snug with the L-key's short arm, <= 0.35 N·m, no Loctite: keeps PA12 bearing stress at 19.8 MPa dry <= 25 MPa /
+28.3 MPa at K = 0.14 <= 30 MPa and prevents cured Loctite 243 breakaway from spinning the M3x4 insert out of PA12;
+CARBON-R11-1, OPUS-R17-2)."""
 FASTENERS = [
     Fastener(
         "M3 x 4 mm brass heat-set insert",
@@ -153,7 +156,7 @@ FASTENERS = [
         threadlocker="none",
     ),
     Fastener(
-        b.socket_head("M3", CLIP, INSERT_DEPTH),
+        b.socket_head("M3", CLIP, INSERT_DEPTH, stack_tol=MJF_TOL, require_washer=True),
         2,
         "H04 to H02",
         sided=False,

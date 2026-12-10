@@ -146,6 +146,16 @@ class Part:
             raise ValueError(
                 f"{self.id}: Part.tolerance_tier must be one of {_VALID_TOLERANCE_TIERS}, got {self.tolerance_tier!r}"
             )
+        if self.tolerance_tier and self.process != "cnc":
+            raise ValueError(
+                f"{self.id}: Part.tolerance_tier {self.tolerance_tier!r} is only valid on CNC parts "
+                f"(got process={self.process!r})"
+            )
+        if self.dowel_fit and self.tolerance_tier not in ("", "±0.02 mm"):
+            raise ValueError(
+                f"{self.id}: dowelled CNC part requires '±0.02 mm' tolerance tier, cannot set "
+                f"tolerance_tier={self.tolerance_tier!r}"
+            )
         if isinstance(self.dowel_located, bool):
             flags = (self.dowel_located,) * len(self.dowel_fit)
         elif (

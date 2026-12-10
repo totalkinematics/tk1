@@ -21,18 +21,22 @@ def _h02_camera_note() -> tuple[str, str]:
     """The note H02 carries about the RealSense, as the CAD writes it, and what it must say."""
     from cad import head
 
-    size = re.fullmatch(r"ISO 4762 (M\d+x\d+) socket head, 12\.9", head.D435I_SCREW).group(1)
-    assert head.D435I_SCREW.washers == 0
+    size = re.fullmatch(
+        r"ISO 4762 (M\d+x\d+) socket head, 12\.9, on a DIN 125 washer, sorted to \d+\.0 mm or longer",
+        head.D435I_SCREW,
+    ).group(1)
+    assert head.D435I_SCREW.washers == 1
     built = head.head()
     count = next(f.count for f in built.fasteners if f.spec == head.D435I_SCREW and f.use == "RealSense D435i to H02")
     shell = next(part for part in built.parts if part.id == "H02")
     (note,) = (n for n in shell.notes if "RealSense" in n)
-    return note, f"onto {'two' if count == 2 else count} {size} screws (bare, no washers"
+    return note, f"onto {'two' if count == 2 else count} {size} screws (each on {head.D435I_SCREW.washer_label}, sorted"
 
 
 def test_h02s_note_names_the_screws_and_washers_the_cad_computes() -> None:
-    """CARBON-R4-3: H02 prints D435I_RIB = 4.1 mm (3.6 mm net under the 0.5 mm pocket) so bare M3x6 screws fit with
-    zero loose internal washers and stay inside Intel's 3 mm insertion limit."""
+    """CARBON-R4-3 & OPUS-R17-2: H02 prints D435I_RIB = 3.7 mm (3.2 mm net under the 0.5 mm pocket) under a single
+    0.5 mm DIN 125 M3 washer so caliper-sorted M3x6 screws (>= 6.0 mm) stay inside Intel's 3 mm insertion limit
+    while holding MJF PA12 bearing stress within 25/30 MPa."""
     note, wanted = _h02_camera_note()
     assert wanted in note, note
     assert "three DIN 125 washers" not in note, note

@@ -940,6 +940,8 @@ def test_part_invariants_and_plug_bores_count_validation() -> None:
         lambda: Part("Z06", "test", "base", plate, "5052-H32", "cnc", count=True),  # type: ignore[arg-type]
         lambda: Part("Z07", "test", "base", plate, "5052-H32", "cnc", dowel_torque=True),
         lambda: Part("Z08", "test", "base", plate, "5052-H32", "cnc", dowel_fit=(3.0,), dowel_located=False, dowel_torque=False),
+        lambda: Part("Z09A", "test", "base", plate, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False, tolerance_tier="±0.05 mm"),
+        lambda: Part("Z09B", "test", "base", plate, "6061-T6", "laser", tolerance_tier="±0.05 mm"),
     ):
         with pytest.raises(ValueError):
             bad_ctor()

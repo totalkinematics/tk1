@@ -44,6 +44,7 @@ _JOB_PREFIXES: dict[str, tuple[str, ...]] = {
 }
 _COMMON_SOURCES: tuple[str, ...] = (
     "cad/assembly.py",
+    "cad/c3.py",
     "cad/lib/build.py",
     "cad/lib/hardware.py",
     "cad/lib/part.py",

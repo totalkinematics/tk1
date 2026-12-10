@@ -10,7 +10,7 @@ from functools import lru_cache
 import cadquery as cq
 import numpy as np
 
-from cad import arm, bench, head, leg, stand, torso, wheels
+from cad import arm, bench, c3, head, leg, stand, torso, wheels
 from cad.lib import build as b
 from cad.lib.fastener_mass import unit_mass
 from cad.lib.part import Assembly, Component, Fastener, Part, mirrored
@@ -40,11 +40,32 @@ def _ordered(built: Assembly, module: object) -> Assembly:
 
 
 @lru_cache(maxsize=1)
-def robot() -> Assembly:
+def _robot(cfg: c3.C3Locate) -> Assembly:
     out = Assembly()
-    for section in (leg, torso, arm, head):
+    out.extend(
+        _ordered(
+            leg.build(
+                locate_hip_yaw=cfg.locate_hip_yaw,
+                locate_hip_roll=cfg.locate_hip_roll,
+                locate_hip_pitch=cfg.locate_hip_pitch,
+                locate_knee=cfg.locate_knee,
+                locate_ankle_pitch=cfg.locate_ankle_pitch,
+                locate_rs00=cfg.locate_rs00,
+            ),
+            leg,
+        )
+    )
+    for section in (torso, arm, head):
         out.extend(_ordered(section.build(), section))
     return out
+
+
+def robot() -> Assembly:
+    return _robot(c3.CONFIG)
+
+
+robot.cache_clear = _robot.cache_clear  # type: ignore[attr-defined]
+robot.cache_info = _robot.cache_info  # type: ignore[attr-defined]
 
 
 @lru_cache(maxsize=1)
@@ -66,9 +87,21 @@ def top() -> Assembly:
 
 
 @lru_cache(maxsize=1)
+def _lower_modules(cfg: c3.C3Locate) -> dict[str, Assembly]:
+    """Lower modules other than the legs, each built in the base frame so it meets the top module at the waist."""
+    return {
+        "stand": _ordered(stand.build(), stand),
+        "wheels": _ordered(wheels.build(locate_rs00=cfg.locate_rs00), wheels),
+    }
+
+
 def lower_modules() -> dict[str, Assembly]:
     """Lower modules other than the legs, each built in the base frame so it meets the top module at the waist."""
-    return {"stand": _ordered(stand.build(), stand), "wheels": _ordered(wheels.build(), wheels)}
+    return _lower_modules(c3.CONFIG)
+
+
+lower_modules.cache_clear = _lower_modules.cache_clear  # type: ignore[attr-defined]
+lower_modules.cache_info = _lower_modules.cache_info  # type: ignore[attr-defined]
 
 
 def everything() -> Assembly:

@@ -1430,11 +1430,32 @@ def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
 D435I_MOUNT = ("M3", 3.0)
 """The RealSense D435i's two rear mounting points: their thread, and the most a screw may enter, mm. "2X M3 MOUNTING
 POINTS, MAX INSERTION DEPTH 3MM": RealSense D400 series datasheet, document 337029-017, revision 023 (March 2026),
-Figure 10-9 on page 139, whose note gives 0.4 N.m for both. H02 prints a 4.1 mm rib (3.6 mm under the 0.5 mm pocket)
-so bare M3x6 socket heads insert 2.4 mm nominal, <=2.79 mm worst-case (+js15 + MJF) and retain >=2.0 full pitches
-past the 2P chamfer with zero loose internal washers (CARBON-R4-3). tests/test_review_r4_leftovers.py holds it."""
-D435I_TORQUE = 0.4
-"""N.m for the D435i's two M3 screws: the same figure's note. docs/build.md's head section states it."""
+Figure 10-9 on page 139, whose note gives 0.4 N.m max for an aluminum bracket. H02 prints a 3.7 mm MJF PA12 rib
+(3.2 mm net under the 0.5 mm pocket) under a 0.5 mm DIN 125 M3 washer (3.70 ±0.20 mm total stack) so caliper-sorted
+M3x6 socket heads (>= 6.0 mm) insert 2.30 mm nominal, <= 2.74 mm worst-case (+js15 + MJF + washer) and retain
+>= 2.20 full pitches past the 2P chamfer while holding PA12 bearing stress within MJF_PA12_BEARING_ALLOWABLE_*
+(OPUS-R17-2). tests/test_review_r4_leftovers.py holds it."""
+D435I_TORQUE = 0.35
+"""N.m for the D435i's two M3x6 screws on DIN 125 M3 washers over H02's MJF PA12 rib: capped below Intel's 0.4 N.m
+aluminum-bracket max (datasheet 337029-017 rev 023 Fig. 10-9) so PA12 bearing stays at 19.8 MPa (<= 25 MPa dry, K=0.20)
+and 28.3 MPa (<= 30 MPa, K=0.14) while sitting inside the 0.3-1.2 N.m low-range driver (OPUS-R17-2)."""
+PRINT_BEARING_ALLOWABLE_DRY_MPA = 25.0
+"""Sustained compressive bearing allowable (MPa) under steel DIN 125 washers on printed PA6-CF / PETG at dry nominal
+nut factor K = 0.20 (`NUT_FACTOR_CLAMP`), preventing polymer creep and preload relaxation."""
+PRINT_BEARING_ALLOWABLE_STRIP_MPA = 30.0
+"""Upper-bound compressive bearing allowable (MPa) on printed PA6-CF / PETG at conservative low nut factor K = 0.14
+(`NUT_FACTOR_STRIP`)."""
+MJF_PA12_COMPRESSIVE_YIELD_MPA = 50.0
+"""Nominal dry compressive yield strength (MPa) for HP 3D High Reusability PA 12 MJF (HP datasheet 4AA7-1533ENW:
+48 MPa ASTM D638 tensile strength; ISO 604 / ASTM D695 unfilled PA12 compressive yield ~49-53 MPa, ~24-25 MPa at
+2% nominal strain; OPUS-R17-2)."""
+MJF_PA12_BEARING_ALLOWABLE_DRY_MPA = 25.0
+"""Sustained compressive bearing allowable (MPa) on MJF PA12 at dry nominal nut factor K = 0.20 (`NUT_FACTOR_CLAMP`):
+SF >= 2.0 against `MJF_PA12_COMPRESSIVE_YIELD_MPA` (~50 MPa) and at ISO 604's ~25 MPa 2% compressive strain point
+so dry MJF joints do not creep and relax preload (OPUS-R17-2)."""
+MJF_PA12_BEARING_ALLOWABLE_STRIP_MPA = 30.0
+"""Upper-bound compressive bearing allowable (MPa) on MJF PA12 at conservative low nut factor K = 0.14
+(`NUT_FACTOR_STRIP`): SF >= 1.67 against `MJF_PA12_COMPRESSIVE_YIELD_MPA` (~50 MPa; OPUS-R17-2)."""
 NUT_FACTOR_STRIP_SOCKET = 0.14
 """Conservative lower-bound nut factor K for ISO 4762 flat-collar socket-head thread-strip checks (wet Loctite 243 /
 as-received black-oxide 12.9 steel screws into 6061-T6 aluminum; mu ~ 0.091). Because preload F = T / (K * d) increases
@@ -1770,6 +1791,12 @@ def undersize_bores(
         dia = 2.0 * cyl.Radius()
         hit = next((t for t in targets if abs(dia - t) < 0.01), None)
         if hit is None:
+            pre_pilot = next((t for t in targets if abs(dia - (t - stock)) < 0.01), None)
+            if pre_pilot is not None:
+                raise ValueError(
+                    f"undersize_bores: solid already contains a pre-existing pilot-sized bore "
+                    f"(Ø{dia:.3f} mm ≈ {pre_pilot:g} - {stock:g} mm) that collides with undersized {pre_pilot:g} mm pilots"
+                )
             continue
         counts[hit] += 1
         v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
@@ -1919,15 +1946,27 @@ def plug_bores(
                         break
             want = exp[t] if (exp is not None and t in exp) else None
             if want is not None:
-                if round_counts[t] != want or free_counts[t] != want or slot_count != want:
+                if (
+                    round_counts[t] != want
+                    or free_counts[t] != want
+                    or slot_count != want
+                    or len(halves) != 2 * want
+                ):
                     raise ValueError(
-                        f"plug_bores(located=True): for {t:g} mm expected {want} round/{want} slot/{want} free "
-                        f"features, found {round_counts[t]} round/{slot_count} slot/{free_counts[t]} free"
+                        f"plug_bores(located=True): for {t:g} mm expected {want} round/{want} slot "
+                        f"({2 * want} half-arcs)/{want} free features, found {round_counts[t]} round/"
+                        f"{slot_count} slot ({len(halves)} half-arcs)/{free_counts[t]} free"
                     )
-            elif round_counts[t] == 0 or free_counts[t] == 0 or slot_count == 0:
+            elif (
+                round_counts[t] == 0
+                or free_counts[t] != round_counts[t]
+                or slot_count != round_counts[t]
+                or len(halves) != 2 * slot_count
+            ):
                 raise ValueError(
-                    f"plug_bores(located=True): missing located dowel features for {t:g} mm "
-                    f"(found {round_counts[t]} round, {slot_count} slot, {free_counts[t]} free)"
+                    f"plug_bores(located=True): invalid located dowel features for {t:g} mm "
+                    f"(found {round_counts[t]} round, {slot_count} slot ({len(halves)} half-arcs), "
+                    f"{free_counts[t]} free)"
                 )
     else:
         for t in targets:
