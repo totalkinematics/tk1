@@ -42,7 +42,7 @@ import math
 import struct
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -385,6 +385,13 @@ def run_profile(
                         f"(position={state.position!r}, velocity={state.velocity!r}, torque={state.torque!r})"
                     )
                     break
+                hot = overheated(state.temperature)
+                if hot is not None:
+                    stopped = f"{hot} during enable"
+                    break
+                if torque_stop is not None and abs(state.torque) > torque_stop:
+                    stopped = f"measured torque {state.torque:+.1f} N·m passed {torque_stop:g} N·m during enable"
+                    break
                 if state.mode == rs.Mode.RUN:
                     enabled_state = state
             if stopped is not None or enabled_state is not None:
@@ -425,13 +432,17 @@ def run_profile(
                         f"at {elapsed:.2f} s"
                     )
                     break
+                if not math.isfinite(state.temperature):
+                    stopped = f"{overheated(state.temperature)} at {elapsed:.2f} s"
+                    break
                 newest = state
                 if torque_stop is not None and abs(state.torque) > torque_stop:
                     stopped = f"measured torque {state.torque:+.1f} N·m passed {torque_stop:g} N·m at {elapsed:.2f} s"
                     break
             if newest is not None:
                 heard = now()
-                rows.append((elapsed, capped.torque, newest.position, newest.velocity, newest.torque, newest.temperature))
+                if math.isfinite(newest.temperature) and math.isfinite(capped.torque):
+                    rows.append((elapsed, capped.torque, newest.position, newest.velocity, newest.torque, newest.temperature))
                 if stopped is None and newest.mode != rs.Mode.RUN:
                     stopped = f"actuator {motor_id} left RUN mode ({newest.mode.name}) at {elapsed:.2f} s"
                 hot = overheated(newest.temperature)
@@ -733,7 +744,7 @@ def run_guarded(
         raise ValueError(f"seconds must be finite in (0, {MAX_BENCH_SECONDS:g}], not {seconds!r}")
     seconds = sec_val
     if span is not None:
-        if isinstance(span, (str, bytes)) or len(span) != 2:
+        if isinstance(span, (str, bytes)) or not isinstance(span, Sequence) or len(span) != 2:
             raise ValueError(f"span must be a 2-tuple (low, high), not {span!r}")
         lo_s = _finite_float(span[0], "span[0]")
         hi_s = _finite_float(span[1], "span[1]")
@@ -744,8 +755,8 @@ def run_guarded(
     joint, actuator, sign = guard.joint, guard.joint.actuator, guard.joint.sign
     motor_id = joint.can_id
 
-    def poll() -> tuple[rs.Feedback | None, tuple[str, ...]]:
-        newest = None
+    def poll_all() -> tuple[list[rs.Feedback], tuple[str, ...]]:
+        frames: list[rs.Feedback] = []
         faults: list[str] = []
         for frame in bus.receive():
             frame_faults = fault_frame_from(frame, motor_id)
@@ -755,8 +766,12 @@ def run_guarded(
             if fb is not None:
                 if fb.faults:
                     faults.extend(fb.faults)
-                newest = fb
-        return newest, tuple(dict.fromkeys(faults))
+                frames.append(fb)
+        return frames, tuple(dict.fromkeys(faults))
+
+    def poll() -> tuple[rs.Feedback | None, tuple[str, ...]]:
+        frames, faults = poll_all()
+        return (frames[-1] if frames else None), faults
 
     try:
         bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
@@ -769,6 +784,8 @@ def run_guarded(
             return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
         start_angle = sign * state.position
         refused = guard.stops(start_angle, sign * state.velocity) or overheated(state.temperature)
+        if refused is None and not math.isfinite(state.torque):
+            refused = f"{joint.code} {joint.name} torque reading is not finite ({state.torque!r})"
         if refused is None and span is not None:
             refused = guard.refuses(start_angle + span[0], start_angle + span[1])
         if refused is not None:
@@ -796,16 +813,25 @@ def run_guarded(
     elapsed = 0.0
     stopped: str | None = None
     try:
-        # Drain relaxed()'s pre-ENABLE Mode.RESET reply and confirm Mode.RUN before step 0 (NEON-R1-5).
+        # Drain relaxed()'s pre-ENABLE Mode.RESET reply and confirm Mode.RUN before step 0 (NEON-R1-5, NEON-R13-3,
+        # CARBON-R13-1): check every feedback frame against guard.stops, overheated, and finite torque before sending
+        # any active Type.CONTROL frame.
         armed_at = now()
         enabled_state = None
         while enabled_state is None and now() - armed_at < ANSWER_WAIT:
-            fresh, faults = poll()
+            frames, faults = poll_all()
             if faults:
                 stopped = f"actuator fault: {', '.join(faults)}"
                 break
-            if fresh is not None and fresh.mode == rs.Mode.RUN:
-                enabled_state = fresh
+            for fresh in frames:
+                stopped = guard.stops(sign * fresh.position, sign * fresh.velocity) or overheated(fresh.temperature)
+                if stopped is None and not math.isfinite(fresh.torque):
+                    stopped = f"{joint.code} {joint.name} torque reading is not finite ({fresh.torque!r})"
+                if stopped is not None:
+                    break
+                if fresh.mode == rs.Mode.RUN:
+                    enabled_state = fresh
+            if stopped is not None or enabled_state is not None:
                 break
             wait(now() + 1.0 / RATE_HZ)
         if stopped is None and enabled_state is None:
@@ -821,26 +847,42 @@ def run_guarded(
                 bus.send(rs.control(motor_id, rs.Command(sign * target, 0.0, joint.kp, joint.kd, 0.0), actuator.can))
                 step += 1
                 wait(start + step / RATE_HZ)
-                fresh, faults = poll()
+                frames, faults = poll_all()
                 if faults:
                     stopped = f"actuator fault: {', '.join(faults)}"
                     break
-                if fresh is None:
+                if not frames:
                     if now() - heard > FEEDBACK_QUIET:
                         stopped = f"{joint.code} {joint.name} stopped answering"
                         break
                     continue
-                state, heard = fresh, now()
-                if state.mode != rs.Mode.RUN:
-                    stopped = f"{joint.code} {joint.name} left RUN mode ({state.mode.name})"
+                heard = now()
+                newest: rs.Feedback | None = None
+                for fb in frames:
+                    if fb.mode != rs.Mode.RUN:
+                        stopped = f"{joint.code} {joint.name} left RUN mode ({fb.mode.name})"
+                        break
+                    fb_angle, fb_speed = sign * fb.position, sign * fb.velocity
+                    fb_stop = guard.stops(fb_angle, fb_speed) or overheated(fb.temperature)
+                    if fb_stop is None and not math.isfinite(fb.torque):
+                        fb_stop = f"{joint.code} {joint.name} torque reading is not finite ({fb.torque!r})"
+                    newest = fb
+                    if fb_stop is not None:
+                        stopped = fb_stop
+                        break
+                if newest is None:
                     break
+                state = newest
                 angle, speed = sign * state.position, sign * state.velocity
                 asked_torque = joint.kp * (target - angle) - joint.kd * speed
-                stopped = guard.stops(angle, speed) or overheated(state.temperature)
-                if stopped is None and not math.isfinite(state.torque):
-                    stopped = f"{joint.code} {joint.name} torque reading is not finite ({state.torque!r})"
                 if stopped is not None:
-                    if math.isfinite(angle) and math.isfinite(speed) and math.isfinite(state.torque):
+                    if (
+                        math.isfinite(asked_torque)
+                        and math.isfinite(angle)
+                        and math.isfinite(speed)
+                        and math.isfinite(state.torque)
+                        and math.isfinite(state.temperature)
+                    ):
                         rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
                     break
                 rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))

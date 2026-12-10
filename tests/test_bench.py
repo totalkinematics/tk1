@@ -3031,6 +3031,219 @@ def test_neon_r8_7_step_profile_limit_torque_and_drive_limit_use_finite_float() 
             bench.run_drive_limit_hold(bus, 31, el05, 1.8, 1.0, bad_val)  # type: ignore[arg-type]
 
 
+def test_r14_bench_enable_wait_safety_finite_rows_and_span_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NEON-R13-3 + CARBON-R13-1 + Neon M7/M10:
+    1. Both `run_guarded` and `run_profile` enforce safety checks (`guard.stops`, `overheated`, `torque_stop`,
+       `math.isfinite`) on `Mode.RUN` enable-wait frames BEFORE sending ANY active `Type.CONTROL` frame (0 active
+       CONTROL frames, clean `(rows, stopped)` / `ProfileStopped`, no uncaught `ValueError`, kills M10).
+    2. Both runners omit mid-run non-finite temperature/torque rows (all appended rows finite; kills M7).
+    3. `run_guarded` rejects non-sequence / str / bytes / wrong-length `span` with `ValueError`."""
+    from spec.robot import JOINT_BY_CODE
+
+    joint = JOINT_BY_CODE["LA1"]
+    act = joint.actuator
+    guard = bench.Guard(joint, torque=1.0, speed=2.0)
+    orig_fb = bench.feedback_from
+
+    class _RecordingBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.active_ctrl = 0
+
+        def send(self, frame: Frame) -> None:
+            kind, _, _ = rs.split_identifier(frame.can_id)
+            if kind == rs.Type.CONTROL:
+                cmd = rs.parse_control(frame, act.can)
+                if abs(cmd.kp) > 1e-2 or abs(cmd.kd) > 1e-2 or abs(cmd.torque) > 1e-2:
+                    self.active_ctrl += 1
+            super().send(frame)
+
+    def _make_rig():
+        node = SimActuator(joint.can_id, act)
+        bus = _RecordingBus([node])
+        t = [0.0]
+
+        def _now() -> float:
+            return t[0]
+
+        def _sleep_until(until: float) -> None:
+            t[0] = max(t[0], until)
+            node.output_torque(t[0])
+
+        return node, bus, _now, _sleep_until
+
+    # 1. run_guarded: unsafe Mode.RUN enable-wait feedback -> 0 active CONTROL frames, clean (rows, stopped)
+    for label, fb_kwargs in (
+        ("nan_pos", {"position": math.nan}),
+        ("nan_vel", {"velocity": math.nan}),
+        ("hot_120c", {"temperature": 120.0}),
+        ("nan_temp", {"temperature": math.nan}),
+        ("overtravel", {"position": 5.0}),
+        ("overspeed", {"velocity": 99.0}),
+        ("nan_torque", {"torque": math.nan}),
+    ):
+        _, bus, now_fn, sleep_fn = _make_rig()
+        seen_run = [0]
+
+        def _inject_enable(frame, mid, actuator, _kw=fb_kwargs, _seen=seen_run):
+            fb = orig_fb(frame, mid, actuator)
+            if fb is not None and fb.mode == rs.Mode.RUN:
+                _seen[0] += 1
+                if _seen[0] == 1:
+                    return rs.Feedback(
+                        motor_id=mid,
+                        mode=rs.Mode.RUN,
+                        faults=(),
+                        position=_kw.get("position", fb.position),
+                        velocity=_kw.get("velocity", fb.velocity),
+                        torque=_kw.get("torque", fb.torque),
+                        temperature=_kw.get("temperature", 30.0),
+                    )
+            return fb
+
+        monkeypatch.setattr(bench, "feedback_from", _inject_enable)
+        rows, stopped = bench.run_guarded(
+            bus,
+            guard,
+            lambda _t, s: s + 0.05,
+            0.25,
+            now=now_fn,
+            sleep_until=sleep_fn,
+        )
+        assert stopped is not None, f"run_guarded failed to stop on enable-wait {label}"
+        assert rows == [], f"run_guarded logged rows on unsafe enable-wait {label}: {rows}"
+        assert bus.active_ctrl == 0, f"run_guarded sent {bus.active_ctrl} active CONTROL frames on {label}"
+
+    # 2. run_guarded: mid-run NaN torque (kills Neon M7) and mid-run NaN temperature -> clean stop, finite rows only
+    for label, fb_kwargs in (
+        ("mid_nan_torque", {"torque": math.nan}),
+        ("mid_nan_temp", {"temperature": math.nan}),
+    ):
+        _, bus, now_fn, sleep_fn = _make_rig()
+        seen_run = [0]
+
+        def _inject_mid(frame, mid, actuator, _kw=fb_kwargs, _seen=seen_run):
+            fb = orig_fb(frame, mid, actuator)
+            if fb is not None and fb.mode == rs.Mode.RUN:
+                _seen[0] += 1
+                if _seen[0] == 3:
+                    return rs.Feedback(
+                        motor_id=mid,
+                        mode=rs.Mode.RUN,
+                        faults=(),
+                        position=fb.position,
+                        velocity=fb.velocity,
+                        torque=_kw.get("torque", fb.torque),
+                        temperature=_kw.get("temperature", 30.0),
+                    )
+            return fb
+
+        monkeypatch.setattr(bench, "feedback_from", _inject_mid)
+        rows, stopped = bench.run_guarded(
+            bus,
+            guard,
+            lambda _t, s: s,
+            0.25,
+            now=now_fn,
+            sleep_until=sleep_fn,
+        )
+        assert stopped is not None and "finite" in stopped.lower(), (label, stopped)
+        assert all(all(math.isfinite(x) for x in r) for r in rows), (label, rows)
+
+    # 3. run_profile: unsafe Mode.RUN enable-wait feedback -> ProfileStopped with 0 active CONTROL frames (kills M10)
+    for label, fb_kwargs in (
+        ("nan_pos", {"position": math.nan}),
+        ("nan_vel", {"velocity": math.nan}),
+        ("nan_torque", {"torque": math.nan}),
+        ("hot_120c", {"temperature": 120.0}),
+        ("nan_temp", {"temperature": math.nan}),
+        ("over_torque", {"torque": 5.0}),
+    ):
+        _, bus, now_fn, sleep_fn = _make_rig()
+        seen_run = [0]
+
+        def _inject_prof_en(frame, mid, actuator, _kw=fb_kwargs, _seen=seen_run):
+            fb = orig_fb(frame, mid, actuator)
+            if fb is not None and fb.mode == rs.Mode.RUN:
+                _seen[0] += 1
+                if _seen[0] == 1:
+                    return rs.Feedback(
+                        motor_id=mid,
+                        mode=rs.Mode.RUN,
+                        faults=(),
+                        position=_kw.get("position", fb.position),
+                        velocity=_kw.get("velocity", fb.velocity),
+                        torque=_kw.get("torque", fb.torque),
+                        temperature=_kw.get("temperature", 30.0),
+                    )
+            return fb
+
+        monkeypatch.setattr(bench, "feedback_from", _inject_prof_en)
+        with pytest.raises(bench.ProfileStopped) as exc_info:
+            bench.run_profile(
+                bus,
+                joint.can_id,
+                act,
+                lambda _t: rs.Command(0.0, 0.0, 2.0, 0.5, 0.2),
+                0.25,
+                now=now_fn,
+                sleep_until=sleep_fn,
+                torque_stop=1.0,
+            )
+        assert exc_info.value.rows == [], (label, exc_info.value.rows)
+        assert bus.active_ctrl == 0, f"run_profile sent {bus.active_ctrl} active CONTROL frames on {label}"
+
+    # 4. run_profile: mid-run NaN temperature omitted from rows
+    _, bus, now_fn, sleep_fn = _make_rig()
+    seen_run = [0]
+
+    def _inject_prof_nan_temp(frame, mid, actuator):
+        fb = orig_fb(frame, mid, actuator)
+        if fb is not None and fb.mode == rs.Mode.RUN:
+            seen_run[0] += 1
+            if seen_run[0] == 3:
+                return rs.Feedback(
+                    motor_id=mid,
+                    mode=rs.Mode.RUN,
+                    faults=(),
+                    position=fb.position,
+                    velocity=fb.velocity,
+                    torque=fb.torque,
+                    temperature=math.nan,
+                )
+        return fb
+
+    monkeypatch.setattr(bench, "feedback_from", _inject_prof_nan_temp)
+    with pytest.raises(bench.ProfileStopped, match="temperature") as exc_prof:
+        bench.run_profile(
+            bus,
+            joint.can_id,
+            act,
+            lambda _t: rs.Command(0.0, 0.0, 0.0, 0.0, 0.0),
+            0.25,
+            now=now_fn,
+            sleep_until=sleep_fn,
+            torque_stop=1.0,
+        )
+    assert all(all(math.isfinite(x) for x in r) for r in exc_prof.value.rows), exc_prof.value.rows
+
+    # 5. run_guarded span validation: non-sequence / set / str / bytes / wrong length raise ValueError (not TypeError)
+    monkeypatch.setattr(bench, "feedback_from", orig_fb)
+    for bad_span in (123, {0.0, 0.1}, "ab", b"ab", (0.0,), (0.0, 0.1, 0.2)):
+        _, bus, now_fn, sleep_fn = _make_rig()
+        with pytest.raises(ValueError):
+            bench.run_guarded(
+                bus,
+                guard,
+                lambda _t, s: s,
+                0.1,
+                now=now_fn,
+                sleep_until=sleep_fn,
+                span=bad_span,  # type: ignore[arg-type]
+            )
+
+
+
 
 
 

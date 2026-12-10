@@ -729,3 +729,67 @@ def test_r11_neon_r10_4_reach_check_parked_stow_is_abortable_and_holds_on_ctrl_c
         out_parked.getvalue()
     )
 
+
+def test_r14_reach_check_avoids_opposite_parked_arm_and_obstacle() -> None:
+    """CARBON-R13-4: `skills.check reach` must avoid `other_side` when it is parked (obstacle + parked arm) and
+    fail closed when the parked opposite arm's joints are unreadable, sending zero arm/servo commands."""
+    from lowlevel.control import ARM_JOINTS
+    from skills.robot import carry_pose, reach
+
+    tip = kinematics.FIXED_JAW_TIP
+    spot_l = np.array([0.24, -0.01, 0.10])
+    p_l = reach("left", np.array([0.24, 0.09, 0.10]), carry_pose("left"), kinematics.aim(0.04))
+    assert p_l is not None
+
+    class _DualLink:
+        def __init__(self, joints: dict[str, float | None]) -> None:
+            self.time = 0.0
+            self.joints = dict(joints)
+            self.sent: list[str] = []
+
+        def call(self, method: str, **params):
+            self.sent.append(method)
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time,
+                    "stop_count": 0,
+                    "epoch": 1,
+                    "safety": "running",
+                    "behaviour": "stand",
+                    "body": "stand",
+                    "held": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": {"left_gripper": GRIP_OPEN, "right_gripper": GRIP_OPEN},
+                }
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    def never(prompt: str) -> None:
+        raise AssertionError("reach_check prompted the operator despite colliding opposite parked arm")
+
+    # 1. Left parked at midline (0.24, 0.04, 0.10) with 0.04 x 0.30 obstacle -> right reach at (0.24, -0.02, 0.095) refuses
+    base_j = {j.name: j.default for j in ARM_JOINTS} | p_l | carry_pose("right")
+    link_obs = _DualLink(base_j)
+    rob_obs = Robot(link_obs)
+    rob_obs._set_parked("left", spot_l, 0.04, 0.30)
+    out_obs = io.StringIO()
+    rc_obs = check.main(["reach", "--x", "0.24", "--y", "-0.02", "--z", "0.095"], rob_obs, out_obs, never)
+    assert rc_obs == 1 and "left" in out_obs.getvalue(), out_obs.getvalue()
+    assert "set_arms" not in link_obs.sent and "set_servos" not in link_obs.sent, link_obs.sent
+
+    # 2. Opposite parked arm has unreadable joint angle -> fails closed with exit 1 and zero arm/servo commands
+    bad_j: dict[str, float | None] = dict(base_j)
+    bad_j["left_elbow"] = None
+    link_bad = _DualLink(bad_j)
+    rob_bad = Robot(link_bad)
+    rob_bad._set_parked("left", np.array([0.28, 0.18, 0.10]), 0.04, 0.20)
+    out_bad = io.StringIO()
+    rc_bad = check.main(["reach", "--x", "0.25", "--y", "-0.13", "--z", "0.095"], rob_bad, out_bad, never)
+    assert rc_bad == 1 and "unreadable" in out_bad.getvalue(), out_bad.getvalue()
+    assert "set_arms" not in link_bad.sent and "set_servos" not in link_bad.sent, link_bad.sent
+    assert tip.shape == (4,)
+
+

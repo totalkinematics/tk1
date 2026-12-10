@@ -24,11 +24,16 @@ M10). Without it the replay alone is left out, and test_no_walking_pose_clashes_
 
 
 @pytest.fixture(scope="module")
-def gate() -> tuple[int, str]:
+def gate(request: pytest.FixtureRequest) -> tuple[int, str]:
     """One run of the whole gate, read by every test below."""
+    run_cad = CAD and any(
+        item.get_closest_marker("cad") is not None
+        for item in request.session.items
+        if getattr(item, "path", None) == request.path
+    )
     printed = io.StringIO()
     with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(printed):
-        if not CAD:
+        if not run_cad:
             patch.setattr(walk_eval, "gait_clashes", lambda poses: [])
         code = walk_eval.main(["--stress"])
     return code, printed.getvalue()
@@ -42,6 +47,7 @@ def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
         assert f"in the {side} hand" in printed, "the gate carries in each hand (R4-AC-7)"
 
 
+@pytest.mark.cad
 @pytest.mark.slow
 @pytest.mark.skipif(not CAD, reason="needs cadquery: uv sync --extra cad")
 def test_no_walking_pose_clashes_in_the_cad(gate) -> None:

@@ -14,6 +14,8 @@ from cad.lib.part import Assembly, Part
 from spec.kinematics import BASE
 from tools import fixtures
 
+pytestmark = pytest.mark.cad
+
 TOP_PLATES = {"legs": "P02", "stand": "S01", "wheels": "W02"}
 
 

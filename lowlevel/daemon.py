@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +67,18 @@ WALK_ARMING = Path("/run/tk1-walk-armed")
 """The operator's arming: the Unix time it runs out, in a file only root can write. `lowlevel.client arm-walk` writes it
 through sudo, which asks for the password at the operator's terminal, so the robot user's SSH login, which a model
 driving the robot holds, cannot arm walking (check 2026-12-02, CRC-1). /run is root's alone and is emptied at boot."""
+
+
+def _finite_number(value: Any) -> float | None:
+    """Convert real numeric `value` to a finite float, rejecting booleans, strings, non-numbers, overflow ints, and
+    NaN/Inf (NEON-R13-5, CARBON-R13-5)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _clean(value: float | None, digits: int | None = None) -> float | None:
@@ -365,16 +377,20 @@ class Daemon:
         while self._thread.is_alive() and self.hardware.now() < until and self._wall() < give_up:
             time.sleep(0.01)
 
-    def call(self, method: str, params: dict[str, Any]) -> Any:
+    def call(self, method: str, params: Mapping[str, Any]) -> Any:
+        if not isinstance(method, str):
+            raise ValueError("method must be a string")
         handler = getattr(self, f"rpc_{method}", None)
         if handler is None:
             raise ValueError(f"unknown method '{method}'")
+        if not isinstance(params, Mapping) or not all(isinstance(k, str) for k in params):
+            raise ValueError(f"{method}: params must be a mapping with string keys")
         bad = non_finite(params)
         if bad is not None:
             # min/max clamps pass NaN through as a limit, so a NaN would reach the robot as full speed or full range
             raise ValueError(f"{method}: {bad} is not a finite number")
         with self.lock:
-            self.calls.append((self.hardware.now(), method, params))
+            self.calls.append((self.hardware.now(), method, dict(params)))
             try:
                 result = handler(**params)
                 timing = self.timing.snapshot() if method == "status" else None
@@ -560,6 +576,18 @@ class Daemon:
         """Stand. A skill passes the stop_count and epoch it saw when it began, so a stop or safety trip that arrived
         since is never silently undone (Audit 2026-12-07, tk1-ctrl-4 / tk1-skills-mcp-1 / CROSS-04)."""
         supervisor = self.loop.robot.supervisor
+        if stop_count is not None and (isinstance(stop_count, (bool, np.bool_)) or not isinstance(stop_count, int)):
+            return {
+                "ok": False,
+                "reason": "stop_count must be an integer",
+                "epoch": supervisor.epoch,
+            }
+        if epoch is not None and (isinstance(epoch, (bool, np.bool_)) or not isinstance(epoch, int)):
+            return {
+                "ok": False,
+                "reason": "epoch must be an integer",
+                "epoch": supervisor.epoch,
+            }
         if stop_count is not None and stop_count != self.stop_count:
             return {
                 "ok": False,
@@ -674,13 +702,10 @@ class Daemon:
             return {"ok": False, "reason": overloaded}
         parsed: list[float] = []
         for param_name, val in (("forward", forward), ("sideways", sideways), ("turn", turn)):
-            if isinstance(val, bool):
+            if isinstance(val, (bool, np.bool_)):
                 return {"ok": False, "reason": f"{param_name} must be a number, not bool"}
-            try:
-                num = float(val)
-            except (TypeError, ValueError, OverflowError):
-                return {"ok": False, "reason": f"{param_name} must be a finite number"}
-            if not math.isfinite(num):
+            num = _finite_number(val)
+            if num is None:
                 return {"ok": False, "reason": f"{param_name} must be a finite number"}
             parsed.append(num)
         wanted = (parsed[0], parsed[1], parsed[2])
@@ -692,7 +717,9 @@ class Daemon:
         self._velocity_until = self.hardware.now() + VELOCITY_HOLD
         return {"ok": True, "reason": "", "applied": list(limited)}
 
-    def rpc_set_arms(self, angles: dict[str, float]) -> dict[str, Any]:
+    def rpc_set_arms(self, angles: Mapping[str, float]) -> dict[str, Any]:
+        if not isinstance(angles, Mapping) or not all(isinstance(k, str) for k in angles):
+            return {"ok": False, "reason": "angles must be a mapping of joint names to finite numbers"}
         known = {j.name: j for j in ARM_JOINTS}
         unknown = sorted(set(angles) - set(known))
         if unknown:
@@ -704,19 +731,18 @@ class Daemon:
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
         applied: dict[str, float] = {}
         for name, value in angles.items():
-            if isinstance(value, bool):
+            if isinstance(value, (bool, np.bool_)):
                 return {"ok": False, "reason": f"{name} must be a number, not bool"}
-            try:
-                num = float(value)
-            except (TypeError, ValueError, OverflowError):
-                return {"ok": False, "reason": f"{name} must be a finite number"}
-            if not math.isfinite(num):
+            num = _finite_number(value)
+            if num is None:
                 return {"ok": False, "reason": f"{name} must be a finite number"}
             applied[name] = max(known[name].lower, min(known[name].upper, num))
         self.loop.targets.arms.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
-    def rpc_set_servos(self, angles: dict[str, float]) -> dict[str, Any]:
+    def rpc_set_servos(self, angles: Mapping[str, float]) -> dict[str, Any]:
+        if not isinstance(angles, Mapping) or not all(isinstance(k, str) for k in angles):
+            return {"ok": False, "reason": "angles must be a mapping of joint names to finite numbers"}
         if broken := self._broken():
             return {"ok": False, "reason": broken}
         locked = self.loop.servo_lock()
@@ -735,13 +761,10 @@ class Daemon:
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
         applied: dict[str, float] = {}
         for name, value in angles.items():
-            if isinstance(value, bool):
+            if isinstance(value, (bool, np.bool_)):
                 return {"ok": False, "reason": f"{name} must be a number, not bool"}
-            try:
-                num = float(value)
-            except (TypeError, ValueError, OverflowError):
-                return {"ok": False, "reason": f"{name} must be a finite number"}
-            if not math.isfinite(num):
+            num = _finite_number(value)
+            if num is None:
                 return {"ok": False, "reason": f"{name} must be a finite number"}
             applied[name] = max(known[name].lower, min(known[name].upper, num))
         self.loop.targets.servos.update(applied)
@@ -756,21 +779,26 @@ class Daemon:
         if broken := self._broken():
             return {"ok": False, "reason": broken, "applied": None, "measured": None}
         if side not in ("left", "right"):
-            return {"ok": False, "reason": f"no hand '{side}': left or right"}
+            return {"ok": False, "reason": f"no hand '{side}': left or right", "applied": None, "measured": None}
         measured = None
         if kg is None:
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
-                return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
+                return {
+                    "ok": False,
+                    "reason": "the robot is not standing, so its arm cannot weigh anything",
+                    "applied": None,
+                    "measured": None,
+                }
             measured = self.loop.weigh(side)
-            kg = measured
-        elif isinstance(kg, bool):
-            return {"ok": False, "reason": "payload kg must be a number, not bool", "applied": None, "measured": None}
-        try:
-            value = float(kg)
-        except (TypeError, ValueError, OverflowError):
-            return {"ok": False, "reason": "payload kg must be a finite number", "applied": None, "measured": None}
-        if not math.isfinite(value):
-            return {"ok": False, "reason": "measured payload is not finite", "applied": None, "measured": None}
+            value = _finite_number(measured)
+            if value is None:
+                return {"ok": False, "reason": "measured payload is not finite", "applied": None, "measured": None}
+        else:
+            if isinstance(kg, (bool, np.bool_)):
+                return {"ok": False, "reason": "payload kg must be a number, not bool", "applied": None, "measured": None}
+            value = _finite_number(kg)
+            if value is None:
+                return {"ok": False, "reason": "payload kg must be a finite number", "applied": None, "measured": None}
         applied = max(0.0, min(MAX_PAYLOAD_KG, value))
         if applied > 0.0:
             self.loop.targets.payload[side] = applied
@@ -808,27 +836,10 @@ class Daemon:
                 "held_heights": dict(self.loop.targets.held_heights),
                 "held_up": _held_up_out(),
             }
-        if isinstance(width, bool):
-            return {
-                "ok": False,
-                "reason": "object width must be a finite number",
-                "held": dict(self.loop.targets.held),
-                "held_heights": dict(self.loop.targets.held_heights),
-                "held_up": _held_up_out(),
-            }
-        if isinstance(height, bool):
-            return {
-                "ok": False,
-                "reason": "object height must be finite and positive",
-                "held": dict(self.loop.targets.held),
-                "held_heights": dict(self.loop.targets.held_heights),
-                "held_up": _held_up_out(),
-            }
         w_val: float | None = None
         if width is not None:
-            try:
-                w_val = float(width)
-            except (TypeError, ValueError, OverflowError):
+            w_val = _finite_number(width)
+            if w_val is None:
                 return {
                     "ok": False,
                     "reason": "object width must be a finite number",
@@ -838,9 +849,8 @@ class Daemon:
                 }
         h_val: float | None = None
         if height is not None:
-            try:
-                h_val = float(height)
-            except (TypeError, ValueError, OverflowError):
+            h_val = _finite_number(height)
+            if h_val is None:
                 return {
                     "ok": False,
                     "reason": "object height must be finite and positive",
@@ -959,10 +969,18 @@ class _Handler(socketserver.StreamRequestHandler):
                 return
             try:
                 request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ValueError("request must be a JSON object")
                 request_id = request.get("id")
+                method = request.get("method")
+                if not isinstance(method, str):
+                    raise ValueError("request method must be a string")
+                params = request.get("params", {})
+                if not isinstance(params, Mapping):
+                    raise ValueError(f"{method}: params must be a mapping")
                 reply = {
                     "id": request_id,
-                    "result": daemon.call(request["method"], request.get("params", {})),
+                    "result": daemon.call(method, params),
                 }
             except Exception as error:
                 reply = {"id": request_id, "error": f"{type(error).__name__}: {error}"}

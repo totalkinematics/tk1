@@ -6,7 +6,7 @@ import pytest
 
 from lowlevel.control import ARM_JOINTS
 from skills import kinematics
-from skills.robot import GRIP_CLOSED, GRIP_OPEN, TUCK, TUCK_BACK_PITCH, Robot, carry_pose
+from skills.robot import GRIP_CLOSED, GRIP_OPEN, TUCK_BACK_PITCH, Robot, carry_pose
 from tests.test_review_2026_12_skills_grip import _Hand
 
 
@@ -99,12 +99,15 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     hand would without its tuck. The simulation has no contact at the arms, so this checks the order of the moves."""
     import numpy as np
 
-    from skills.robot import grasp_plan
+    from skills.robot import _carry_pose_for_held, _unknown_height, grasp_plan
 
-    gp = grasp_plan("left", np.array([0.25, 0.13, 0.105]), 0.04, carry_pose("left"))
+    spot = np.array([0.25, 0.13, 0.105])
+    gp = grasp_plan("left", spot, 0.04, carry_pose("left"))
     assert gp is not None
     u = (kinematics._arm_poses("left", gp[-2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])).tolist()
     wr = gp[-2]["left_wrist_roll"]
+    target_carry = _carry_pose_for_held("left", wr, 0.04, _unknown_height(spot), held_up=np.array(u))
+    assert target_carry is not None
     link = _Hand(held={"left": 0.04}, held_up={"left": u})
     link.joints["left_wrist_roll"] = wr
     assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
@@ -113,8 +116,8 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     assert arm_moves[0]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
     assert arm_moves[0]["left_elbow"] == 0.0
     assert arm_moves[1]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
-    assert arm_moves[1]["left_elbow"] == pytest.approx(TUCK["elbow"])
-    assert arm_moves[2] == carry_pose("left", wr), arm_moves[:3]
+    assert arm_moves[1]["left_elbow"] == pytest.approx(target_carry["left_elbow"])
+    assert arm_moves[2] == target_carry, arm_moves[:3]
 
 
 class _Carrying:
