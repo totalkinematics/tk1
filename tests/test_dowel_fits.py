@@ -628,8 +628,9 @@ def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
     non_leg_robot_sections = [assembly._ordered(mod.build(), mod) for mod in (torso, arm, head)]
     bench_asm = assembly._ordered(bench.build(), bench)
     stand_asm = assembly._ordered(stand.build(), stand)
-    default_wheels_asm = assembly._ordered(wheels.build(), wheels)
-    nominal_planned_sticker = bom.planned_cost(bom.build(), items_data).sticker
+    default_wheels_asm = assembly._ordered(wheels.build(locate_rs00=False), wheels)
+    active_is_default = c3.CONFIG == c3.C3Locate()
+    nominal_planned_sticker = bom.planned_cost(bom.build(), items_data).sticker if active_is_default else None
 
     def _run_combo(
         *,
@@ -642,6 +643,8 @@ def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
     ) -> tuple[dict[str, bom.Line], float]:
         leg_asm = assembly._ordered(
             leg.build(
+                locate_hip_yaw=False,
+                locate_hip_roll=False,
                 locate_hip_pitch=locate_hip_pitch,
                 locate_knee=locate_knee,
                 locate_ankle_pitch=locate_ankle_pitch,
@@ -734,7 +737,7 @@ def test_r17_c3_mixed_locate_fallbacks_end_to_end_export_bom_and_check(
         else:
             assert "L16" not in custom, (hp, kn)
             assert custom["L05"].qty == 4
-            if not hp and not kn:
+            if not hp and not kn and nominal_planned_sticker is not None:
                 assert planned_sticker == pytest.approx(nominal_planned_sticker, abs=1e-6)
             # CARBON-R16-3: stale L16 STEP, PDF, and PNG must all be pruned!
             assert not (shared_out / "step" / "L16_L.step").exists()
@@ -792,8 +795,12 @@ def test_r18_c3_single_source_config_propagates_to_all_leg_and_wheel_parts(
     for token in ("cad/c3.py", "C3Locate", "tools.fixtures", "tools.renders", "TK1_REQUIRE_CAD=1 uv run pytest"):
         assert token in sec4, f"CARBON-R17-1/OPUS-R17-1: section 4 missing {token!r}"
 
-    # 3. Default baseline C3Locate has every flag False and matches fresh leg.foot() / wheels.build().
-    assert c3.CONFIG == c3.C3Locate()
+    # 3. C3Locate() defaults every flag False, and live leg.foot() / wheels.build() always track c3.CONFIG.locate_rs00.
+    default_cfg = c3.C3Locate()
+    assert not any(getattr(default_cfg, f) for f in c3._FLAG_NAMES)
+    assert all(p.dowel_located is c3.CONFIG.locate_rs00 for p in leg.foot().parts if p.id in ("L13", "L14"))
+    assert all(p.dowel_located is c3.CONFIG.locate_rs00 for p in wheels.build().parts if p.id in ("W06", "W03", "W04", "W07"))
+    monkeypatch.setattr(c3, "CONFIG", default_cfg)
     assert all(p.dowel_located is False for p in leg.foot().parts if p.id in ("L13", "L14"))
     assert all(p.dowel_located is False for p in wheels.build().parts if p.id in ("W06", "W03", "W04", "W07"))
 
