@@ -222,6 +222,7 @@ def _load_reach_cache(path: Path) -> dict[str, bool]:
 
 
 def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
+    fd: int | None = None
     tmp_name: str | None = None
     try:
         cache_dir = _reach_cache_dir()
@@ -231,11 +232,20 @@ def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
             os.chmod(path.parent, 0o700)
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+        fd = None
+        with fh:
             json.dump(cache, fh, allow_nan=False)
         os.replace(tmp_name, path)
         tmp_name = None
     except OSError:
+        pass
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if tmp_name is not None:
             try:
                 os.unlink(tmp_name)

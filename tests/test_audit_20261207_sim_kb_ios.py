@@ -9590,3 +9590,263 @@ def test_rejects_post_float32_cast_overflow_and_verifies_dead_guard_invariants(t
     bad_buf_model.actor_norm.var.requires_grad_(True)
     with pytest.raises(RuntimeError, match="requires_grad=True"):
         ppo.assert_finite_model(bad_buf_model)
+
+
+def test_r29_kinebench_safe_dir_blank_name_close_and_reach_cache_cleanup(tmp_path, monkeypatch) -> None:
+    """Fast-lane pins for NEON-R28-3, CARBON-R28-2, OPUS-R28-3, OPUS-R28-4, NEON-R28-4:
+    1. `_safe_agent_dir()` strips trailing `.` / `_` exposed by the 120-char length cap (kills B4/M32/M34).
+    2. `run_one()` maps blank/whitespace/control-only `agent.name` to 'unknown' without losing a scored win.
+    3. `run_one()` closes its `Episode` on every path (success, agent crash, scorer crash, raising settings; kills B6).
+    4. `_save_reach_cache()` closes the raw FD on `os.fchmod` OSError/BaseException and unlinks `.tmp` on BaseException."""
+    import dataclasses
+    import os
+    from typing import NoReturn
+
+    from kinebench import __main__ as runner
+    from kinebench import tasks as kb_tasks
+    from kinebench.agents import NullAgent
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    # 1. Post-slice rstrip("._") pin (kills B4 / M32 / M34).
+    assert runner._safe_agent_dir("a" * 119 + "." + "b" * 10) == "a" * 119
+    assert runner._safe_agent_dir("a" * 118 + "._" + "b" * 10) == "a" * 118
+    assert runner._safe_agent_dir("a" * 115 + "." * 20 + "z") == "a" * 115
+
+    # 2 & 3. Blank-name win preservation + Episode.close() on every run_one() path (kills B6).
+    closed: list[int] = []
+    real_close = Episode.close
+
+    def _counting_close(self: Episode) -> None:
+        closed.append(1)
+        real_close(self)
+
+    class _BlankWinningAgent:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def run(self, episode: Episode) -> dict:
+            episode.call("finish", {"answer": str(episode.setup.truth["answer"])})
+            return {"stop": "finish"}
+
+    class _CrashingAgent:
+        name = "crashing"
+
+        def run(self, _episode: Episode) -> dict:
+            raise RuntimeError("agent boom")
+
+    class _RaisingSettingsAgent:
+        name = "bad-settings"
+
+        @property
+        def settings(self) -> NoReturn:
+            raise RuntimeError("settings boom")
+
+        def run(self, _episode: Episode) -> dict:
+            return {"stop": "end_turn"}
+
+    def _crashing_score(_episode: Episode) -> NoReturn:
+        raise ValueError("scorer boom")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Episode, "close", _counting_close)
+        for blank_name in ("", "   ", "\n\r\t"):
+            rec = runner.run_one(_BlankWinningAgent(blank_name), "count", 0)
+            assert rec["error"] is None, (blank_name, rec)
+            assert rec["success"] is True, (blank_name, rec)
+            assert rec["agent"] == "unknown", (blank_name, rec)
+        assert runner.run_one(_CrashingAgent(), "count", 0)["error"] == "RuntimeError: agent boom"
+        with pytest.raises(RuntimeError, match="settings boom"):
+            runner.run_one(_RaisingSettingsAgent(), "count", 0)
+        mp.setitem(runner.TASKS, "count", dataclasses.replace(TASKS["count"], score=_crashing_score))
+        assert runner.run_one(NullAgent(), "count", 0)["error"] == "ValueError: scorer boom"
+    assert len(closed) == 6
+
+    # 4. _save_reach_cache FD and .tmp cleanup on OSError and BaseException (NEON-R28-4).
+    cache_dir = tmp_path / "reach_cache"
+    cache_dir.mkdir()
+    cache_file = cache_dir / "reach.json"
+    real_mkstemp = kb_tasks.tempfile.mkstemp
+    opened_fds: list[int] = []
+
+    def _tracking_mkstemp(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        opened_fds.append(fd)
+        return fd, name
+
+    # 4a. os.fchmod raises OSError -> FD closed, .tmp unlinked, returns cleanly.
+    with monkeypatch.context() as mp:
+        mp.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+        mp.setattr(kb_tasks.tempfile, "mkstemp", _tracking_mkstemp)
+        mp.setattr(kb_tasks.os, "fchmod", lambda _fd, _mode: (_ for _ in ()).throw(OSError("fchmod failed")))
+        kb_tasks._save_reach_cache(cache_file, {"k": True})
+    assert len(opened_fds) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened_fds[-1])
+    assert list(cache_dir.iterdir()) == []
+
+    # 4b. os.fchmod raises KeyboardInterrupt -> FD closed, .tmp unlinked, KI propagates.
+    with monkeypatch.context() as mp:
+        mp.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+        mp.setattr(kb_tasks.tempfile, "mkstemp", _tracking_mkstemp)
+        mp.setattr(kb_tasks.os, "fchmod", lambda _fd, _mode: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c fchmod")))
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c fchmod"):
+            kb_tasks._save_reach_cache(cache_file, {"k": True})
+    assert len(opened_fds) == 2
+    with pytest.raises(OSError):
+        os.fstat(opened_fds[-1])
+    assert list(cache_dir.iterdir()) == []
+
+    # 4c. os.fdopen raises OSError -> FD closed, .tmp unlinked.
+    with monkeypatch.context() as mp:
+        mp.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+        mp.setattr(kb_tasks.tempfile, "mkstemp", _tracking_mkstemp)
+        mp.setattr(kb_tasks.os, "fdopen", lambda *_a, **_k: (_ for _ in ()).throw(OSError("fdopen failed")))
+        kb_tasks._save_reach_cache(cache_file, {"k": True})
+    assert len(opened_fds) == 3
+    with pytest.raises(OSError):
+        os.fstat(opened_fds[-1])
+    assert list(cache_dir.iterdir()) == []
+
+    # 4d. json.dump raises KeyboardInterrupt -> .tmp unlinked, KI propagates.
+    with monkeypatch.context() as mp:
+        mp.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+        mp.setattr(kb_tasks.json, "dump", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c dump")))
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c dump"):
+            kb_tasks._save_reach_cache(cache_file, {"k": True})
+    assert list(cache_dir.iterdir()) == []
+
+    # 4e. os.replace raises KeyboardInterrupt -> .tmp unlinked, KI propagates.
+    with monkeypatch.context() as mp:
+        mp.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+        mp.setattr(kb_tasks.os, "replace", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c replace")))
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c replace"):
+            kb_tasks._save_reach_cache(cache_file, {"k": True})
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_r29_episode_and_sim_robot_close_isolate_teardown_errors(monkeypatch) -> None:
+    """NEON-R28-5 + Opus Episode.__post_init__ note:
+    1. Episode.close() always closes SimRobot (and stops RenderThread) even when daemon.stop() raises Exception
+       or BaseException, prioritizing non-Exception BaseException.
+    2. SimRobot.close() isolates Exception/BaseException across every bus.close() and always sets _closed and stops
+       RenderThread.
+    3. Episode.__post_init__() rolls back Daemon and SimRobot if initialization raises after SimRobot creation."""
+    from kinebench import episode as kb_episode
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    # 1a. Episode.close() with daemon.stop() raising KeyboardInterrupt still stops real RenderThread.
+    ep = Episode(TASKS["count"], seed=0)
+    ep.sim.render("eye_left", width=64, height=48)
+    render_thread = ep.sim._render_thread
+    assert render_thread is not None and render_thread._thread.is_alive()
+    real_stop = ep.daemon.stop
+
+    def _ki_stop() -> None:
+        real_stop()
+        raise KeyboardInterrupt("ctrl-c in daemon.stop")
+
+    ep.daemon.stop = _ki_stop  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in daemon.stop"):
+        ep.close()
+    assert ep.sim._closed is True
+    assert ep.sim._render_thread is None
+    assert not render_thread._thread.is_alive()
+
+    # 1b. Episode.close() with daemon.stop() raising RuntimeError and sim.close() raising KeyboardInterrupt
+    #     runs both and re-raises KeyboardInterrupt; reversed order preserves KeyboardInterrupt.
+    ep2 = Episode(TASKS["count"], seed=0)
+    sim_closed: list[str] = []
+    real_sim_close = ep2.sim.close
+    real_stop2 = ep2.daemon.stop
+
+    def _err_stop() -> None:
+        real_stop2()
+        raise RuntimeError("daemon stop error")
+
+    def _ki_sim_close() -> None:
+        sim_closed.append("closed")
+        real_sim_close()
+        raise KeyboardInterrupt("ctrl-c in sim.close")
+
+    ep2.daemon.stop = _err_stop  # type: ignore[method-assign]
+    ep2.sim.close = _ki_sim_close  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in sim.close"):
+        ep2.close()
+    assert sim_closed == ["closed"] and ep2.sim._closed is True
+
+    ep3 = Episode(TASKS["count"], seed=0)
+    real_sim_close3 = ep3.sim.close
+    real_stop3 = ep3.daemon.stop
+    ep3.daemon.stop = lambda: (real_stop3(), (_ for _ in ()).throw(KeyboardInterrupt("daemon ki")))  # type: ignore[method-assign]
+    ep3.sim.close = lambda: (real_sim_close3(), (_ for _ in ()).throw(RuntimeError("sim err")))  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt, match="daemon ki"):
+        ep3.close()
+    assert ep3.sim._closed is True
+
+    # 2a. SimRobot.close() with first bus raising KeyboardInterrupt closes remaining buses and stops real RenderThread.
+    sim = SimRobot(body=STAND)
+    sim.render("eye_left", width=64, height=48)
+    rt = sim._render_thread
+    assert rt is not None and rt._thread.is_alive()
+    bus_closed: list[int] = []
+    bus_ids = list(sim.buses)
+    assert len(bus_ids) >= 2
+    for idx, bid in enumerate(bus_ids):
+        orig_bus_close = sim.buses[bid].close
+
+        def _make_bus_close(b_idx=idx, b_id=bid, orig=orig_bus_close):
+            def _close() -> None:
+                bus_closed.append(b_id)
+                orig()
+                if b_idx == 0:
+                    raise KeyboardInterrupt("ctrl-c in bus 0")
+
+            return _close
+
+        sim.buses[bid].close = _make_bus_close()  # type: ignore[method-assign]
+
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in bus 0"):
+        sim.close()
+    assert bus_closed == bus_ids
+    assert sim._closed is True
+    assert sim._render_thread is None
+    assert not rt._thread.is_alive()
+
+    # 2b. SimRobot.close() with bus raising RuntimeError and thread.stop() raising KeyboardInterrupt runs all and raises KI.
+    sim2 = SimRobot(body=STAND)
+    sim2.render("eye_left", width=64, height=48)
+    rt2 = sim2._render_thread
+    assert rt2 is not None
+    orig_rt2_stop = rt2.stop
+    first_bid = next(iter(sim2.buses))
+    orig_first_close = sim2.buses[first_bid].close
+    sim2.buses[first_bid].close = lambda: (orig_first_close(), (_ for _ in ()).throw(RuntimeError("bus err")))  # type: ignore[method-assign]
+    rt2.stop = lambda: (orig_rt2_stop(), (_ for _ in ()).throw(KeyboardInterrupt("render ki")))  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt, match="render ki"):
+        sim2.close()
+    assert sim2._closed is True and not rt2._thread.is_alive()
+
+    # 3. Episode.__post_init__() closes SimRobot and stops Daemon if initialization fails after SimRobot creation.
+    created_sims: list[SimRobot] = []
+    real_sim_cls = kb_episode.SimRobot
+
+    def _tracking_sim(*args, **kwargs):
+        s = real_sim_cls(*args, **kwargs)
+        created_sims.append(s)
+        return s
+
+    with monkeypatch.context() as mp:
+        mp.setattr(kb_episode, "SimRobot", _tracking_sim)
+        mp.setattr(
+            kb_episode.Daemon,
+            "start",
+            lambda self, **_k: (_ for _ in ()).throw(RuntimeError("daemon start failed")),
+        )
+        with pytest.raises(RuntimeError, match="daemon start failed"):
+            Episode(TASKS["count"], seed=0)
+    assert len(created_sims) == 1 and created_sims[0]._closed is True
+

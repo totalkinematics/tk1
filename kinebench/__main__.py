@@ -51,6 +51,11 @@ def _safe_text(value: Any, default: str = "") -> str:
         return default
 
 
+def _safe_nonempty_text(value: Any, default: str = "unknown") -> str:
+    text = _safe_text(value, default)
+    return text if text.strip() else default
+
+
 def _safe_agent_dir(name: Any) -> str:
     """Sanitize an agent name into a bounded ASCII path component safe across filesystems."""
     cleaned = _UNSAFE_DIR_CHAR_RE.sub("_", _safe_text(name, "agent")).strip("._")
@@ -119,12 +124,8 @@ def _fallback_record(
         safe_usage = {"stop": "error"}
     safe_calls = _safe_calls(calls)
     safe_error = _safe_text(error, "error") or "error"
-    safe_task = _safe_text(task_id, "unknown")
-    if not safe_task.strip():
-        safe_task = "unknown"
-    safe_agent = _safe_text(agent_name, "unknown")
-    if not safe_agent.strip():
-        safe_agent = "unknown"
+    safe_task = _safe_nonempty_text(task_id, "unknown")
+    safe_agent = _safe_nonempty_text(agent_name, "unknown")
     return {
         "task": safe_task,
         "seed": int(seed),
@@ -151,8 +152,13 @@ def _fallback_record(
 
 def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None = None) -> dict:
     episode = Episode(TASKS[task_id], seed) if log_path is None else Episode(TASKS[task_id], seed, log_path=log_path)
-    settings = getattr(agent, "settings", None)
     try:
+        settings = getattr(agent, "settings", None)
+        try:
+            raw_name: Any = agent.name
+        except Exception:
+            raw_name = "unknown"
+        safe_agent = _safe_nonempty_text(raw_name, "unknown")
         error: str | None = None
         try:
             usage = agent.run(episode)
@@ -163,14 +169,14 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
         try:
             score = episode.task.score(episode)
             safe_usage = _safe_usage(usage) if isinstance(usage, dict) else {}
-            record = episode.record(score, _safe_text(agent.name, "unknown"), safe_usage, error, _safe_settings(settings))
+            record = episode.record(score, safe_agent, safe_usage, error, _safe_settings(settings))
             _validate_record(record)
             json.dumps(record, allow_nan=False, ensure_ascii=False).encode("utf-8")
             return record
         except Exception as failure:
             record_err = f"{type(failure).__name__}: {_safe_text(failure)}"
             return _fallback_record(
-                task_id, seed, agent.name, settings, error or record_err, usage=usage, calls=episode.calls
+                task_id, seed, safe_agent, settings, error or record_err, usage=usage, calls=episode.calls
             )
     finally:
         episode.close()
