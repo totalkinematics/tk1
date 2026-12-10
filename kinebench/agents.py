@@ -345,8 +345,8 @@ class ChatCompletionsAgent:
             episode.think(time.monotonic() - started)
             usage["turns"] += 1
             if response.usage is not None:
-                usage["input_tokens"] += response.usage.prompt_tokens
-                usage["output_tokens"] += response.usage.completion_tokens
+                usage["input_tokens"] += getattr(response.usage, "prompt_tokens", 0) or 0
+                usage["output_tokens"] += getattr(response.usage, "completion_tokens", 0) or 0
             choice = response.choices[0]
             usage["stop"] = choice.finish_reason
             if choice.finish_reason == "length":

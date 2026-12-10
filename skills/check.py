@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,6 @@ from skills.robot import (
     Refused,
     Robot,
     _abortable,
-    _finite_servos,
     _parked_hint,
     _path_hits_arm,
     _path_hits_object,
@@ -62,7 +62,8 @@ UP = np.array([0.0, 0.0, 1.0])
 def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured=input) -> int:
     """Bring the open hand down from above until the middle of the fixed jaw's end is on `target`, hold it there for
     a ruler, and go back up. Prints where the arm's own angles put that point."""
-    if not np.all(np.isfinite(target)):
+    target = np.asarray(target, dtype=float)
+    if target.shape != (3,) or not np.all(np.isfinite(target)):
         print("give finite --x, --y and --z coordinates", file=out)
         return 1
     try:
@@ -224,7 +225,7 @@ def look_check(robot: Robot, cameras: list[str], folder: Path | None, out: Any) 
     return 1 if failed else 0
 
 
-def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, float, float] | None, str]:
+def _on_floor(robot: Robot, servos: Mapping[str, float]) -> tuple[tuple[float, float, float] | None, str]:
     """Where the phone puts the base, as walk_to reads it, and what the phone said about the frame it came from."""
     try:
         pose = robot.phone.pose()
@@ -239,12 +240,19 @@ def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, floa
     except OverflowError:
         old = ""
     state = f"tracking {said.get('tracking', 'normal')}" + old
-    if pose is None or not np.all(np.isfinite(pose)):
+    if pose is None or not isinstance(pose, np.ndarray) or pose.shape != (4, 4):
         return None, state
-    clean = _finite_servos(servos)
-    if not all(name in clean for name in NECK):
+    try:
+        if not np.all(np.isfinite(pose)):
+            return None, state
+    except TypeError:
+        return None, state
+    if not isinstance(servos, Mapping) or not all(name in servos for name in NECK):
         return None, "no current reading of the neck angles, so the phone's pose cannot be carried to the base"
-    return base_on_floor(pose, clean), state
+    try:
+        return base_on_floor(pose, servos), state
+    except ValueError as error:
+        return None, str(error)
 
 
 def phone_status(robot: Robot, out: Any) -> int:

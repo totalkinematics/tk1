@@ -73,8 +73,11 @@ def camera_offset(name: str) -> np.ndarray:
     d = DIMENSIONS
     if name == "depth":
         return np.array([d.eye_forward, d.depth_left, d.eye_height + d.depth_above_eyes])
-    side = 1.0 if name == "eye_left" else -1.0
-    return np.array([d.eye_forward, side * d.eye_baseline / 2, d.eye_height])
+    if name in ("head", "eye_left"):
+        return np.array([d.eye_forward, d.eye_baseline / 2, d.eye_height])
+    if name == "eye_right":
+        return np.array([d.eye_forward, -d.eye_baseline / 2, d.eye_height])
+    raise ValueError(f"unknown head camera {name!r}: expected 'depth', 'head', 'eye_left', or 'eye_right'")
 
 
 def pixel_to_base(

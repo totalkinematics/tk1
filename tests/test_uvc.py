@@ -209,3 +209,26 @@ def test_c7_checks_the_cameras_names_their_bandwidth_and_the_ssh_session() -> No
     assert "cover the lens, and `look` again at once. The second photo is dark" in passes
     plan = next(line for line in PLAN.read_text().splitlines() if line.startswith("| USB bandwidth"))
     assert "asked for MJPEG" in plan and "Fallback: wrist cameras" not in plan, "the fallback is what the code now asks for"
+
+
+def test_real_cameras_accepts_empty_or_comment_only_stereo_yaml_and_rejects_non_mapping(
+    world, tmp_path, monkeypatch
+) -> None:
+    """NEON-R29-7: empty or comment-only config/stereo.yaml (yaml.safe_load -> None) falls back cleanly to defaults,
+    and non-mapping YAML raises ValueError before starting the RealSense pipeline."""
+    for label, content in (("empty", ""), ("comments", "# calibration not yet written\n\n")):
+        cfg = tmp_path / f"{label}.yaml"
+        cfg.write_text(content, encoding="utf-8")
+        cams = vision.RealCameras(cfg)
+        assert cams._devices == {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
+        assert cams._stereo_intrinsics == vision.Intrinsics.from_fov(640, 480, 62.0)
+
+    rs_mock = MagicMock()
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs_mock)
+    for label, content in (("list", "- stereo\n- left_wrist\n"), ("scalar", "42\n")):
+        cfg = tmp_path / f"bad_{label}.yaml"
+        cfg.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match="YAML mapping"):
+            vision.RealCameras(cfg)
+        assert not rs_mock.pipeline.return_value.start.called, label
+

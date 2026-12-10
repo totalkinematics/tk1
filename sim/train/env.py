@@ -347,89 +347,89 @@ class WalkEnv:
         # of every physics step, and a knee spike from a new target lasts one: read once per policy period, as this
         # was, no penalty ever saw it (Fable R4 R4-AC-6).
         begin = np.concatenate([before[:, None, :], states[:, :-1, :]], axis=1)
-        torque = self._torque(control, begin)
-        mean_square, peak = np.mean(torque**2, axis=1), np.abs(torque).max(axis=1)
-        self.torque_square += (mean_square - self.torque_square) * (DT / RMS_WINDOW)
-        self.previous_ctrl = ctrl
-        self.state = np.ascontiguousarray(states[:, -1, :])
-        sensor = sensors[:, -1, :]
-        self.steps += 1
-
-        qpos, qvel = self._split()
-        quaternion = qpos[:, 3:7]
-        gravity = _rotate_inverse(quaternion, np.tile([0.0, 0.0, -1.0], (self.n, 1)))
-        velocity = _rotate_inverse(quaternion, qvel[:, :3])
-        gyro = qvel[:, 3:6]
-        q = qpos[:, self._leg_q]
-        dq = qvel[:, self._leg_v]
-
-        def read(name: str) -> np.ndarray:
-            start, size = self._sensor[name]
-            return sensor[:, start : start + size]
-
-        contact = np.concatenate([read("left_contact"), read("right_contact")], axis=1) > 1.0
-        slide = np.stack(
-            [np.linalg.norm(read(f"{s}_sole_velocity")[:, :2], axis=1) for s in ("left", "right")], axis=1
-        )
-        self.air_time = np.where(contact, 0.0, self.air_time + DT)
-        self.contact_time = np.where(contact, self.contact_time + DT, 0.0)
-        moving = np.linalg.norm(self.command, axis=1) > 0.05
-        swing = expected_swing((self.steps - 1) * DT / GAIT_PERIOD % 1.0)
-        swing[~moving] = False
-        self.still_steps = np.where(moving, 0, self.still_steps + 1)
-        gait_match = np.where(~moving & (self.still_steps <= CLOSING_STEPS), 2, np.sum(contact == ~swing, axis=1))
-        sole_height = np.stack([read("left_sole_position")[:, 2], read("right_sole_position")[:, 2]], axis=1)
-        clearance = np.sum(np.clip(sole_height, 0.0, SWING_CLEARANCE) / SWING_CLEARANCE * swing, axis=1)
-        single = contact.sum(axis=1) == 1
-        in_mode = np.where(contact, self.contact_time, self.air_time)
-        air_reward = np.clip(in_mode.min(axis=1), 0.0, AIR_TIME_TARGET) * single * moving
-
-        yaw = np.arctan2(
-            2.0 * (quaternion[:, 0] * quaternion[:, 3] + quaternion[:, 1] * quaternion[:, 2]),
-            1.0 - 2.0 * (quaternion[:, 2] ** 2 + quaternion[:, 3] ** 2),
-        )
-        apart = read("left_sole_position")[:, :2] - read("right_sole_position")[:, :2]
-        c, s = np.cos(yaw), np.sin(yaw)
-        stance = np.stack([c * apart[:, 0] + s * apart[:, 1], c * apart[:, 1] - s * apart[:, 0]], axis=1)
-        over_rating = np.clip(np.sqrt(self.torque_square) / self._rating - RMS_HEADROOM, 0.0, None)
-
-        w = self.rewards
-        linear_error = np.sum((self.command[:, :2] - velocity[:, :2]) ** 2, axis=1)
-        angular_error = (self.command[:, 2] - gyro[:, 2]) ** 2
-        over = np.clip(self._lower + 0.05 - q, 0.0, None) + np.clip(q - (self._upper - 0.05), 0.0, None)
-        deviation = np.abs(q - self._default)
-        fallen = ((gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)) & ~diverged
-        self.terms = {
-            "track_linear": np.exp(-linear_error / 0.03),
-            "track_angular": np.exp(-angular_error / 0.03),
-            "planted": (contact.all(axis=1) & (self.contact_time.min(axis=1) > 0.4) & moving),
-            "vertical_velocity": velocity[:, 2] ** 2,
-            "roll_pitch_rate": np.sum(gyro[:, :2] ** 2, axis=1),
-            "flat_orientation": np.sum(gravity[:, :2] ** 2, axis=1),
-            "action_rate": np.sum((action - self.last_action) ** 2, axis=1),
-            "torque": np.sum(mean_square, axis=1),
-            "torque_rating": np.sum(mean_square / self._rating**2, axis=1),
-            "torque_over_rating": np.sum(over_rating, axis=1),
-            "joint_acceleration": np.sum(((dq - self.last_leg_velocity) / DT) ** 2, axis=1),
-            "joint_limit": np.sum(over, axis=1),
-            "target_range": np.sum(np.abs(asked - target), axis=1),
-            "air_time": air_reward,
-            "gait_contact": gait_match,
-            "swing_height": clearance,
-            "foot_slide": np.sum(slide * contact, axis=1),
-            "hip_deviation": np.sum(deviation[:, self._hip_index], axis=1),
-            "ankle_roll_deviation": np.sum(deviation[:, self._ankle_roll_index], axis=1),
-            "stand_still": np.sum(deviation, axis=1) * ~moving,
-            "stance": np.sum(np.abs(stance - self._stance), axis=1) * ~moving,
-            "base_height": (qpos[:, 2] - self.stand_height) ** 2,
-            "torque_over_budget": np.sum(np.clip(peak - self._budget, 0.0, None), axis=1),
-            "alive": 1.0,
-            "termination": fallen,
-        }
-        """Each reward term before its weight, by its name in Rewards. Kept for diagnosis."""
-        assert self.terms.keys() == w.__dataclass_fields__.keys()
-        reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
         with np.errstate(over="ignore", invalid="ignore"):
+            torque = self._torque(control, begin)
+            mean_square, peak = np.mean(torque**2, axis=1), np.abs(torque).max(axis=1)
+            self.torque_square += (mean_square - self.torque_square) * (DT / RMS_WINDOW)
+            self.previous_ctrl = ctrl
+            self.state = np.ascontiguousarray(states[:, -1, :])
+            sensor = sensors[:, -1, :]
+            self.steps += 1
+
+            qpos, qvel = self._split()
+            quaternion = qpos[:, 3:7]
+            gravity = _rotate_inverse(quaternion, np.tile([0.0, 0.0, -1.0], (self.n, 1)))
+            velocity = _rotate_inverse(quaternion, qvel[:, :3])
+            gyro = qvel[:, 3:6]
+            q = qpos[:, self._leg_q]
+            dq = qvel[:, self._leg_v]
+
+            def read(name: str) -> np.ndarray:
+                start, size = self._sensor[name]
+                return sensor[:, start : start + size]
+
+            contact = np.concatenate([read("left_contact"), read("right_contact")], axis=1) > 1.0
+            slide = np.stack(
+                [np.linalg.norm(read(f"{s}_sole_velocity")[:, :2], axis=1) for s in ("left", "right")], axis=1
+            )
+            self.air_time = np.where(contact, 0.0, self.air_time + DT)
+            self.contact_time = np.where(contact, self.contact_time + DT, 0.0)
+            moving = np.linalg.norm(self.command, axis=1) > 0.05
+            swing = expected_swing((self.steps - 1) * DT / GAIT_PERIOD % 1.0)
+            swing[~moving] = False
+            self.still_steps = np.where(moving, 0, self.still_steps + 1)
+            gait_match = np.where(~moving & (self.still_steps <= CLOSING_STEPS), 2, np.sum(contact == ~swing, axis=1))
+            sole_height = np.stack([read("left_sole_position")[:, 2], read("right_sole_position")[:, 2]], axis=1)
+            clearance = np.sum(np.clip(sole_height, 0.0, SWING_CLEARANCE) / SWING_CLEARANCE * swing, axis=1)
+            single = contact.sum(axis=1) == 1
+            in_mode = np.where(contact, self.contact_time, self.air_time)
+            air_reward = np.clip(in_mode.min(axis=1), 0.0, AIR_TIME_TARGET) * single * moving
+
+            yaw = np.arctan2(
+                2.0 * (quaternion[:, 0] * quaternion[:, 3] + quaternion[:, 1] * quaternion[:, 2]),
+                1.0 - 2.0 * (quaternion[:, 2] ** 2 + quaternion[:, 3] ** 2),
+            )
+            apart = read("left_sole_position")[:, :2] - read("right_sole_position")[:, :2]
+            c, s = np.cos(yaw), np.sin(yaw)
+            stance = np.stack([c * apart[:, 0] + s * apart[:, 1], c * apart[:, 1] - s * apart[:, 0]], axis=1)
+            over_rating = np.clip(np.sqrt(self.torque_square) / self._rating - RMS_HEADROOM, 0.0, None)
+
+            w = self.rewards
+            linear_error = np.sum((self.command[:, :2] - velocity[:, :2]) ** 2, axis=1)
+            angular_error = (self.command[:, 2] - gyro[:, 2]) ** 2
+            over = np.clip(self._lower + 0.05 - q, 0.0, None) + np.clip(q - (self._upper - 0.05), 0.0, None)
+            deviation = np.abs(q - self._default)
+            fallen = ((gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)) & ~diverged
+            self.terms = {
+                "track_linear": np.exp(-linear_error / 0.03),
+                "track_angular": np.exp(-angular_error / 0.03),
+                "planted": (contact.all(axis=1) & (self.contact_time.min(axis=1) > 0.4) & moving),
+                "vertical_velocity": velocity[:, 2] ** 2,
+                "roll_pitch_rate": np.sum(gyro[:, :2] ** 2, axis=1),
+                "flat_orientation": np.sum(gravity[:, :2] ** 2, axis=1),
+                "action_rate": np.sum((action - self.last_action) ** 2, axis=1),
+                "torque": np.sum(mean_square, axis=1),
+                "torque_rating": np.sum(mean_square / self._rating**2, axis=1),
+                "torque_over_rating": np.sum(over_rating, axis=1),
+                "joint_acceleration": np.sum(((dq - self.last_leg_velocity) / DT) ** 2, axis=1),
+                "joint_limit": np.sum(over, axis=1),
+                "target_range": np.sum(np.abs(asked - target), axis=1),
+                "air_time": air_reward,
+                "gait_contact": gait_match,
+                "swing_height": clearance,
+                "foot_slide": np.sum(slide * contact, axis=1),
+                "hip_deviation": np.sum(deviation[:, self._hip_index], axis=1),
+                "ankle_roll_deviation": np.sum(deviation[:, self._ankle_roll_index], axis=1),
+                "stand_still": np.sum(deviation, axis=1) * ~moving,
+                "stance": np.sum(np.abs(stance - self._stance), axis=1) * ~moving,
+                "base_height": (qpos[:, 2] - self.stand_height) ** 2,
+                "torque_over_budget": np.sum(np.clip(peak - self._budget, 0.0, None), axis=1),
+                "alive": 1.0,
+                "termination": fallen,
+            }
+            """Each reward term before its weight, by its name in Rewards. Kept for diagnosis."""
+            assert self.terms.keys() == w.__dataclass_fields__.keys()
+            reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
             reward_f32 = np.asarray(reward, dtype=np.float32)
         diverged = (
             diverged

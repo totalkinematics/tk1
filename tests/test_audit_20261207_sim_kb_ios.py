@@ -7939,10 +7939,16 @@ RunLoop.main.run(until: Date(timeIntervalSinceNow: 30))
             r3 = json.loads(_rpc(conn, deep_obj_9))
             assert r3 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r3
 
-            # 4. UTF-16LE / UTF-16BE 600-deep nested object cannot bypass byte pre-check
-            utf16_payload = ('{"op":"face","id":4,"text":' + '{"a":' * 600 + "0" + "}" * 600 + "}").encode("utf-16-le")
-            r4 = json.loads(_rpc(conn, utf16_payload))
-            assert r4 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r4
+            # 4. UTF-16LE / UTF-16BE payloads (including flat valid UTF-16LE JSON and U+2200 0x00 0x22
+            #    quote-flipping 600-deep arrays) cannot bypass byte pre-check (pins M-IOS-1).
+            for utf16_payload in (
+                ('{"op":"face","id":4,"text":' + '{"a":' * 600 + "0" + "}" * 600 + "}").encode("utf-16-le"),
+                '{"op":"status","id":4}'.encode("utf-16-le"),
+                b"\xff\xfe" + '{"op":"status","id":4}'.encode("utf-16-le"),
+                ('{"\u2200":' + "[" * 600 + "0" + "]" * 600 + ',"\u2200":1}').encode("utf-16-le"),
+            ):
+                r4 = json.loads(_rpc(conn, utf16_payload))
+                assert r4 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r4
 
             # 5. Depth 8 (at boundary) accepted; flat string with 600 `{` and escaped `\"` / `\\"` accepted
             depth_8 = ('{"op":"status","id":5,"x":' + '{"a":' * 7 + "0" + "}" * 7 + "}").encode()
@@ -9716,12 +9722,24 @@ def test_r29_kinebench_safe_dir_blank_name_close_and_reach_cache_cleanup(tmp_pat
             assert rec["error"] is None, (blank_name, rec)
             assert rec["success"] is True, (blank_name, rec)
             assert rec["agent"] == "unknown", (blank_name, rec)
+        class _RaisingNameWinningAgent:
+            @property
+            def name(self) -> NoReturn:
+                raise RuntimeError("name boom")
+
+            def run(self, episode: Episode) -> dict:
+                episode.call("finish", {"answer": str(episode.setup.truth["answer"])})
+                return {"stop": "finish"}
+
+        raising_name_rec = runner.run_one(_RaisingNameWinningAgent(), "count", 0)
+        assert raising_name_rec["error"] is None and raising_name_rec["success"] is True
+        assert raising_name_rec["agent"] == "unknown"
         assert runner.run_one(_CrashingAgent(), "count", 0)["error"] == "RuntimeError: agent boom"
         with pytest.raises(RuntimeError, match="settings boom"):
             runner.run_one(_RaisingSettingsAgent(), "count", 0)
         mp.setitem(runner.TASKS, "count", dataclasses.replace(TASKS["count"], score=_crashing_score))
         assert runner.run_one(NullAgent(), "count", 0)["error"] == "ValueError: scorer boom"
-    assert len(closed) == 6
+    assert len(closed) == 7
 
     # 4. _save_reach_cache FD and .tmp cleanup on OSError and BaseException (NEON-R28-4).
     cache_dir = tmp_path / "reach_cache"
@@ -9891,14 +9909,20 @@ def test_r29_episode_and_sim_robot_close_isolate_teardown_errors(monkeypatch) ->
         sim2.close()
     assert sim2._closed is True and not rt2._thread.is_alive()
 
-    # 3. Episode.__post_init__() closes SimRobot and stops Daemon if initialization fails after SimRobot creation.
+    # 3. Episode.__post_init__() closes SimRobot and stops Daemon on both Exception and BaseException (pins M-KB-1).
     created_sims: list[SimRobot] = []
+    daemon_stopped: list[int] = []
     real_sim_cls = kb_episode.SimRobot
+    real_daemon_stop = kb_episode.Daemon.stop
 
     def _tracking_sim(*args, **kwargs):
         s = real_sim_cls(*args, **kwargs)
         created_sims.append(s)
         return s
+
+    def _tracking_daemon_stop(self) -> None:
+        daemon_stopped.append(1)
+        real_daemon_stop(self)
 
     with monkeypatch.context() as mp:
         mp.setattr(kb_episode, "SimRobot", _tracking_sim)
@@ -9910,4 +9934,132 @@ def test_r29_episode_and_sim_robot_close_isolate_teardown_errors(monkeypatch) ->
         with pytest.raises(RuntimeError, match="daemon start failed"):
             Episode(TASKS["count"], seed=0)
     assert len(created_sims) == 1 and created_sims[0]._closed is True
+
+    # 3b. KeyboardInterrupt in Daemon.start rolls back SimRobot (kills M-KB-1: BaseException -> Exception).
+    with monkeypatch.context() as mp:
+        mp.setattr(kb_episode, "SimRobot", _tracking_sim)
+        mp.setattr(
+            kb_episode.Daemon,
+            "start",
+            lambda self, **_k: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c in daemon.start")),
+        )
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c in daemon.start"):
+            Episode(TASKS["count"], seed=0)
+    assert len(created_sims) == 2 and created_sims[1]._closed is True
+
+    # 3c. KeyboardInterrupt AFTER Daemon.start succeeds calls daemon.stop() AND closes SimRobot.
+    with monkeypatch.context() as mp:
+        mp.setattr(kb_episode, "SimRobot", _tracking_sim)
+        mp.setattr(kb_episode.Daemon, "stop", _tracking_daemon_stop)
+        mp.setattr(
+            kb_episode,
+            "Robot",
+            lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c after daemon.start")),
+        )
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c after daemon.start"):
+            Episode(TASKS["count"], seed=0)
+    assert len(created_sims) == 3 and created_sims[2]._closed is True and len(daemon_stopped) == 1
+
+
+def test_r30_ios_lines_utf16_bom_and_blink_open_margin_guards(tmp_path) -> None:
+    """NEON-R29-8 fast executable Swift guard pins (kills M-IOS-1 and M-IOS-4 even under `-m 'not slow'`):
+    1. Lines.withinJSONDepth rejects 0x00, 0xFE, 0xFF individually and UTF-16LE/BE U+2200 quote-flipping
+       nested payloads while accepting valid UTF-8 JSON.
+    2. Blink.isShut applies openMargin (0.005 s) so early TimelineView wakeups before 0.125 s read as open."""
+    import shutil
+    import subprocess
+
+    if shutil.which("xcrun") is None:
+        pytest.skip("needs Xcode's swiftc")
+
+    ios = sim_model.REPO / "ios" / "TK1Face"
+    main = tmp_path / "main.swift"
+    main.write_text(
+        """import Foundation
+import SwiftUI
+
+func expect(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \\(msg)\\n", stderr)
+        exit(1)
+    }
+}
+
+// M-IOS-1: NUL (0x00) and illegal UTF-8 / UTF-16 BOM bytes (0xFE, 0xFF) must all be rejected.
+expect(Lines.withinJSONDepth(Data(#"{"op":"status","id":1}"#.utf8)), "valid UTF-8 accepted")
+expect(!Lines.withinJSONDepth(Data([0x7B, 0x00, 0x7D])), "0x00 rejected")
+expect(!Lines.withinJSONDepth(Data([0xFE, 0x7B, 0x7D])), "0xFE rejected")
+expect(!Lines.withinJSONDepth(Data([0xFF, 0x7B, 0x7D])), "0xFF rejected")
+
+let nested = #"{"\\u{2200}":"# + String(repeating: "[", count: 20) + "0" + String(repeating: "]", count: 20) + #","\\u{2200}":1}"#
+let utf16le = nested.data(using: .utf16LittleEndian)!
+let utf16be = nested.data(using: .utf16BigEndian)!
+let flatUtf16le = #"{"op":"status","id":1}"#.data(using: .utf16LittleEndian)!
+expect(!Lines.withinJSONDepth(utf16le), "UTF-16LE U+2200 quote-flipping depth bypass rejected")
+expect(!Lines.withinJSONDepth(utf16be), "UTF-16BE U+2200 quote-flipping depth bypass rejected")
+expect(!Lines.withinJSONDepth(flatUtf16le), "flat UTF-16LE rejected")
+expect(Lines.parseRequest(flatUtf16le) == nil, "parseRequest rejects flat UTF-16LE")
+
+// M-IOS-4: Blink.isShut must apply openMargin (0.005 s) for early TimelineView wakeups before 0.125 s.
+expect(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.0)) == true, "shut at 0.0")
+expect(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.119)) == true, "shut at 0.119")
+expect(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.120)) == false, "open at 0.120 margin edge")
+expect(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.124)) == false, "open at 0.124 early wakeup")
+expect(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: -3.876)) == false, "open at negative date early wakeup")
+expect(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1_073_741_824.124)) == false, "open at far-future early wakeup")
+print("OK")
+"""
+    )
+    program = tmp_path / "r30_ios_guards"
+    built = subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-swift-version",
+            "5",
+            "-strict-concurrency=complete",
+            "-warnings-as-errors",
+            "-o",
+            str(program),
+            str(ios / "Lines.swift"),
+            str(ios / "Blink.swift"),
+            str(main),
+        ],
+        capture_output=True,
+        timeout=300,
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+    ran = subprocess.run([str(program)], capture_output=True, timeout=60)
+    assert ran.returncode == 0 and ran.stdout.decode().strip() == "OK", ran.stderr.decode()[-2000:]
+
+
+def test_r30_chat_completions_agent_nullable_usage_tokens() -> None:
+    """NEON-R29-I2 fast-lane pin: ChatCompletionsAgent.run handles None prompt_tokens/completion_tokens."""
+    from types import SimpleNamespace
+
+    from kinebench.agents import ChatCompletionsAgent
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    for prompt_tok, comp_tok, exp_in, exp_out in ((None, None, 0, 0), (15, None, 15, 0), (None, 9, 0, 9)):
+        message = SimpleNamespace(
+            content="done",
+            tool_calls=None,
+            model_dump=lambda exclude_none=True: {"role": "assistant", "content": "done"},
+        )
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=message)],
+            usage=SimpleNamespace(prompt_tokens=prompt_tok, completion_tokens=comp_tok),
+        )
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=lambda _r=response, **_k: _r))
+        )
+        agent = ChatCompletionsAgent("test-model", "openai", client=fake_client)
+        episode = Episode(TASKS["count"], seed=0)
+        try:
+            usage = agent.run(episode)
+        finally:
+            episode.close()
+        assert usage["input_tokens"] == exp_in and usage["output_tokens"] == exp_out
+
 

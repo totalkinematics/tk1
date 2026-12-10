@@ -365,7 +365,48 @@ def test_run_one_closes_its_episode_on_every_path_and_preserves_blank_name_wins(
         runner.run_one(_BadSettingsAgent(), "count", 0)
     win = runner.run_one(_BlankWinningAgent("   "), "count", 0)
     assert win["error"] is None and win["success"] is True and win["agent"] == "unknown"
+
+    class _RaisingNameWinningAgent:
+        @property
+        def name(self) -> NoReturn:
+            raise RuntimeError("name property failed")
+
+        def run(self, episode: Episode) -> dict:
+            episode.call("finish", {"answer": str(episode.setup.truth["answer"])})
+            return {"stop": "finish"}
+
+    raising_win = runner.run_one(_RaisingNameWinningAgent(), "count", 0)
+    assert raising_win["error"] is None and raising_win["success"] is True and raising_win["agent"] == "unknown"
+
     monkeypatch.setitem(runner.TASKS, "count", dataclasses.replace(TASKS["count"], score=_crashing_score))
     assert runner.run_one(NullAgent(), "count", 0)["error"] == "ValueError: the scorer crashed"
-    assert len(closed) == 5, "every run_one path must close its episode"
+    assert len(closed) == 6, "every run_one path must close its episode"
+
+
+def test_chat_completions_agent_handles_nullable_usage_token_counts() -> None:
+    """NEON-R29-I2: ChatCompletionsAgent.run guards None prompt_tokens / completion_tokens without TypeError."""
+    for prompt_tok, comp_tok, exp_in, exp_out in (
+        (None, None, 0, 0),
+        (12, None, 12, 0),
+        (None, 7, 0, 7),
+    ):
+        message = SimpleNamespace(
+            content="done",
+            tool_calls=None,
+            model_dump=lambda exclude_none=True: {"role": "assistant", "content": "done"},
+        )
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=message)],
+            usage=SimpleNamespace(prompt_tokens=prompt_tok, completion_tokens=comp_tok),
+        )
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=lambda _r=response, **_k: _r))
+        )
+        agent = ChatCompletionsAgent("test-model", "openai", client=fake_client)
+        episode = Episode(TASKS["count"], seed=0)
+        try:
+            usage = agent.run(episode)
+        finally:
+            episode.close()
+        assert usage["input_tokens"] == exp_in and usage["output_tokens"] == exp_out
 

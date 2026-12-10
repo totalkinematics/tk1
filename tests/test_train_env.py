@@ -2444,5 +2444,84 @@ def test_checkpoint_state_dict_allowlists_tensor_subclasses_and_log_std_guards(
             ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), bad_init_std)  # type: ignore[arg-type]
 
 
+def test_r30_walk_env_step_diverging_huge_and_inf_states_emit_no_runtime_warning(monkeypatch) -> None:
+    """NEON-R29-6: WalkEnv.step wraps post-rollout kinematics/reward arithmetic in np.errstate so huge finite
+    velocities or Inf states/sensors never raise NumPy RuntimeWarning under -W error before divergence reset."""
+    import warnings
+
+    from sim.train.env import Rewards
+
+    for mode in ("huge_vel", "inf_zero_weight"):
+        rewards = Rewards(foot_slide=0.0) if mode == "inf_zero_weight" else Rewards()
+        local_env = WalkEnv(2, 1, seed=0, variants=1, rewards=rewards)
+        local_env.noise = False
+        try:
+            real_rollout = local_env._pool.rollout
+
+            def _poisoned_rollout(*args, _real=real_rollout, _mode=mode, _env=local_env, **kwargs):
+                states, sensors = _real(*args, **kwargs)
+                states = states.copy()
+                sensors = sensors.copy()
+                if _mode == "huge_vel":
+                    states[0, -1, 1 + _env.nq : 1 + _env.nq + 6] = 1e200
+                else:
+                    states[0, -1, 1 + _env.nq : 1 + _env.nq + 6] = np.inf
+                    sensors[0, -1, :] = np.inf
+                return states, sensors
+
+            monkeypatch.setattr(local_env._pool, "rollout", _poisoned_rollout)
+            action = np.zeros((2, len(LEG_JOINTS)), dtype=np.float32)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                policy, critic, reward, done, timed_out = local_env.step(action)
+            assert bool(local_env.diverged[0]) is True, mode
+            assert bool(done[0]) is True and bool(timed_out[0]) is True, mode
+            assert float(reward[0]) == 0.0, mode
+            assert np.isfinite(policy).all() and np.isfinite(critic).all() and np.isfinite(reward).all(), mode
+        finally:
+            local_env.close()
+
+
+def test_r30_learner_update_handles_single_element_batch_without_nan_or_warning() -> None:
+    """NEON-R29-I3: Learner.update uses std(unbiased=False) so a 1-element (steps=1, num_envs=1) batch produces
+    finite loss/stats with zero UserWarning under -W error."""
+    import math
+    import warnings
+
+    import torch
+
+    from sim.train import ppo
+    from sim.train.env import OBSERVATION_SIZE, PRIVILEGED_SIZE
+
+    torch.manual_seed(0)
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config(epochs=1, minibatches=1, symmetry=0.0))
+    obs = torch.zeros(1, 1, OBSERVATION_SIZE)
+    priv = torch.zeros(1, 1, PRIVILEGED_SIZE)
+    with torch.no_grad():
+        dist = model.distribution(obs[0])
+        act = dist.mean.clone()
+        log_prob = dist.log_prob(act).sum(-1)
+        val = model.value(priv[0])
+    batch = {
+        "observation": obs,
+        "privileged": priv,
+        "action": act.unsqueeze(0),
+        "log_prob": log_prob.unsqueeze(0),
+        "mean": dist.mean.unsqueeze(0),
+        "std": dist.stddev.unsqueeze(0),
+        "value": val.unsqueeze(0),
+        "reward": torch.tensor([[1.0]]),
+        "done": torch.tensor([[0.0]]),
+    }
+    last_value = torch.tensor([0.5])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        stats = learner.update(batch, last_value)
+    assert all(math.isfinite(v) for v in stats.values()), stats
+    ppo.assert_finite_model(model)
+
+
+
 
 

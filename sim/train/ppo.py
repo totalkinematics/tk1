@@ -755,7 +755,7 @@ class Learner:
         returns = advantages + values
         flat = {key: value.flatten(0, 1) for key, value in batch.items()}
         flat_advantages = advantages.flatten()
-        flat_advantages = (flat_advantages - flat_advantages.mean()) / (flat_advantages.std() + 1.0e-8)
+        flat_advantages = (flat_advantages - flat_advantages.mean()) / (flat_advantages.std(unbiased=False) + 1.0e-8)
         flat_returns = returns.flatten()
         count = flat_returns.shape[0]
         stats = {"policy_loss": 0.0, "value_loss": 0.0, "kl": 0.0}

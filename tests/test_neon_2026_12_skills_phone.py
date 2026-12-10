@@ -567,6 +567,11 @@ def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) ->
         '    }.joined(separator: ",")\n'
         '    print("\\(t)|\\(edges)")\n'
         "}\n"
+        "// M-IOS-4: sub-millisecond early TimelineView wakeup before the 0.125 s open edge must read as open.\n"
+        "precondition(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.119)) == true)\n"
+        "precondition(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.120)) == false)\n"
+        "precondition(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: 1000.124)) == false)\n"
+        "precondition(Blink.isShut(at: Date(timeIntervalSinceReferenceDate: -3.876)) == false)\n"
     )
     program = tmp_path / "blink"
     built = subprocess.run(
