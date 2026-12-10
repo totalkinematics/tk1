@@ -1203,11 +1203,15 @@ def main() -> None:
             if refused is None:
                 print(f"stopping: damping for {STAND_DOWN_SECONDS:g} s, then resetting the actuators", flush=True)
                 daemon.stop(STAND_DOWN_SECONDS)
-            elif daemon.recorder is not None:
+            elif getattr(daemon, "recorder", None) is not None:
                 daemon.recorder.close()
             server.server_close()
-            with daemon.lock:
-                daemon._shut_down = True
+            lock = getattr(daemon, "lock", None)
+            if lock is not None:
+                with lock:
+                    daemon._shut_down = True
+                    hardware.close()
+            else:
                 hardware.close()
         if refused is not None:
             raise SystemExit(str(refused))

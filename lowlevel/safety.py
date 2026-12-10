@@ -476,11 +476,6 @@ class Supervisor:
                 f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
                 f"off at the power board {limits.battery_cut_after:.0f} s after this trip"
             )
-        if battery.volts > limits.battery_overvoltage:
-            return (
-                f"battery overvoltage at {battery.volts:.1f} V (limit {limits.battery_overvoltage:.1f} V): "
-                "check the regen clamp and pack voltage"
-            )
         if voltage_untrusted and voltage_untrusted_reason is None:
             swapped = _swapped_low_voltage(battery.volts, limits.battery_trip)
             if swapped is not None:
@@ -489,6 +484,11 @@ class Supervisor:
                     f"(below {limits.battery_trip:.1f} V) before VOLTS_ORDER is confirmed: verify power-board "
                     "voltage byte order (docs/build.md, C2) or charge both packs"
                 )
+        if battery.volts > limits.battery_overvoltage:
+            return (
+                f"battery overvoltage at {battery.volts:.1f} V (limit {limits.battery_overvoltage:.1f} V): "
+                "check the regen clamp and pack voltage"
+            )
         if not math.isfinite(command_time):
             return "command time is not finite"
         command_age = now - command_time
