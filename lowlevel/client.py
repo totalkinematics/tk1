@@ -53,9 +53,10 @@ class RobotLink(Protocol):
 
 
 def _well_formed(reply: Any, request_id: int) -> bool:
-    return (
-        isinstance(reply, dict) and reply.get("id") == request_id and (("result" in reply) != ("error" in reply))
-    )
+    if not isinstance(reply, dict):
+        return False
+    reply_id = reply.get("id")
+    return type(reply_id) is int and reply_id == request_id and (("result" in reply) != ("error" in reply))
 
 
 class _Channel:
@@ -73,7 +74,7 @@ class _Channel:
         self.drop()
         try:
             sock = socket.create_connection(self._address, timeout=self._timeout)
-        except OSError as error:
+        except (OSError, UnicodeError) as error:
             host, port = self._address
             raise DaemonNotAnswering(f"the daemon is not answering at {host}:{port}: {error}") from error
         try:
@@ -252,6 +253,9 @@ LEVEL_PASS = 0.5
 
 def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     """Average status gravity for --seconds with the torso set level and print the imu_trim that levels it (TKS-6)."""
+    if not (math.isfinite(args.seconds) and args.seconds > 0.0):
+        print("refused: --seconds must be a finite number above 0", file=out)
+        return 1
     samples, trim = [], (0.0, 0.0)
     end = time.monotonic() + args.seconds
     while not samples or time.monotonic() < end:
@@ -300,12 +304,18 @@ def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
+    if not (math.isfinite(args.seconds) and args.seconds >= 0.0):
+        print("refused: --seconds must be finite and 0 or above", file=out)
+        return 1
+    if not all(math.isfinite(v) for v in velocity.values()):
+        print("refused: --forward, --sideways and --turn must be finite numbers", file=out)
+        return 1
     reply = link.call("walk")
     if not reply["ok"]:
         print(f"refused: {reply['reason']}", file=out)
         return 1
-    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
-    if args.seconds <= 0.0 or not any(velocity.values()):
+    if args.seconds == 0.0 or not any(velocity.values()):
         print(
             "walking with no velocity: it takes the stand hold again after 1 s. Give --forward, --sideways or --turn "
             "with --seconds to drive",
