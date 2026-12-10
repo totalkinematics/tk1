@@ -121,3 +121,68 @@ def test_without_a_daemon_or_a_bridge_it_refuses(monkeypatch) -> None:
     monkeypatch.setattr(client, "TcpLink", _no_daemon)
     with pytest.raises(SystemExit, match="nothing sent"):
         bench.stop_check("/nonexistent/tk1-imu", no_bridge=False)
+
+
+def test_r32_daemon_released_refuses_latched_battery_cut_and_untrusted_telemetry() -> None:
+    """R32 CARBON-R31-1: Daemon.status() exposes battery_cut and daemon_released() refuses with PackLow
+    when battery_cut is latched or power_board.voltage_untrusted is True, sending zero frames."""
+    from lowlevel.daemon import Daemon
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    # 1) Daemon.status() exposes robot.supervisor.battery_cut
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("status", {})["battery_cut"] is None
+        daemon.loop.robot.supervisor.battery_cut = "battery under 40.8 V 60 s ago: motor power switched off"
+        assert daemon.call("status", {})["battery_cut"] == daemon.loop.robot.supervisor.battery_cut
+    finally:
+        daemon.stop()
+
+    # 2) daemon_released() raises PackLow on non-null battery_cut or voltage_untrusted=True
+    bus, clock = Bus(), Clock()
+    cut_msg = "battery under 40.8 V 60 s ago: power-clear is refused until the pack reads 43.2 V or more"
+    with pytest.raises(pb.PackLow, match="battery under 40.8 V"):
+        pb.clear_faults(
+            bus, clock.now, clock.sleep,
+            stops_released=bench.daemon_released(Link({"emergency_stop": False, "battery_cut": cut_msg})),
+        )
+    assert bus.sent == []
+
+    # Untrusted without reason (unproven VOLTS_ORDER)
+    with pytest.raises(pb.PackLow, match="VOLTS_ORDER unconfirmed"):
+        pb.clear_faults(
+            bus, clock.now, clock.sleep,
+            stops_released=bench.daemon_released(
+                Link({"emergency_stop": False, "power_board": {"voltage_untrusted": True}})
+            ),
+        )
+    assert bus.sent == []
+
+    # Untrusted with OOR recovery reason
+    with pytest.raises(pb.PackLow, match="recent out-of-range"):
+        pb.clear_faults(
+            bus, clock.now, clock.sleep,
+            stops_released=bench.daemon_released(
+                Link(
+                    {
+                        "emergency_stop": False,
+                        "power_board": {
+                            "voltage_untrusted": True,
+                            "voltage_untrusted_reason": "recent out-of-range recovery",
+                        },
+                    }
+                )
+            ),
+        )
+    assert bus.sent == []
+
+    # Trusted power_board or power_board=None returns True; estop=True still returns False; resistor_hot raises ResistorHot
+    assert bench.daemon_released(Link({"emergency_stop": False, "power_board": None}))() is True
+    assert bench.daemon_released(Link({"emergency_stop": False, "power_board": {"voltage_untrusted": False}}))() is True
+    assert bench.daemon_released(Link({"emergency_stop": True, "battery_cut": cut_msg}))() is False
+    with pytest.raises(pb.ResistorHot):
+        bench.daemon_released(Link({"emergency_stop": False, "resistor_hot": True, "battery_cut": cut_msg}))()
+

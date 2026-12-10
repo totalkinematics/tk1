@@ -25,7 +25,7 @@ from enum import Enum, IntEnum
 from pathlib import Path
 
 from lowlevel.bus import Bus, BusError, Frame
-from lowlevel.safety import LIMITS, _swapped_volts
+from lowlevel.safety import LIMITS, _swapped_low_voltage, _swapped_volts
 from spec.robot import Body
 
 POWER_ID = 0xAA
@@ -385,7 +385,7 @@ def _volts_order_explains(volts: float) -> bool:
     Because byte-symmetric readings (0.00 V = 0x0000, 655.35 V = 0xFFFF, 2.57 V = 0x0101, 12.85 V = 0x0505,
     87.38 V = 0x2222, ...) swap to themselves, every byte-symmetric out-of-range value, non-finite or out-of-uint16
     value, and reading whose swap stays outside `VOLTS_RANGE` (e.g. 0.01 V <-> 2.56 V) returns False."""
-    if not math.isfinite(volts) or VOLTS_RANGE[0] <= volts <= VOLTS_RANGE[1]:
+    if VOLTS_RANGE[0] <= volts <= VOLTS_RANGE[1]:
         return False
     swapped = _swapped_volts(volts)
     return swapped is not None and VOLTS_RANGE[0] <= swapped <= VOLTS_RANGE[1]
@@ -403,7 +403,7 @@ def _is_volts_order_alias(volts: float) -> bool:
     `0..VOLTS_RANGE[1]` (covering both 15..70 V pack/supply bands and sub-15 V inputs such as a decaying/browned-out
     rail or BMS trip). Only a reading whose byte-swapped value exceeds `VOLTS_RANGE[1]` (impossible > 70 V, e.g.
     48.00 V <-> 491.70 V, 46.00 V <-> 635.05 V, 49.00 V <-> 92.35 V) proves `VOLTS_ORDER`."""
-    if not math.isfinite(volts) or not VOLTS_RANGE[0] <= volts <= VOLTS_RANGE[1]:
+    if not VOLTS_RANGE[0] <= volts <= VOLTS_RANGE[1]:
         return False
     swapped = _swapped_volts(volts)
     assert swapped is not None
@@ -414,7 +414,7 @@ def _is_bench_high_swap_alias(volts: float) -> bool:
     """True when an in-range `<= BENCH_MAX_INPUT` reading could be a byte-swapped `> BENCH_MAX_INPUT` input
     (`BENCH_MAX_INPUT < swapped <= VOLTS_RANGE[1]`, e.g. a full 51.38 V 12S pack `0x1412` decoded in `<H` as
     `46.28 V`, or `56.50 V` as `46.30 V`)."""
-    if not math.isfinite(volts) or not VOLTS_RANGE[0] <= volts <= BENCH_MAX_INPUT:
+    if not VOLTS_RANGE[0] <= volts <= BENCH_MAX_INPUT:
         return False
     swapped = _swapped_volts(volts)
     assert swapped is not None
@@ -703,6 +703,7 @@ def power_on(
     restart: bool = False,
     settle: float = 0.5,
     channel: str = POWER_CHANNEL,
+    volts_order_verified: bool | None = None,
 ) -> Status | None:
     """Switch motor power on, clearing the board's faults or restarting it if asked, then read its status. Every
     command that switches motor power on comes through here: power-vmbus on and power-restart skipped the flat-pack
@@ -718,26 +719,37 @@ def power_on(
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     before = read_status(bus, now, sleep)
-    if before is not None and not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
-        # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5),
-        # while byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001) indicate a telemetry/link fault.
-        if _volts_order_explains(before.battery_voltage):
+    if before is not None:
+        if not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
+            # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5),
+            # while byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001) indicate a telemetry/link fault.
+            if _volts_order_explains(before.battery_voltage):
+                raise PackLow(
+                    f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
+                    "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+                )
             raise PackLow(
                 f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-                "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+                f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{_power_raw_hint(channel)}`). "
+                "Motor power stays off"
             )
-        raise PackLow(
-            f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-            f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{_power_raw_hint(channel)}`). "
-            "Motor power stays off"
-        )
-    if before is not None and before.battery_voltage < PACK_LOW:
-        # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
-        # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
-        raise PackLow(
-            f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
-            "XT90-S key and charge both packs (docs/build.md section 11)"
-        )
+        if before.battery_voltage < PACK_LOW:
+            # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
+            # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
+            raise PackLow(
+                f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
+                "XT90-S key and charge both packs (docs/build.md section 11)"
+            )
+        order_verified = VOLTS_ORDER_VERIFIED if volts_order_verified is None else volts_order_verified
+        if not order_verified:
+            swapped = _swapped_low_voltage(before.battery_voltage, PACK_LOW)
+            if swapped is not None:
+                raise PackLow(
+                    f"the pack reads {before.battery_voltage:.1f} V, which matches a byte-swapped {swapped:.1f} V "
+                    f"input (under {PACK_LOW:.1f} V) before VOLTS_ORDER is confirmed ({VOLTS_ORDER!r}): motor power "
+                    f"stays off. Read the first two data bytes of a status frame from `{_power_raw_hint(channel)}` "
+                    "and set VOLTS_ORDER / VOLTS_ORDER_VERIFIED (docs/build.md, C2), or charge both packs"
+                )
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     bus.send(control(motor_power=True, clear_faults=clear_faults, restart=restart))
@@ -753,13 +765,23 @@ def clear_faults(
     stops_released: Callable[[], bool],
     settle: float = 0.5,
     channel: str = POWER_CHANNEL,
+    volts_order_verified: bool | None = None,
 ) -> Status | None:
     """Ask the board to clear its faults and switch motor power back on, then read its status, through power_on.
 
     The manual calls an e-stop unrecoverable without reapplying input power. Whether this frame restores the branches
     anyway is learnt at commissioning step C1; the status returned says which.
     """
-    return power_on(bus, now, sleep, stops_released=stops_released, clear_faults=True, settle=settle, channel=channel)
+    return power_on(
+        bus,
+        now,
+        sleep,
+        stops_released=stops_released,
+        clear_faults=True,
+        settle=settle,
+        channel=channel,
+        volts_order_verified=volts_order_verified,
+    )
 
 
 CLAMP_TOLERANCE = 0.05
@@ -1768,6 +1790,10 @@ class Monitor:
         status frames whose raw bytes alias into `VOLTS_RANGE` (e.g. a flat `38.58 V = 0x0F12` 12S pack reading as
         `46.23 V` in `<H`) cannot set `_ever_saw_in_range_volts` or surface an aliased in-range `battery_voltage` to
         `Supervisor.battery_cut`."""
+        self._latched_raw_volts: float | None = None
+        """Unmasked in-range voltage from the newest status frame while `_oor_latched_volts` is active, exposed in
+        `report()` so `Supervisor.battery_cut_due()` can still cut motor power after 60 s on a flat pack without
+        clearing the session latch."""
         self._confirm_low_since: float | None = None
         """Timestamp when unbroken observed in-range `<= BENCH_MAX_INPUT` readings began for the current pending
         `PowerSource.BENCH` re-setup or live OOR recovery (reset on any new silence/queried restart,
@@ -1931,13 +1957,17 @@ class Monitor:
             data["readback_lost"] = self.readback_lost
         if self.voltage_untrusted:
             data["voltage_untrusted"] = True
-            if self._ever_saw_in_range_volts:
+            if self._confirm_oor_volts is not None:
                 data["voltage_untrusted_reason"] = (
                     f"recent out-of-range power-board voltage reading is still confirming recovery "
                     f"({BENCH_REGEN_WINDOW:g} s of unbroken in-range telemetry required)"
                 )
+            if not self._ever_saw_in_range_volts:
+                data["volts_order_unproven"] = True
         if self._oor_latched_volts is not None:
             data["telemetry_latched"] = True
+            if self._latched_raw_volts is not None:
+                data["latched_raw_volts"] = self._latched_raw_volts
         return data
 
     def _send_verify_reads(self, now: float) -> None:
@@ -2050,12 +2080,10 @@ class Monitor:
         return now is not None and now > self._contact
 
     def _merge_refusal_send_error(self, prev_refused: str | None, refused: str) -> None:
-        if self._setup_send_error is not None and self._setup_send_error != prev_refused:
-            tail = (
-                self._setup_send_error.removeprefix(f"{prev_refused} Also: ")
-                if prev_refused is not None
-                else self._setup_send_error
-            )
+        send_error = self._setup_send_error
+        if send_error != prev_refused:
+            assert send_error is not None
+            tail = send_error.removeprefix(f"{prev_refused} Also: ") if prev_refused is not None else send_error
             self._setup_send_error = _merge_owed(refused, tail)
         else:
             self._setup_send_error = refused
@@ -2101,6 +2129,7 @@ class Monitor:
         self._setup_owed = True
 
     def _latch_sustained_bench_overvoltage(self, now: float) -> None:
+        assert self._high_volts_since is not None
         if (
             self._confirm_oor_volts is not None
             and not self._ever_saw_in_range_volts
@@ -2108,7 +2137,7 @@ class Monitor:
         ):
             high_v = (
                 self._high_volts_min
-                if self._high_volts_since is not None and now - self._high_volts_since >= BENCH_REGEN_WINDOW - 1e-9
+                if now - self._high_volts_since >= BENCH_REGEN_WINDOW - 1e-9
                 else min(volts for _, end, volts in self._high_intervals if end > now - BENCH_HIGH_WINDOW)
             )
             assert high_v is not None
@@ -2123,7 +2152,7 @@ class Monitor:
             )
             self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
             return
-        if self._high_volts_since is not None and now - self._high_volts_since >= BENCH_REGEN_WINDOW - 1e-9:
+        if now - self._high_volts_since >= BENCH_REGEN_WINDOW - 1e-9:
             assert self._high_volts_min is not None
             full_charge, refused = discharge_setting(self.source, self._high_volts_min, channel=self.channel)
             assert refused is not None
@@ -2302,9 +2331,17 @@ class Monitor:
                         and _is_bench_high_swap_alias(status.battery_voltage)
                     ):
                         self._confirm_high_alias_volts = status.battery_voltage
-                    oor_recovering_in_range = (
-                        (self.source is PowerSource.PACK or self._source_refused is not None)
-                        and self._confirm_oor_volts is not None
+                    alias_blocks_bench = not self._ever_saw_in_range_volts and (
+                        (
+                            self._confirm_oor_volts is not None
+                            and _volts_order_latch_oor(self._confirm_oor_volts)
+                        )
+                        or self._confirm_high_alias_volts is not None
+                    )
+                    oor_recovering_in_range = self._confirm_oor_volts is not None and (
+                        self.source is PowerSource.PACK
+                        or self._source_refused is not None
+                        or (not self._setup_owed and not alias_blocks_bench)
                     )
                     if oor_recovering_in_range:
                         if self._pack_valid_since is None:
@@ -2354,19 +2391,8 @@ class Monitor:
                                 self._live_low_since = now
                             elif now - self._live_low_since >= BENCH_REGEN_WINDOW / 2.0 - 1e-9:
                                 self._high_intervals.clear()
-                            if (self._setup_owed or self._confirm_oor_volts is not None) and self._source_refused is None:
-                                alias_blocks_recovery = (
-                                    is_alias
-                                    and not self._ever_saw_in_range_volts
-                                    and (
-                                        (
-                                            self._confirm_oor_volts is not None
-                                            and _volts_order_latch_oor(self._confirm_oor_volts)
-                                        )
-                                        or self._confirm_high_alias_volts is not None
-                                    )
-                                )
-                                if alias_blocks_recovery:
+                            if self._setup_owed and self._source_refused is None:
+                                if alias_blocks_bench:
                                     self._confirm_low_since = None
                                 else:
                                     if self._confirm_low_since is None:
@@ -2375,8 +2401,6 @@ class Monitor:
                                         self._confirm_elapsed = 0.0
                                         self._confirm_peak_high = None
                                         self._confirm_oor_volts = None
-                                        if not self._setup_owed:
-                                            self._confirm_low_since = None
             else:
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2422,7 +2446,10 @@ class Monitor:
                     assert refused is not None
                     self._latch_volts_order_oor(oor_v, full_charge, refused)
             if self._oor_latched_volts is not None and VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+                self._latched_raw_volts = status.battery_voltage
                 status = replace(status, battery_voltage=self._oor_latched_volts)
+            else:
+                self._latched_raw_volts = None
             self._contact = now
             self.latest = Report(status, now)
         if (
@@ -2528,10 +2555,12 @@ class Monitor:
                         "48.0 V bench clamp"
                     )
                 elif self._confirm_high_alias_volts is not None:
-                    swapped = _swapped_volts(self._confirm_high_alias_volts)
+                    alias_v = self._confirm_high_alias_volts
+                    swapped = _swapped_volts(alias_v)
                     assert swapped is not None
+                    current = "" if latest_v == alias_v else f" (currently {latest_v:.1f} V)"
                     self._confirm_error = (
-                        f"power_source is bench, and input reads {latest_v:.1f} V {when}, which matches a "
+                        f"power_source is bench, and input read {alias_v:.1f} V {when}{current}, which matches a "
                         f"byte-swapped {swapped:.1f} V input (above {BENCH_MAX_INPUT:.1f} V) before VOLTS_ORDER is "
                         "confirmed: confirming byte order before writing the 48.0 V bench clamp"
                     )
@@ -2567,10 +2596,12 @@ class Monitor:
         elif self._confirm_high_alias_volts is not None:
             assert self.latest is not None
             latest_v = self.latest.status.battery_voltage
-            swapped = _swapped_volts(self._confirm_high_alias_volts)
+            alias_v = self._confirm_high_alias_volts
+            swapped = _swapped_volts(alias_v)
             assert swapped is not None
+            current = "" if latest_v == alias_v else f" (currently {latest_v:.1f} V)"
             self._confirm_error = (
-                f"power_source is bench, and input reads {latest_v:.1f} V, which matches a byte-swapped "
+                f"power_source is bench, and input read {alias_v:.1f} V{current}, which matches a byte-swapped "
                 f"{swapped:.1f} V input (above {BENCH_MAX_INPUT:.1f} V) before VOLTS_ORDER is confirmed: "
                 "confirming byte order (docs/build.md, C2)"
             )
