@@ -458,12 +458,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = None, measured=input) -> int:
     args = build_parser().parse_args(argv)
     out = sys.stdout if out is None else out
-    owned = robot is None
+    owned: tuple[Any, Robot] | None = None
     try:
         if robot is None:
             from mcp_server import server  # the Robot the tools drive: this checks that one
 
-            robot = server.robot()
+            robot, created = server._acquire_robot()
+            if created:
+                owned = (server, robot)
         if args.command == "reach":
             side: Side = args.side or ("left" if args.y >= 0.0 else "right")
             return reach_check(robot, side, np.array([args.x, args.y, args.z]), out, measured)
@@ -485,12 +487,12 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
     except KeyboardInterrupt:
         return 130
     finally:
-        if owned:
-            from mcp_server.server import _close_robot_resources, close_robot
-
-            closed = close_robot()
-            if robot is not None and closed is not robot:
-                _close_robot_resources(robot)
+        if owned is not None:
+            owned_server, owned_robot = owned
+            with owned_server._robot_lock:
+                if owned_server._robot is owned_robot:
+                    owned_server._robot = None
+            owned_server._close_resources(owned_robot.cameras, owned_robot.phone, owned_robot.link)
 
 
 if __name__ == "__main__":

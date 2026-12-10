@@ -298,6 +298,9 @@ class LinkCameras:
     def intrinsics(self, name: str) -> Intrinsics:
         return self.frame(name, depth=False)[1]
 
+    def close(self) -> None:
+        """LinkCameras borrows its daemon link and holds no local camera pipelines to close (idempotent)."""
+
 
 UVC_QUEUE = 4
 """Frames OpenCV's V4L2 capture keeps queued (DEFAULT_V4L_BUFFERS, modules/videoio/src/cap_v4l.cpp). The capture stays

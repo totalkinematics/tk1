@@ -72,21 +72,42 @@ class _Channel:
         self._next_id = 0
 
     def connect(self) -> None:
+        self.drop()
         try:
-            self._socket = socket.create_connection(self._address, timeout=self._timeout)
+            sock = socket.create_connection(self._address, timeout=self._timeout)
         except OSError as error:
             host, port = self._address
             raise DaemonNotAnswering(f"the daemon is not answering at {host}:{port}: {error}") from error
-        self._file = self._socket.makefile("rwb")
+        try:
+            file = sock.makefile("rwb")
+        except BaseException as error:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            if isinstance(error, OSError):
+                host, port = self._address
+                raise DaemonNotAnswering(f"the daemon is not answering at {host}:{port}: {error}") from error
+            raise
+        self._socket = sock
+        self._file = file
 
     def drop(self) -> None:
-        for closable in (self._file, self._socket):
-            if closable is not None:
-                try:
-                    closable.close()
-                except OSError:
-                    pass
+        file, sock = self._file, self._socket
         self._file = self._socket = None
+        pending: BaseException | None = None
+        for closable in (file, sock):
+            if closable is None:
+                continue
+            try:
+                closable.close()
+            except OSError:
+                pass
+            except BaseException as exc:
+                if pending is None:
+                    pending = exc
+        if pending is not None:
+            raise pending
 
     def call(self, method: str, params: dict[str, Any]) -> Any:
         with self.lock:
@@ -138,9 +159,16 @@ class TcpLink:
         time.sleep(max(0.0, min(POLL_PAUSE, seconds)))
 
     def close(self) -> None:
+        pending: BaseException | None = None
         for channel in (self._main, self._priority):
-            with channel.lock:
-                channel.drop()
+            try:
+                with channel.lock:
+                    channel.drop()
+            except BaseException as exc:
+                if pending is None:
+                    pending = exc
+        if pending is not None:
+            raise pending
 
 
 class DirectLink:

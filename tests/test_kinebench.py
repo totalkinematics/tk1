@@ -276,3 +276,35 @@ def test_same_second_runs_use_distinct_folders_and_aggregate_cleanly(tmp_path, m
     cells = [cell.strip() for cell in rows[0].split("|")[2:-1]]
     assert cells[list(TASKS).index("count")] == "0/2"
     assert cells[-4:-1] == ["0%", "0 errored", "finish 2"]
+
+
+def test_run_sanitizes_hostile_and_overlong_agent_folder_names(tmp_path, monkeypatch) -> None:
+    """CARBON-R27-5: NUL bytes, control/path characters, all-punctuation names, and 300-char model IDs
+    must sanitize cleanly to bounded ASCII folder names while preserving the agent identifier in records."""
+    monkeypatch.setattr(runner.time, "strftime", lambda _fmt: "20261209-120000")
+
+    class _NamedAgent:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def run(self, _episode: Episode) -> dict[str, str]:
+            return {"stop": "end_turn"}
+
+    cases = [
+        ("agent\x00null", "20261209-120000-agent_null"),
+        ("../evil\\dir\n\r\t:v1", "20261209-120000-evil_dir____v1"),
+        ("claude:" + "x" * 300, "20261209-120000-" + ("claude_" + "x" * 113)),
+        ("\x00\x00", "20261209-120000-agent"),
+        ("...", "20261209-120000-agent"),
+        ("a" * 115 + "." * 20, "20261209-120000-" + "a" * 115),
+    ]
+    for idx, (raw_name, expected_folder) in enumerate(cases):
+        out_dir = tmp_path / f"case_{idx}"
+        ep_path = runner.run(_NamedAgent(raw_name), ["count"], [0], out_dir)
+        assert ep_path.exists()
+        assert ep_path.parent.parent == out_dir
+        assert ep_path.parent.name == expected_folder, (raw_name, ep_path.parent.name)
+        assert len(ep_path.parent.name.encode("utf-8")) <= 200
+        records = runner.load([ep_path])
+        assert len(records) == 1
+        assert (ep_path.parent / "summary.md").exists()

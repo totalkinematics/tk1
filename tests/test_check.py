@@ -806,3 +806,481 @@ def test_r14_reach_check_avoids_opposite_parked_arm_and_obstacle() -> None:
     assert tip.shape == (4,)
 
 
+
+def test_check_main_closes_owned_real_resources_and_preserves_existing_robot(monkeypatch) -> None:
+    """NEON-R26-1 + CARBON-R26-1 + OPUS-R26-1:
+    1. On the non-sim path (TK1_SIM != '1'), check.main() closes LazyCameras (RealCameras), Phone, and TcpLink
+       independently after detaching server._robot under _robot_lock, so repeated calls never hit a busy camera.
+    2. An escaping exception whose traceback keeps local references alive still closes RealCameras before exit,
+       so a subsequent check.main() never opens a duplicate pipeline alongside an unclosed one.
+    3. RuntimeError or OSError raised by any resource's close() never aborts closing the remaining resources,
+       never leaks server._robot, and preserves check.main()'s return code.
+    4. A pre-installed server._robot (or one concurrently attached mid-run) is left intact and unclosed."""
+    from skills import phone as phone_mod
+    from skills import vision as vision_mod
+    from skills.vision import Intrinsics
+
+    monkeypatch.delenv("TK1_SIM", raising=False)
+    monkeypatch.setenv("TK1_PHONE", "127.0.0.1")
+
+    state: dict = {
+        "active_pipelines": 0,
+        "max_active_pipelines": 0,
+        "cameras_opened": 0,
+        "cameras_closed": 0,
+        "phones_closed": 0,
+        "links_closed": 0,
+        "close_order_robot_is_none": [],
+        "fail_camera_close": None,
+        "fail_phone_close": None,
+        "fail_link_close": None,
+        "on_color": None,
+    }
+
+    class _ExclusiveRealCameras:
+        def __init__(self) -> None:
+            if state["active_pipelines"] > 0:
+                raise RuntimeError("RealSense device already open / busy")
+            state["active_pipelines"] += 1
+            state["max_active_pipelines"] = max(state["max_active_pipelines"], state["active_pipelines"])
+            state["cameras_opened"] += 1
+            self._open = True
+
+        def color(self, name: str) -> np.ndarray:
+            callback = state["on_color"]
+            if callback is not None:
+                callback()
+            return np.full((8, 8, 3), 128, dtype=np.uint8)
+
+        def depth(self) -> tuple[np.ndarray, Intrinsics]:
+            return np.ones((8, 8), dtype=np.float32), Intrinsics.from_fov(8, 8, 60.0)
+
+        def intrinsics(self, name: str) -> Intrinsics:
+            return Intrinsics.from_fov(8, 8, 60.0)
+
+        def close(self) -> None:
+            state["close_order_robot_is_none"].append(("cameras", server._robot is None))
+            if self._open:
+                self._open = False
+                state["active_pipelines"] -= 1
+            state["cameras_closed"] += 1
+            err = state["fail_camera_close"]
+            if err is not None:
+                raise err
+
+    class _RecordingPhone:
+        def __init__(self, host: str) -> None:
+            self.host = host
+
+        def close(self) -> None:
+            state["close_order_robot_is_none"].append(("phone", server._robot is None))
+            state["phones_closed"] += 1
+            err = state["fail_phone_close"]
+            if err is not None:
+                raise err
+
+    class _RecordingLink:
+        def call(self, method: str, **params):
+            return {"ok": True}
+
+        def close(self) -> None:
+            state["close_order_robot_is_none"].append(("link", server._robot is None))
+            state["links_closed"] += 1
+            err = state["fail_link_close"]
+            if err is not None:
+                raise err
+
+    monkeypatch.setattr(server, "_robot", None)
+    monkeypatch.setattr(server, "TcpLink", _RecordingLink)
+    monkeypatch.setattr(vision_mod, "RealCameras", _ExclusiveRealCameras)
+    monkeypatch.setattr(phone_mod, "Phone", _RecordingPhone)
+
+    # 1. Two consecutive real-mode check.main() runs open and explicitly close cameras, phone, and link
+    #    after detaching server._robot, so the exclusive camera stub never sees a busy device.
+    for expected_count in (1, 2):
+        out = io.StringIO()
+        rc = check.main(["look", "--camera", "depth"], out=out)
+        assert rc == 0, out.getvalue()
+        assert "depth: 8 x 8, mean brightness 128 of 255" in out.getvalue()
+        assert server._robot is None
+        assert state["active_pipelines"] == 0
+        assert state["cameras_opened"] == expected_count
+        assert state["cameras_closed"] == expected_count
+        assert state["phones_closed"] == expected_count
+        assert state["links_closed"] == expected_count
+    assert state["max_active_pipelines"] == 1
+    assert all(is_none for _, is_none in state["close_order_robot_is_none"]), state["close_order_robot_is_none"]
+
+    # 2. An escaping OSError (--out /dev/null/check) whose traceback keeps local frames alive still explicitly
+    #    closes RealCameras before propagating, so a retry in the same process never opens a second pipeline.
+    saved_exc: BaseException | None = None
+    with pytest.raises(OSError) as exc_info:
+        check.main(["look", "--camera", "depth", "--out", "/dev/null/check"], out=io.StringIO())
+    saved_exc = exc_info.value
+    assert saved_exc is not None
+    assert server._robot is None
+    assert state["active_pipelines"] == 0
+    assert state["cameras_opened"] == 3 and state["cameras_closed"] == 3
+    assert state["phones_closed"] == 3 and state["links_closed"] == 3
+
+    retry_out = io.StringIO()
+    assert check.main(["look", "--camera", "depth"], out=retry_out) == 0, retry_out.getvalue()
+    assert saved_exc is not None  # kept alive across the retry so refcount cannot close the first instance
+    assert server._robot is None
+    assert state["active_pipelines"] == 0 and state["max_active_pipelines"] == 1
+    assert state["cameras_opened"] == 4 and state["cameras_closed"] == 4
+    assert state["phones_closed"] == 4 and state["links_closed"] == 4
+
+    # 3. RuntimeError or OSError from any resource's close() is isolated so all other resources still close,
+    #    server._robot is cleared, and check.main() returns cleanly.
+    for key, err in (
+        ("fail_camera_close", RuntimeError("RealSense device disconnected")),
+        ("fail_phone_close", RuntimeError("phone teardown fault")),
+        ("fail_link_close", OSError("broken pipe")),
+    ):
+        before = (state["cameras_closed"], state["phones_closed"], state["links_closed"])
+        state[key] = err
+        try:
+            assert check.main(["look", "--camera", "depth"], out=io.StringIO()) == 0
+        finally:
+            state[key] = None
+        assert server._robot is None
+        assert state["active_pipelines"] == 0
+        assert (state["cameras_closed"], state["phones_closed"], state["links_closed"]) == (
+            before[0] + 1,
+            before[1] + 1,
+            before[2] + 1,
+        )
+
+    # 4. Pre-installed server._robot is preserved untouched and none of its resources are closed.
+    pre_counts = {"cameras": 0, "phone": 0, "link": 0}
+
+    class _PreCameras:
+        def color(self, name: str) -> np.ndarray:
+            return np.full((8, 8, 3), 64, dtype=np.uint8)
+
+        def depth(self) -> tuple[np.ndarray, Intrinsics]:
+            return np.ones((8, 8), dtype=np.float32), Intrinsics.from_fov(8, 8, 60.0)
+
+        def intrinsics(self, name: str) -> Intrinsics:
+            return Intrinsics.from_fov(8, 8, 60.0)
+
+        def close(self) -> None:
+            pre_counts["cameras"] += 1
+
+    class _PrePhone:
+        def close(self) -> None:
+            pre_counts["phone"] += 1
+
+    class _PreLink:
+        def call(self, method: str, **params):
+            return {"ok": True}
+
+        def close(self) -> None:
+            pre_counts["link"] += 1
+
+    pre_robot = Robot(_PreLink(), _PreCameras(), _PrePhone())
+    server.attach(pre_robot)
+    try:
+        out = io.StringIO()
+        assert check.main(["look", "--camera", "depth"], out=out) == 0, out.getvalue()
+        assert "mean brightness 64 of 255" in out.getvalue()
+        assert server._robot is pre_robot
+        assert pre_counts == {"cameras": 0, "phone": 0, "link": 0}
+    finally:
+        monkeypatch.setattr(server, "_robot", None)
+
+    # 5. If another robot is attached via server.attach() mid-command, teardown closes only the robot check.main()
+    #    created and preserves the newly attached server._robot.
+    replacement = Robot(_PreLink(), _PreCameras(), _PrePhone())
+    before = (state["cameras_closed"], state["phones_closed"], state["links_closed"])
+    state["on_color"] = lambda: server.attach(replacement)
+    try:
+        assert check.main(["look", "--camera", "depth"], out=io.StringIO()) == 0
+        assert server._robot is replacement
+        assert pre_counts == {"cameras": 0, "phone": 0, "link": 0}
+        assert (state["cameras_closed"], state["phones_closed"], state["links_closed"]) == (
+            before[0] + 1,
+            before[1] + 1,
+            before[2] + 1,
+        )
+    finally:
+        state["on_color"] = None
+        monkeypatch.setattr(server, "_robot", None)
+
+
+def test_acquire_robot_rolls_back_partial_init_and_serializes_concurrent_callers(monkeypatch) -> None:
+    """NEON-R27-1 + CARBON-R27-1:
+    1. Partial initialization failures in _acquire_robot() (Phone() or Robot() raising Exception or BaseException)
+       always close every already-constructed resource (cameras, phone, live TcpLink socket) with zero ResourceWarning
+       and leave server._robot as None.
+    2. Concurrent callers racing _acquire_robot() are serialized by _robot_lock so TcpLink() / Robot() run once."""
+    import gc
+    import socket
+    import threading
+    import warnings
+
+    from mcp_server import server
+    from skills import phone as phone_mod
+    from skills import vision as vision_mod
+
+    monkeypatch.delenv("TK1_SIM", raising=False)
+    monkeypatch.setattr(server, "_robot", None)
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    port = listener.getsockname()[1]
+    peers: list[socket.socket] = []
+    stop_accept = threading.Event()
+
+    def _accept_loop() -> None:
+        listener.settimeout(0.05)
+        while not stop_accept.is_set():
+            try:
+                conn, _ = listener.accept()
+                peers.append(conn)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+    accepter = threading.Thread(target=_accept_loop, daemon=True)
+    accepter.start()
+    orig_tcp = server.TcpLink
+    opened_links: list[object] = []
+
+    def _local_tcp():
+        link = orig_tcp(host="127.0.0.1", port=port)
+        opened_links.append(link)
+        return link
+
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+
+            # 1a. Phone() raises RuntimeError -> live TcpLink socket and LazyCameras are closed cleanly.
+            cam_closed: list[str] = []
+
+            class _TrackedLazyCameras:
+                def __init__(self, _factory) -> None:
+                    pass
+
+                def close(self) -> None:
+                    cam_closed.append("cameras")
+
+            with monkeypatch.context() as mp:
+                mp.setattr(server, "TcpLink", _local_tcp)
+                mp.setattr(vision_mod, "LazyCameras", _TrackedLazyCameras)
+                mp.setattr(phone_mod, "Phone", lambda _host: (_ for _ in ()).throw(RuntimeError("Phone init failed")))
+                with pytest.raises(RuntimeError, match="Phone init failed"):
+                    server._acquire_robot()
+            assert server._robot is None
+            assert cam_closed == ["cameras"]
+            assert opened_links[-1]._main._socket is None
+
+            # 1b. Robot() raises RuntimeError (and KeyboardInterrupt) after Phone() succeeded -> all 3 closed.
+            closed_order: list[str] = []
+
+            class _TrackedPhone:
+                def __init__(self, _host: str) -> None:
+                    pass
+
+                def close(self) -> None:
+                    closed_order.append("phone")
+
+            class _TrackedCams2:
+                def __init__(self, _factory) -> None:
+                    pass
+
+                def close(self) -> None:
+                    closed_order.append("cameras")
+
+            for exc_cls, msg in ((RuntimeError, "boom during Robot init"), (KeyboardInterrupt, "ctrl-c in Robot")):
+                closed_order.clear()
+                with monkeypatch.context() as mp:
+                    mp.setattr(server, "TcpLink", _local_tcp)
+                    mp.setattr(vision_mod, "LazyCameras", _TrackedCams2)
+                    mp.setattr(phone_mod, "Phone", _TrackedPhone)
+                    mp.setattr(
+                        server,
+                        "Robot",
+                        lambda *_a, _exc=exc_cls, _msg=msg, **_k: (_ for _ in ()).throw(_exc(_msg)),
+                    )
+                    with pytest.raises(exc_cls, match=msg):
+                        server._acquire_robot()
+                assert server._robot is None
+                assert closed_order == ["cameras", "phone"]
+                assert opened_links[-1]._main._socket is None
+
+            # 1c. Rollback isolates BaseException in cameras.close() so phone and live TcpLink still close.
+            closed_order.clear()
+
+            class _InterruptCams:
+                def __init__(self, _factory) -> None:
+                    pass
+
+                def close(self) -> None:
+                    closed_order.append("cameras")
+                    raise KeyboardInterrupt("ctrl-c during rollback cameras.close")
+
+            with monkeypatch.context() as mp:
+                mp.setattr(server, "TcpLink", _local_tcp)
+                mp.setattr(vision_mod, "LazyCameras", _InterruptCams)
+                mp.setattr(phone_mod, "Phone", _TrackedPhone)
+                mp.setattr(server, "Robot", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("Robot failed")))
+                with pytest.raises(KeyboardInterrupt, match="ctrl-c during rollback cameras.close"):
+                    server._acquire_robot()
+            assert server._robot is None
+            assert closed_order == ["cameras", "phone"]
+            assert opened_links[-1]._main._socket is None
+
+            gc.collect()
+            res_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+            assert res_warnings == [], [str(w.message) for w in res_warnings]
+
+        # 2. Concurrent _acquire_robot() callers serialize under _robot_lock (kills server_acquire_no_lock).
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+        tcp_calls = 0
+        count_lock = threading.Lock()
+
+        class _SlowLink:
+            def __init__(self) -> None:
+                nonlocal tcp_calls
+                with count_lock:
+                    tcp_calls += 1
+                    idx = tcp_calls
+                if idx == 1:
+                    first_entered.set()
+                    # If _robot_lock is missing, thread 2 enters TcpLink() immediately and triggers second_entered.
+                    second_entered.wait(0.08)
+                else:
+                    second_entered.set()
+
+            def close(self) -> None:
+                pass
+
+        class _StubPhone:
+            def __init__(self, _host: str) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        results: list[tuple[object, bool]] = []
+        errors: list[BaseException] = []
+
+        def _worker() -> None:
+            try:
+                results.append(server._acquire_robot())
+            except BaseException as exc:
+                errors.append(exc)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(server, "_robot", None)
+            mp.setattr(server, "TcpLink", _SlowLink)
+            mp.setattr(phone_mod, "Phone", _StubPhone)
+            t1 = threading.Thread(target=_worker)
+            t2 = threading.Thread(target=_worker)
+            t1.start()
+            assert first_entered.wait(2.0)
+            t2.start()
+            t1.join(timeout=3.0)
+            t2.join(timeout=3.0)
+        assert not errors, errors
+        assert tcp_calls == 1, f"concurrent _acquire_robot constructed {tcp_calls} links"
+        assert len(results) == 2
+        assert results[0][0] is results[1][0]
+        assert sorted(created for _, created in results) == [False, True]
+    finally:
+        monkeypatch.setattr(server, "_robot", None)
+        stop_accept.set()
+        accepter.join(timeout=2.0)
+        for conn in peers:
+            conn.close()
+        listener.close()
+
+
+def test_check_main_handles_keyboard_interrupt_and_base_exception_teardown(monkeypatch) -> None:
+    """NEON-R27-2 + CARBON-R27-3 + OPUS mutant C7:
+    1. KeyboardInterrupt raised by a check subcommand returns exit code 130 and closes owned resources.
+    2. KeyboardInterrupt raised inside cameras.close() or phone.close() during finally teardown still closes all
+       remaining resources before re-raising the first BaseException."""
+    from mcp_server import server
+    from skills import phone as phone_mod
+    from skills import vision as vision_mod
+
+    monkeypatch.delenv("TK1_SIM", raising=False)
+    monkeypatch.setattr(server, "_robot", None)
+
+    events: list[str] = []
+    cam_close_exc: list[BaseException | None] = [None]
+    phone_close_exc: list[BaseException | None] = [None]
+
+    class _StubCameras:
+        def __init__(self, _factory) -> None:
+            pass
+
+        def close(self) -> None:
+            events.append("cameras")
+            if cam_close_exc[0] is not None:
+                raise cam_close_exc[0]
+
+    class _StubPhone:
+        def __init__(self, _host: str) -> None:
+            pass
+
+        def close(self) -> None:
+            events.append("phone")
+            if phone_close_exc[0] is not None:
+                raise phone_close_exc[0]
+
+    class _StubLink:
+        def close(self) -> None:
+            events.append("link")
+
+    monkeypatch.setattr(server, "TcpLink", _StubLink)
+    monkeypatch.setattr(vision_mod, "LazyCameras", _StubCameras)
+    monkeypatch.setattr(phone_mod, "Phone", _StubPhone)
+
+    # 1. Subcommand KeyboardInterrupt -> returns 130 (kills mutant C7) and tears down cleanly.
+    with monkeypatch.context() as mp:
+        mp.setattr(check, "phone_track", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        rc = check.main(["phone-track"], out=io.StringIO())
+    assert rc == 130
+    assert server._robot is None
+    assert events == ["cameras", "phone", "link"]
+
+    # 2. KeyboardInterrupt in cameras.close() still closes phone and link before propagating.
+    events.clear()
+    cam_close_exc[0] = KeyboardInterrupt("ctrl-c during cameras.close")
+    phone_close_exc[0] = None
+    with monkeypatch.context() as mp:
+        mp.setattr(check, "phone_track", lambda *_a, **_k: 0)
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c during cameras.close"):
+            check.main(["phone-track"], out=io.StringIO())
+    assert server._robot is None
+    assert events == ["cameras", "phone", "link"]
+
+    # 3. RuntimeError in cameras.close() + KeyboardInterrupt in phone.close() still closes link and propagates KI.
+    events.clear()
+    cam_close_exc[0] = RuntimeError("camera unplug")
+    phone_close_exc[0] = KeyboardInterrupt("ctrl-c during phone.close")
+    with monkeypatch.context() as mp:
+        mp.setattr(check, "phone_track", lambda *_a, **_k: 0)
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c during phone.close"):
+            check.main(["phone-track"], out=io.StringIO())
+    assert server._robot is None
+    assert events == ["cameras", "phone", "link"]
+
+    # 4. BaseException in both cameras.close() and phone.close() still closes link and re-raises the FIRST one.
+    events.clear()
+    cam_close_exc[0] = KeyboardInterrupt("first interrupt")
+    phone_close_exc[0] = KeyboardInterrupt("second interrupt")
+    with monkeypatch.context() as mp:
+        mp.setattr(check, "phone_track", lambda *_a, **_k: 0)
+        with pytest.raises(KeyboardInterrupt, match="first interrupt"):
+            check.main(["phone-track"], out=io.StringIO())
+    assert server._robot is None
+    assert events == ["cameras", "phone", "link"]

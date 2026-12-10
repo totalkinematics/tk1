@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 
 import mujoco
@@ -1805,7 +1806,12 @@ def test_r18_neon_carbon_r17_1_opus_r17_3_optimizer_tensor_guards_and_param_ids(
         bad_learner = copy.deepcopy(base)
         mutate(bad_learner)
         torch.save(bad_learner, ckpt / "learner.pt")
-        with pytest.raises(RuntimeError, match="refusing"):
+        warning_ctx = (
+            pytest.warns(UserWarning, match="Validating sparse tensor invariants")
+            if label == "exp_avg_sparse_coo"
+            else contextlib.nullcontext()
+        )
+        with warning_ctx, pytest.raises(RuntimeError, match="refusing"):
             train.main(
                 [
                     "--resume",

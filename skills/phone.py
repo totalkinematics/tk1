@@ -450,6 +450,18 @@ class Phone:
                     sock.close()
         self._buffer = b""
 
+    def _close_socket_if_closed(self) -> None:
+        """Close and clear the live socket when close() has been requested (always called while holding _lock)."""
+        with self._sock_lock:
+            if not self._closed:
+                return
+            sock = self._socket
+            self._socket = None
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+        self._buffer = b""
+
     def close(self) -> None:
         """Close any open socket and reject further calls cleanly (idempotent)."""
         with self._sock_lock:
@@ -472,9 +484,15 @@ class Phone:
         **params: Any,
     ) -> dict[str, Any]:
         """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
+        with self._sock_lock:
+            if self._closed:
+                raise ConnectionError("the phone client is closed")
         effective_timeout = self.timeout if timeout is None else timeout
         wait = max(PHOTO_TIMEOUT, effective_timeout) + self.timeout if lock_wait is None else lock_wait
         if not self._lock.acquire(timeout=wait):
+            with self._sock_lock:
+                if self._closed:
+                    raise ConnectionError("the phone client is closed")
             raise ConnectionError("the phone is busy with another request")
         try:
             with self._sock_lock:
@@ -499,7 +517,10 @@ class Phone:
                 if not completed:
                     self._close_socket()
         finally:
-            self._lock.release()
+            try:
+                self._close_socket_if_closed()
+            finally:
+                self._lock.release()
         ok = reply.get("ok")
         if ok is not True:
             if ok is not False:
@@ -517,14 +538,18 @@ class Phone:
 
     def _resolve(self) -> None:
         host, port = self.address
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, UnicodeError):
             found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
             # Each whole address: an IPv6 link-local one needs its scope id (Neon review 2026-12-02, M12).
             self._resolved = [(family, address) for family, _, _, _, address in found] or None
 
     def _look_up(self) -> None:
-        self._lookup = threading.Thread(target=self._resolve, daemon=True)
-        self._lookup.start()
+        with self._sock_lock:
+            if self._closed:
+                return
+            lookup = threading.Thread(target=self._resolve, daemon=True)
+            self._lookup = lookup
+            lookup.start()
 
     def _connect(self, deadline: float | None = None) -> socket.socket:
         if self._resolved is None:
@@ -542,6 +567,9 @@ class Phone:
         failure: OSError = ConnectionError("the phone has no address")
         addrs = list(self._resolved)
         for index, (family, address) in enumerate(addrs):  # split budget across addresses so a blackhole never starves fallback
+            with self._sock_lock:
+                if self._closed:
+                    raise ConnectionError("the phone client is closed")
             left = connect_deadline - time.monotonic()
             if left <= 0.0:
                 break
