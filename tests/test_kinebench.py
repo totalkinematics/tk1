@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import dataclasses
 import json
 import math
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -297,6 +299,10 @@ def test_run_sanitizes_hostile_and_overlong_agent_folder_names(tmp_path, monkeyp
         ("\x00\x00", "20261209-120000-agent"),
         ("...", "20261209-120000-agent"),
         ("a" * 115 + "." * 20, "20261209-120000-" + "a" * 115),
+        ("a" * 119 + "." + "b" * 10, "20261209-120000-" + "a" * 119),
+        ("a" * 118 + "._" + "b" * 10, "20261209-120000-" + "a" * 118),
+        ("   ", "20261209-120000-agent"),
+        ("\n\r\t", "20261209-120000-agent"),
     ]
     for idx, (raw_name, expected_folder) in enumerate(cases):
         out_dir = tmp_path / f"case_{idx}"
@@ -307,4 +313,59 @@ def test_run_sanitizes_hostile_and_overlong_agent_folder_names(tmp_path, monkeyp
         assert len(ep_path.parent.name.encode("utf-8")) <= 200
         records = runner.load([ep_path])
         assert len(records) == 1
+        assert records[0]["error"] is None, (raw_name, records[0])
+        if not raw_name.strip():
+            assert records[0]["agent"] == "unknown", (raw_name, records[0])
         assert (ep_path.parent / "summary.md").exists()
+
+
+def test_run_one_closes_its_episode_on_every_path_and_preserves_blank_name_wins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R28-4 + CARBON-R28-2 (pins B6 and blank-name fallback): run_one() closes its Episode on success,
+    agent crash, scorer crash, and raising agent.settings, and blank/whitespace agent names keep scored wins."""
+    closed: list[int] = []
+    real_close = Episode.close
+
+    def counting_close(self: Episode) -> None:
+        closed.append(1)
+        real_close(self)
+
+    class _CrashingAgent:
+        name = "crashing"
+
+        def run(self, _episode: Episode) -> dict:
+            raise RuntimeError("the agent crashed")
+
+    class _BadSettingsAgent:
+        name = "bad-settings"
+
+        @property
+        def settings(self) -> NoReturn:
+            raise RuntimeError("settings property failed")
+
+        def run(self, _episode: Episode) -> dict:
+            return {"stop": "end_turn"}
+
+    class _BlankWinningAgent:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def run(self, episode: Episode) -> dict:
+            episode.call("finish", {"answer": str(episode.setup.truth["answer"])})
+            return {"stop": "finish"}
+
+    def _crashing_score(_episode: Episode) -> NoReturn:
+        raise ValueError("the scorer crashed")
+
+    monkeypatch.setattr(Episode, "close", counting_close)
+    assert runner.run_one(NullAgent(), "count", 0)["error"] is None
+    assert runner.run_one(_CrashingAgent(), "count", 0)["error"] == "RuntimeError: the agent crashed"
+    with pytest.raises(RuntimeError, match="settings property failed"):
+        runner.run_one(_BadSettingsAgent(), "count", 0)
+    win = runner.run_one(_BlankWinningAgent("   "), "count", 0)
+    assert win["error"] is None and win["success"] is True and win["agent"] == "unknown"
+    monkeypatch.setitem(runner.TASKS, "count", dataclasses.replace(TASKS["count"], score=_crashing_score))
+    assert runner.run_one(NullAgent(), "count", 0)["error"] == "ValueError: the scorer crashed"
+    assert len(closed) == 5, "every run_one path must close its episode"
+

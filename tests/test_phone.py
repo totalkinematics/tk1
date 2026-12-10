@@ -1311,3 +1311,36 @@ def test_phone_lookup_lock_multi_addr_abort_and_interrupted_close_no_socket_leak
         gc.collect()
         res_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
         assert res_warnings == [], [str(w.message) for w in res_warnings]
+
+
+def test_phone_close_still_closes_socket_when_shutdown_raises_base_exception() -> None:
+    """NEON-R28-I2: if socket.shutdown(SHUT_RDWR) raises KeyboardInterrupt while idle, Phone.close() still
+    closes and clears the socket under _lock before propagating the BaseException."""
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeApp)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        phone = Phone("127.0.0.1", port=server.server_address[1], timeout=1.0)
+        phone._lookup.join(timeout=2.0)
+        assert phone.status()["mount"] == "face"
+        real_sock = phone._socket
+        assert real_sock is not None and real_sock.fileno() != -1
+
+        class _KiShutdownSocket:
+            def shutdown(self, how: int) -> None:
+                raise KeyboardInterrupt("ctrl-c in socket.shutdown")
+
+            def close(self) -> None:
+                real_sock.close()
+
+        phone._socket = _KiShutdownSocket()  # type: ignore[assignment]
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c in socket.shutdown"):
+            phone.close()
+        assert phone._closed is True
+        assert phone._socket is None
+        assert real_sock.fileno() == -1
+        assert not phone._lock._held and not phone._lock._waiters
+    finally:
+        server.shutdown()
+        server.server_close()
+

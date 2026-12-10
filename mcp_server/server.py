@@ -140,11 +140,12 @@ def _acquire_robot() -> tuple[Robot, bool]:
 
                 cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
                 phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
-            _robot = Robot(link, cameras, phone)
-            return _robot, True
+            built = Robot(link, cameras, phone)
         except BaseException:
             _close_resources(cameras, phone, link)
             raise
+        _robot = built
+        return _robot, True
 
 
 def robot() -> Robot:

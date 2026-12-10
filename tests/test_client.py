@@ -309,3 +309,118 @@ def test_channel_connect_closes_socket_on_makefile_failure_and_reentry(monkeypat
         for conn in peers:
             conn.close()
         listener.close()
+
+
+def test_an_interrupted_call_drops_the_connection_so_the_next_call_gets_its_own_reply() -> None:
+    """NEON-R28-2 + CARBON-R28-3 + OPUS-R28-1 (pins C6 / M4 / M05): BaseException during _Channel.call()
+    drops the socket immediately so the next call reconnects instead of reading a stale reply."""
+    connections: list[int] = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            connections.append(1)
+            for line in self.rfile:
+                request = json.loads(line)
+                time.sleep(0.05)
+                self.wfile.write((json.dumps({"id": request["id"], "result": request["method"]}) + "\n").encode())
+                self.wfile.flush()
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    link = TcpLink(port=server.server_address[1], timeout=1.0)
+    try:
+        channel = link._main
+        sock, inner = channel._socket, channel._file
+        assert sock is not None and inner is not None
+
+        class InterruptedRead:
+            def write(self, data: bytes) -> int:
+                return inner.write(data)
+
+            def flush(self) -> None:
+                inner.flush()
+
+            def readline(self) -> bytes:
+                raise KeyboardInterrupt("ctrl-c while waiting for the reply")
+
+            def close(self) -> None:
+                inner.close()
+
+        channel._file = InterruptedRead()
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c while waiting"):
+            link.call("status")
+        assert channel._file is None and channel._socket is None and sock.fileno() == -1, (
+            "an interrupted exchange must drop and close the connection"
+        )
+        time.sleep(0.15)  # allow the interrupted request's reply to arrive on the old connection
+        assert link.call("ping") == "ping", "the next call must not read the interrupted call's reply"
+        assert len(connections) == 2
+    finally:
+        link.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_stray_or_ambiguous_or_bool_id_reply_resets_the_link_and_reconnects() -> None:
+    """OPUS-R28-2 + NEON-R28-I2 (pins C8, W1, W2, and strict int id check): stray-id, ambiguous
+    result+error, and bool/float-id replies are rejected and drop the connection so the next call reconnects."""
+    from lowlevel.client import _well_formed
+
+    assert _well_formed({"id": 1, "result": "ok"}, 1) is True
+    assert _well_formed({"id": 1, "error": "refused"}, 1) is True
+    assert _well_formed({"id": 2, "result": "ok"}, 1) is False
+    assert _well_formed({"id": True, "result": "ok"}, 1) is False
+    assert _well_formed({"id": 1.0, "result": "ok"}, 1) is False
+    assert _well_formed({"id": 1, "result": "ok", "error": "bad"}, 1) is False
+    assert _well_formed({"id": 1}, 1) is False
+    assert _well_formed(["not", "a", "dict"], 1) is False
+
+    connections: list[int] = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            connections.append(1)
+            for line in self.rfile:
+                request = json.loads(line)
+                replies = []
+                if request["method"] == "stray":  # stale reply first, then real reply on the same stream
+                    replies.append({"id": request["id"] - 1, "result": "stale"})
+                if request["method"] == "both":
+                    replies.append({"id": request["id"], "result": "ok", "error": "and not ok"})
+                elif request["method"] == "bool_id":
+                    replies.append({"id": True, "result": "spoof"})
+                else:
+                    replies.append({"id": request["id"], "result": request["method"]})
+                self.wfile.write(b"".join((json.dumps(r) + "\n").encode() for r in replies))
+                self.wfile.flush()
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    link = TcpLink(port=server.server_address[1], timeout=1.0)
+    try:
+        # First call has request_id == 1: bool True == 1 must be rejected as malformed.
+        with pytest.raises(DaemonNotAnswering, match="malformed"):
+            link.call("bool_id")
+        assert link.call("status") == "status"
+        assert len(connections) == 2, "a bool-id reply must reset the connection"
+        with pytest.raises(DaemonNotAnswering, match="malformed"):
+            link.call("stray")
+        assert link.call("status") == "status"
+        assert len(connections) == 3, "a stray-id reply must reset the connection"
+        with pytest.raises(DaemonNotAnswering, match="malformed"):
+            link.call("both")
+        assert link.call("status") == "status"
+        assert len(connections) == 4, "an ambiguous result+error reply must reset the connection"
+    finally:
+        link.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_malformed_idna_host_raises_daemon_not_answering() -> None:
+    """CARBON-R28-3: malformed IDNA hostnames raise DaemonNotAnswering instead of uncaught UnicodeError."""
+    with pytest.raises(DaemonNotAnswering, match="not answering"):
+        TcpLink(host="..", port=1, timeout=0.5)
+

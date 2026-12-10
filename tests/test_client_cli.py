@@ -410,5 +410,51 @@ def test_r11_carbon_r10_1_clear_parked_cli_clears_daemon_record(served) -> None:
     assert daemon.call("status", {})["parked"] == {}
 
 
+def test_malformed_idna_host_exits_2_and_says_not_answering(capsys) -> None:
+    """CARBON-R28-3: `lowlevel.client --host .. status` catches UnicodeError and exits 2."""
+    code = client.main(["--host", "..", "status"], out=io.StringIO())
+    assert code == 2 and "not answering" in capsys.readouterr().err
 
+
+def test_level_and_walk_reject_non_finite_and_invalid_arguments() -> None:
+    """NEON-R28-6: `_level` never loops on `--seconds nan` and `_walk` never silently skips on non-finite args."""
+    import math
+
+    class SpyLink:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def call(self, method: str, **params):
+            self.calls.append((method, params))
+            if len(self.calls) > 5:
+                raise AssertionError(f"infinite poll loop: {len(self.calls)} calls")
+            return {"ok": True, "gravity": None, "imu_trim": [0.0, 0.0]}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for bad_seconds in ("nan", "inf", "-inf", "-1", "0"):
+        link = SpyLink()
+        out = io.StringIO()
+        args = client.build_parser().parse_args(["level-imu", f"--seconds={bad_seconds}"])
+        assert client._run(link, args, out) == 1
+        assert "refused" in out.getvalue(), (bad_seconds, out.getvalue())
+        assert link.calls == [], (bad_seconds, link.calls)
+
+    for bad_seconds in ("nan", "inf", "-inf", "-1"):
+        link = SpyLink()
+        out = io.StringIO()
+        args = client.build_parser().parse_args(["walk", "--forward", "0.2", f"--seconds={bad_seconds}"])
+        assert client._run(link, args, out) == 1
+        assert "refused" in out.getvalue(), (bad_seconds, out.getvalue())
+        assert link.calls == [], (bad_seconds, link.calls)
+
+    for flag in ("--forward", "--sideways", "--turn"):
+        for bad_vel in (math.nan, math.inf, -math.inf):
+            link = SpyLink()
+            out = io.StringIO()
+            args = client.build_parser().parse_args(["walk", f"{flag}={bad_vel}", "--seconds", "0.5"])
+            assert client._run(link, args, out) == 1
+            assert "refused" in out.getvalue(), (flag, bad_vel, out.getvalue())
+            assert link.calls == [], (flag, bad_vel, link.calls)
 

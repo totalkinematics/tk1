@@ -305,13 +305,29 @@ class Episode:
     def __post_init__(self) -> None:
         self.setup = self.task.setup(np.random.default_rng(self.seed))
         self.sim = SimRobot(body=self.setup.body, props=self.setup.props)
-        policy = OnnxPolicy(DEFAULT_POLICY) if self.setup.body.lower_joints else None
-        self.daemon = Daemon(self.sim, policy, balancing=self.setup.body.floating)
-        self.daemon.start(threaded=False)
-        self._link = _BudgetSteppingLink(self.daemon, self.task.robot_seconds)
-        self.robot = Robot(self._link, LinkCameras(self._link), SimPhone(self._link))
-        self._link.bind(self.robot)
-        self._started = time.monotonic()
+        daemon: Daemon | None = None
+        try:
+            policy = OnnxPolicy(DEFAULT_POLICY) if self.setup.body.lower_joints else None
+            daemon = Daemon(self.sim, policy, balancing=self.setup.body.floating)
+            daemon.start(threaded=False)
+            self.daemon = daemon
+            self._link = _BudgetSteppingLink(self.daemon, self.task.robot_seconds)
+            self.robot = Robot(self._link, LinkCameras(self._link), SimPhone(self._link))
+            self._link.bind(self.robot)
+            self._started = time.monotonic()
+        except BaseException:
+            try:
+                if daemon is not None:
+                    try:
+                        daemon.stop()
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    self.sim.close()
+                except Exception:
+                    pass
+            raise
 
     def _serve(self, request: Callable[[], Awaitable[Any]]) -> Any:
         """Run one MCP server request with this episode's robot and log attached, and nobody's after."""
@@ -450,8 +466,18 @@ class Episode:
         return blocks
 
     def close(self) -> None:
-        self.daemon.stop()
-        self.sim.close()
+        pending: BaseException | None = None
+        try:
+            self.daemon.stop()
+        except BaseException as exc:
+            pending = exc
+        try:
+            self.sim.close()
+        except BaseException as exc:
+            if pending is None or (isinstance(pending, Exception) and not isinstance(exc, Exception)):
+                pending = exc
+        if pending is not None:
+            raise pending
 
     def stop(self, usage: dict[str, Any], error: str | None) -> str:
         """Why the episode ended, one word for the summary table: error, finish, time, calls, or the model's own stop

@@ -614,3 +614,139 @@ def test_r27_lazy_and_link_cameras_close_idempotently_and_safely() -> None:
     link_cams.close()
     assert borrowed.closed == 0
 
+
+def test_r29_realsense_and_uvc_base_exception_rollback_and_close_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """NEON-R28-1 + CARBON-R28-1 + NEON-R28-I1 + OPUS-R28-5:
+    1. RealCameras removes dead `_maps` and stops the RealSense pipeline on BaseException during startup.
+    2. RealCameras._capture() never caches a half-configured VideoCapture and releases it on BaseException.
+    3. RealCameras._fresh() drops and releases the capture on BaseException during grab()/read().
+    4. RealCameras.close() isolates Exception and BaseException across every UVC capture and `_pipeline.stop()`,
+       re-raising the first non-Exception BaseException after all handles have closed."""
+    # 1a. Healthy init has no dead _maps attribute.
+    rs_ok = mock.MagicMock()
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs_ok)
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    cams_ok = RealCameras(tmp_path / "none.yaml")
+    assert not hasattr(cams_ok, "_maps")
+    cams_ok.close()
+
+    # 1b. wait_for_frames() raising KeyboardInterrupt stops the started RealSense pipeline.
+    rs_ki = mock.MagicMock()
+    rs_ki.pipeline.return_value.wait_for_frames.side_effect = KeyboardInterrupt("ctrl-c in wait_for_frames")
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs_ki)
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in wait_for_frames"):
+        RealCameras(tmp_path / "none.yaml").intrinsics("depth")
+    assert rs_ki.pipeline.return_value.stop.called
+
+    # 1c. wait_for_frames() KeyboardInterrupt still propagates if pipeline.stop() raises RuntimeError.
+    rs_ki2 = mock.MagicMock()
+    rs_ki2.pipeline.return_value.wait_for_frames.side_effect = KeyboardInterrupt("ctrl-c in start")
+    rs_ki2.pipeline.return_value.stop.side_effect = RuntimeError("device already gone")
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs_ki2)
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in start"):
+        RealCameras(tmp_path / "none.yaml").intrinsics("depth")
+    assert rs_ki2.pipeline.return_value.stop.called
+
+    # 2. _capture() releases and never caches VideoCapture on KeyboardInterrupt during capture.set().
+    cameras = RealCameras.__new__(RealCameras)
+    cameras._devices = {"left_wrist": "/dev/null"}
+    opened = _Capture()
+    cv2_mock = mock.MagicMock()
+    cv2_mock.VideoCapture.return_value = opened
+    opened.set = mock.MagicMock(side_effect=KeyboardInterrupt("ctrl-c in set"))  # type: ignore[attr-defined]
+    cameras._cv2 = cv2_mock
+    cameras._captures = {}
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in set"):
+        cameras._capture("left_wrist")
+    assert opened.released and "left_wrist" not in cameras._captures
+
+    #    Even if release() raises RuntimeError during BaseException cleanup, KeyboardInterrupt still propagates.
+    broken_rel = _Stuck()
+    broken_rel.set = mock.MagicMock(side_effect=KeyboardInterrupt("ctrl-c in set 2"))  # type: ignore[attr-defined]
+    cv2_mock.VideoCapture.return_value = broken_rel
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in set 2"):
+        cameras._capture("left_wrist")
+    assert "left_wrist" not in cameras._captures
+
+    # 3. _fresh() drops and releases capture on KeyboardInterrupt in grab() and read().
+    class _KiGrab(_Capture):
+        def grab(self) -> bool:
+            raise KeyboardInterrupt("ctrl-c in grab")
+
+    ki_grab = _KiGrab()
+    cameras._captures = {"left_wrist": ki_grab}
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in grab"):
+        cameras._fresh("left_wrist")
+    assert ki_grab.released and "left_wrist" not in cameras._captures
+
+    class _KiRead(_Capture):
+        def read(self):
+            raise KeyboardInterrupt("ctrl-c in read")
+
+    ki_read = _KiRead()
+    cameras._captures = {"left_wrist": ki_read}
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c in read"):
+        cameras._fresh("left_wrist")
+    assert ki_read.released and "left_wrist" not in cameras._captures
+
+    # 4a. close() isolates BaseException in first capture.release(), releasing remaining captures and stopping pipeline.
+    class _KiRelease(_Capture):
+        def __init__(self, msg: str) -> None:
+            super().__init__()
+            self.msg = msg
+
+        def release(self) -> None:
+            self.released = True
+            raise KeyboardInterrupt(self.msg)
+
+    cap_a = _KiRelease("first cap interrupt")
+    cap_b = _Capture()
+    pipe_a = mock.MagicMock()
+    cameras._pipeline = pipe_a
+    cameras._captures = {"left_wrist": cap_a, "right_wrist": cap_b}
+    with pytest.raises(KeyboardInterrupt, match="first cap interrupt"):
+        cameras.close()
+    assert cap_a.released and cap_b.released
+    assert pipe_a.stop.called and cameras._pipeline is None and not cameras._captures
+
+    # 4b. close() with BaseException in both captures and pipeline.stop() closes all and re-raises the FIRST.
+    cap_1 = _KiRelease("first interrupt")
+    cap_2 = _KiRelease("second interrupt")
+    pipe_b = mock.MagicMock()
+    pipe_b.stop.side_effect = KeyboardInterrupt("third interrupt")
+    cameras._pipeline = pipe_b
+    cameras._captures = {"left_wrist": cap_1, "right_wrist": cap_2}
+    with pytest.raises(KeyboardInterrupt, match="first interrupt"):
+        cameras.close()
+    assert cap_1.released and cap_2.released
+    assert pipe_b.stop.called and cameras._pipeline is None and not cameras._captures
+
+    # 4c. close() preserves capture BaseException even if pipeline.stop() raises RuntimeError.
+    cap_c = _KiRelease("cap interrupt")
+    pipe_c = mock.MagicMock()
+    pipe_c.stop.side_effect = RuntimeError("pipeline gone")
+    cameras._pipeline = pipe_c
+    cameras._captures = {"left_wrist": cap_c}
+    with pytest.raises(KeyboardInterrupt, match="cap interrupt"):
+        cameras.close()
+    assert pipe_c.stop.called and cameras._pipeline is None and not cameras._captures
+
+    # 4d. close() propagates pipeline.stop() BaseException and suppresses pipeline.stop() RuntimeError (idempotent).
+    pipe_d1 = mock.MagicMock()
+    pipe_d1.stop.side_effect = KeyboardInterrupt("pipeline interrupt")
+    cameras._pipeline = pipe_d1
+    cameras._captures = {}
+    with pytest.raises(KeyboardInterrupt, match="pipeline interrupt"):
+        cameras.close()
+    assert pipe_d1.stop.called and cameras._pipeline is None
+
+    pipe_d2 = mock.MagicMock()
+    pipe_d2.stop.side_effect = RuntimeError("already stopped")
+    cameras._pipeline = pipe_d2
+    cameras._captures = {}
+    cameras.close()
+    assert pipe_d2.stop.called and cameras._pipeline is None
+
+

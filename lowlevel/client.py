@@ -55,9 +55,10 @@ class RobotLink(Protocol):
 
 
 def _well_formed(reply: Any, request_id: int) -> bool:
-    return (
-        isinstance(reply, dict) and reply.get("id") == request_id and (("result" in reply) != ("error" in reply))
-    )
+    if not isinstance(reply, dict):
+        return False
+    reply_id = reply.get("id")
+    return type(reply_id) is int and reply_id == request_id and (("result" in reply) != ("error" in reply))
 
 
 class _Channel:
@@ -75,7 +76,7 @@ class _Channel:
         self.drop()
         try:
             sock = socket.create_connection(self._address, timeout=self._timeout)
-        except OSError as error:
+        except (OSError, UnicodeError) as error:
             host, port = self._address
             raise DaemonNotAnswering(f"the daemon is not answering at {host}:{port}: {error}") from error
         try:

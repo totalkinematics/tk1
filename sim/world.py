@@ -401,13 +401,24 @@ class SimRobot:
         return dict(self.limp_servos)
 
     def close(self) -> None:
+        pending: BaseException | None = None
         for bus in self.buses.values():
-            bus.close()
+            try:
+                bus.close()
+            except BaseException as exc:
+                if pending is None or (isinstance(pending, Exception) and not isinstance(exc, Exception)):
+                    pending = exc
         with self._render_lock:
             self._closed = True
             thread, self._render_thread = self._render_thread, None
         if thread is not None:
-            thread.stop()
+            try:
+                thread.stop()
+            except BaseException as exc:
+                if pending is None or (isinstance(pending, Exception) and not isinstance(exc, Exception)):
+                    pending = exc
+        if pending is not None:
+            raise pending
 
     def render(self, name: str, width: int = 640, height: int = 480, depth: bool | None = None) -> dict:
         """A frame from a camera: colour, or metres as float32 when `depth` is set. Unset, the 'depth' camera gives depth.
