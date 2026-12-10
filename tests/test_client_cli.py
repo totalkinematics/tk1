@@ -160,6 +160,8 @@ def test_level_and_walk_reject_non_finite_and_invalid_arguments() -> None:
 
         def call(self, method: str, **params):
             self.calls.append((method, params))
+            if len(self.calls) > 5:
+                raise AssertionError(f"infinite poll loop: {len(self.calls)} calls")
             return {"ok": True, "gravity": None, "imu_trim": [0.0, 0.0]}
 
         def pause(self, seconds: float) -> None:
