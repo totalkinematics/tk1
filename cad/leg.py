@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 
-from cad import waist
+from cad import c3, waist
 from cad.lib import build as b
 from cad.lib.hardware import (
     BEARING_OD,
@@ -199,12 +199,14 @@ GUSSET_Y = (-L01_WEB_HALF, L01_WEB_HALF - PLATE)
 plate, 0.94 mm in from the web (Neon review 2026-12-02, M14)."""
 
 
-def hip_yaw_link(locate_hip_yaw: bool = False) -> Assembly:
+def hip_yaw_link(locate_hip_yaw: bool | None = None) -> Assembly:
     """L01: hangs from the hip yaw output and carries the hip roll actuator behind the hip.
 
-    Pass `locate_hip_yaw=True` when C3 gauges RS02 hip-yaw output pin holes at 4.00-4.02 mm (switching L01 to
-    2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4, CARBON-R15-2, OPUS-R15-3).
+    Defaults to `cad.c3.CONFIG.locate_hip_yaw` (OPUS-R17-1). Set `locate_hip_yaw=True` in `cad/c3.py` when C3
+    gauges RS02 hip-yaw output pin holes at 4.00-4.02 mm (switching L01 to 2-pin round+slot with hardened
+    ISO 8734 m6 dowels; NEON-R15-4, CARBON-R15-2, OPUS-R15-3).
     """
+    locate_hip_yaw = c3.resolve("locate_hip_yaw", locate_hip_yaw)
     ring_low, ring_high = ROLL_MOUNT_X, ROLL_MOUNT_X + PLATE
     ring = b.hull_yz([(0.0, 0.0, THIGH_END_R)], ring_low, ring_high)
     web = b.box((ring_low, -L01_WEB_HALF, 0.0), (ring_high, L01_WEB_HALF, FLANGE_Z + FLANGE))
@@ -299,17 +301,19 @@ def hip_yaw_link(locate_hip_yaw: bool = False) -> Assembly:
 
 
 def hip_roll_link(
-    locate_hip_roll: bool = False,
-    locate_hip_pitch: bool = False,
+    locate_hip_roll: bool | None = None,
+    locate_hip_pitch: bool | None = None,
     *,
     l05_id: str = "L05",
 ) -> Assembly:
     """L02: the hip yoke. Bolts to the hip roll output and straddles the top of the thigh.
 
-    Pass `locate_hip_roll=True` and/or `locate_hip_pitch=True` when C3 gauges the corresponding RS03 output pin holes
-    at 4.00-4.02 mm (switching that circle to 2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4,
-    CARBON-R15-2, OPUS-R15-3).
+    Defaults to `cad.c3.CONFIG.locate_hip_roll` / `locate_hip_pitch` (OPUS-R17-1). Set them True in `cad/c3.py`
+    when C3 gauges the corresponding RS03 output pin holes at 4.00-4.02 mm (switching that circle to 2-pin
+    round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4, CARBON-R15-2, OPUS-R15-3).
     """
+    locate_hip_roll = c3.resolve("locate_hip_roll", locate_hip_roll)
+    locate_hip_pitch = c3.resolve("locate_hip_pitch", locate_hip_pitch)
     arm_r = 30.0
     arms = []
     for y_low in (ARM_IN, -ARM_OUT):
@@ -582,17 +586,21 @@ def thigh() -> Assembly:
 
 
 def shin(
-    locate_knee: bool = False,
-    locate_ankle_pitch: bool = False,
+    locate_knee: bool | None = None,
+    locate_ankle_pitch: bool | None = None,
     *,
-    l05_id: str = "L05",
+    l05_id: str | None = None,
 ) -> Assembly:
     """L06 and L07: the two shin plates, a yoke at the knee and a yoke at the ankle.
 
-    Pass `locate_knee=True` and/or `locate_ankle_pitch=True` when C3 gauges the knee RS03 or ankle-pitch RS06 output
-    pin holes at 4.00-4.02 mm (switching that circle to 2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4,
-    CARBON-R15-2, OPUS-R15-3).
+    Defaults to `cad.c3.CONFIG.locate_knee` / `locate_ankle_pitch` (OPUS-R17-1). Set them True in `cad/c3.py`
+    when C3 gauges the knee RS03 or ankle-pitch RS06 output pin holes at 4.00-4.02 mm (switching that circle to
+    2-pin round+slot with hardened ISO 8734 m6 dowels; NEON-R15-4, CARBON-R15-2, OPUS-R15-3).
     """
+    locate_knee = c3.resolve("locate_knee", locate_knee)
+    locate_ankle_pitch = c3.resolve("locate_ankle_pitch", locate_ankle_pitch)
+    if l05_id is None:
+        l05_id = "L05" if c3.CONFIG.locate_hip_pitch == locate_knee else "L16"
     knee_frame = F_KNEE.copy()
     knee_frame[2, 3] += THIGH
     ankle_frame = F_ANKLE_PITCH.copy()
@@ -1007,12 +1015,14 @@ def _foot_reliefs() -> list:
     return out
 
 
-def foot(locate_rs00: bool = False) -> Assembly:
+def foot(locate_rs00: bool | None = None) -> Assembly:
     """L14: one bent sheet. The front tab bolts to the ankle roll output, the rear tab rides the roll idler bearing.
 
-    Pass `locate_rs00=True` when C3's pin-gauge check finds RS00 output pin-hole clearance under 0.03 mm (switching
-    L13+L14 to the 2-pin round+slot torque-carrying fallback; NEON-R14-1, CARBON-R14-1).
+    Defaults to `cad.c3.CONFIG.locate_rs00` (OPUS-R17-1). Set `locate_rs00=True` in `cad/c3.py` when C3's
+    pin-gauge check finds RS00 output pin-hole clearance under 0.03 mm (switching L13+L14 and W06+wheels together
+    to the 2-pin round+slot torque-carrying fallback; NEON-R14-1, CARBON-R14-1).
     """
+    locate_rs00 = c3.resolve("locate_rs00", locate_rs00)
     sole = b.box(
         (REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET),
         (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z),
@@ -1220,19 +1230,26 @@ LEG_ZERO_PIN = b.zero_pin(ZERO_PIN, LEG_ZERO_SPANS)
 
 def build(
     *,
-    locate_hip_yaw: bool = False,
-    locate_hip_roll: bool = False,
-    locate_hip_pitch: bool = False,
-    locate_knee: bool = False,
-    locate_ankle_pitch: bool = False,
-    locate_rs00: bool = False,
+    locate_hip_yaw: bool | None = None,
+    locate_hip_roll: bool | None = None,
+    locate_hip_pitch: bool | None = None,
+    locate_knee: bool | None = None,
+    locate_ankle_pitch: bool | None = None,
+    locate_rs00: bool | None = None,
 ) -> Assembly:
     """Every left-leg item, each in its own link frame.
 
-    Per-joint `locate_*` flags switch that joint's CNC parts to C3's 2-pin round+slot fallback (hardened ISO 8734 m6
-    pins on 4 mm joints; 3 m6 pins on RS00). When `locate_hip_pitch != locate_knee`, the knee RS03 adapter takes
+    Each `locate_*` parameter defaults to the single-source switch in `cad.c3.CONFIG` (OPUS-R17-1). Setting any
+    joint's flag True switches its CNC parts to C3's 2-pin round+slot fallback (hardened ISO 8734 m6 pins on
+    4 mm joints; 3 m6 pins on RS00). When `locate_hip_pitch != locate_knee`, the knee RS03 adapter takes
     distinct part ID `L16` so `export._unique_parts()` keeps both geometries distinct (NEON-R15-4, CARBON-R15-2).
     """
+    locate_hip_yaw = c3.resolve("locate_hip_yaw", locate_hip_yaw)
+    locate_hip_roll = c3.resolve("locate_hip_roll", locate_hip_roll)
+    locate_hip_pitch = c3.resolve("locate_hip_pitch", locate_hip_pitch)
+    locate_knee = c3.resolve("locate_knee", locate_knee)
+    locate_ankle_pitch = c3.resolve("locate_ankle_pitch", locate_ankle_pitch)
+    locate_rs00 = c3.resolve("locate_rs00", locate_rs00)
     out = Assembly()
     out.fasteners.append(
         Fastener(

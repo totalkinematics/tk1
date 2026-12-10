@@ -41,6 +41,8 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Cylinder
 
+    from cad.lib import build as b
+
     for part, row in parts:
         bores = {
             round(2 * edge.radius(), 2)
@@ -56,6 +58,15 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
             drawn = [round(2 * circle.dxf.radius, 2) for circle in space.query("CIRCLE")]
             undersized = (*part.reamed, *part.dowel_fit) if part.process == "cnc" else part.reamed
             omitted = () if part.process == "cnc" else part.dowel_fit
+            omitted_free = (
+                ()
+                if part.process == "cnc"
+                else tuple(
+                    d + b.FREE_PIN_OPEN
+                    for d, loc in zip(part.dowel_fit, part.dowel_located_flags, strict=True)
+                    if loc
+                )
+            )
             for diameter in drawn:
                 pilot = any(abs(diameter - (d - REAM_STOCK)) < 0.02 for d in undersized)
                 assert pilot or any(abs(diameter - bore) < 0.02 for bore in bores), f"{name}: {diameter} mm hole not in the part"
@@ -66,6 +77,10 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
             for omitted_d in omitted:
                 assert not any(abs(d - omitted_d) < 0.02 or abs(d - (omitted_d - REAM_STOCK)) < 0.02 for d in drawn), (
                     f"{name}: match-drilled {omitted_d} F7 dowel holes must be omitted from laser/sheet DXF"
+                )
+            for omitted_f in omitted_free:
+                assert not any(abs(d - omitted_f) < 0.02 for d in drawn), (
+                    f"{name}: match-drilled located free hole {omitted_f} mm must be omitted from laser/sheet DXF"
                 )
             # Single-face flat plates: 1-to-1 count parity between full-360° normal cylinders in the solid and DXF CIRCLEs.
             if part.sheet is not None and len(part.sheet.faces) == 1:
@@ -82,7 +97,7 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
                     if abs(float(np.dot((d.X(), d.Y(), d.Z()), n))) < 0.999:
                         continue
                     dia = round(2.0 * surf.Cylinder().Radius(), 2)
-                    if any(abs(dia - o) < 0.02 for o in omitted):
+                    if any(abs(dia - o) < 0.02 for o in (*omitted, *omitted_free)):
                         continue
                     if any(abs(dia - u) < 0.02 for u in undersized):
                         dia = round(dia - REAM_STOCK, 2)
@@ -940,6 +955,8 @@ def test_part_invariants_and_plug_bores_count_validation() -> None:
         lambda: Part("Z06", "test", "base", plate, "5052-H32", "cnc", count=True),  # type: ignore[arg-type]
         lambda: Part("Z07", "test", "base", plate, "5052-H32", "cnc", dowel_torque=True),
         lambda: Part("Z08", "test", "base", plate, "5052-H32", "cnc", dowel_fit=(3.0,), dowel_located=False, dowel_torque=False),
+        lambda: Part("Z09A", "test", "base", plate, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False, tolerance_tier="±0.05 mm"),
+        lambda: Part("Z09B", "test", "base", plate, "6061-T6", "laser", tolerance_tier="±0.05 mm"),
     ):
         with pytest.raises(ValueError):
             bad_ctor()

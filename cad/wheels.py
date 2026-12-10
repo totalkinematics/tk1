@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cad import stand, waist
+from cad import c3, stand, waist
 from cad.lib import build as b
 from cad.lib.hardware import actuator_component
 from cad.lib.part import Assembly, Component, Fastener, Part
@@ -163,7 +163,8 @@ WHEEL_OUTPUT_SCREW = b.output_screw(
 """Caliper-sorted M3 socket head clamping W03/W04/W07 + W06 to each RS00 output under ISO 2768-m ±0.20 mm."""
 
 
-def hub(locate: bool = False) -> Part:
+def hub(locate: bool | None = None) -> Part:
+    locate = c3.resolve("locate_rs00", locate)
     dowel_note = (
         "Two 3 F7/slot dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
         "laser cuts; concentrically registered on two opposite 3.4 mm shanks and clamped flat over W06's centre with "
@@ -196,7 +197,7 @@ def hub(locate: bool = False) -> Part:
     )
 
 
-def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float, *, locate: bool = False) -> Part:
+def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float, *, locate: bool) -> Part:
     disc = b.cylinder((0.0, y0, AXLE_Z), (0.0, y0 + thickness, AXLE_Z), diameter)
     cutters = b.output_cutters(RS00, F_WHEEL, OUTER, locate=locate)
     for angle in np.radians(np.arange(0.0, 360.0, 60.0)):
@@ -234,7 +235,8 @@ def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float,
     )
 
 
-def build(locate_rs00: bool = False) -> Assembly:
+def build(locate_rs00: bool | None = None) -> Assembly:
+    locate_rs00 = c3.resolve("locate_rs00", locate_rs00)
     out = Assembly()
     out.parts += [
         chassis_plate(),

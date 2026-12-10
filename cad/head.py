@@ -153,20 +153,25 @@ D435I_DRIVER_MIN_STICKOUT = 42.0
 H02's 8.0 mm pitched roof ports (40.7 mm geometric minimum; use a 75 mm / 3 in. or 89 mm 1/4 in. hex 2.5 mm power bit;
 NEON-R4-5)."""
 D435I_Z0 = (D.eye_height + D.depth_above_eyes) * MM - D435I[2] / 2
-D435I_RIB = 4.1
-"""H02's upper rib behind the D435i, as printed: 3.6 mm net under the 0.5 mm pocket so bare M3x6 socket heads engage
-2.4 mm nominal (>=2.0 full pitches worst-case, <=2.79 mm max vs Intel's 3.0 mm limit) with zero loose washers
-(CARBON-R4-3)."""
+D435I_RIB = 3.7
+"""H02's upper rib behind the D435i, as printed: 3.2 mm net under the 0.5 mm pocket so M3x6 socket heads on a single
+0.5 mm DIN 125 M3 washer (3.70 ±0.20 mm total stack, sorted >= 6.0 mm) engage 2.30 mm nominal (>= 2.20 full pitches
+worst-case, <= 2.74 mm max vs Intel's 3.0 mm limit) while keeping MJF PA12 bearing stress at 19.8 MPa dry / 28.3 MPa
+at K = 0.14 (OPUS-R17-2)."""
 D435I_POCKET = 0.5
 """How far the camera's pocket cuts into that rib: what is left is under the screw heads."""
-D435I_SCREW = b.socket_head_on_washers(
+D435I_SCREW = b.socket_head(
     b.D435I_MOUNT[0],
     D435I_RIB - D435I_POCKET,
     b.D435I_MOUNT[1],
     min_engagement_diameters=0.5,
     stack_tol=YOKE_MJF_TOL,
+    min_full_pitches=2.0,
+    sort_length=True,
+    require_washer=True,
 )
-"""Intel allows 3 mm of screw in the camera; with D435I_RIB = 4.1 mm (3.6 mm net), bare M3x6 fits with zero washers."""
+"""Intel allows 3 mm of screw in the camera; with D435I_RIB = 3.7 mm (3.2 mm net) + 1 DIN 125 M3 washer (0.5 mm),
+sorted M3x6 (>= 6.0 mm) fits within Intel's 3.0 mm limit and keeps MJF PA12 bearing stress <= 25 / 30 MPa."""
 STEREO_BOARD = (18.0, 80.0, 16.5)
 """ELP-USB960P2CAM-V90 colour stereo board, 80 x 16.5 mm: depth with lenses, width, height."""
 STEREO_SCREW = b.through_bolt(
@@ -370,8 +375,8 @@ def head() -> Assembly:
                 )
             )
         )
-        # Pitched roof access ports (starting 6 mm behind the rib so the 3.6 mm net rib is untouched) passing a 75 mm+
-        # long-reach 1/4 in. hex 2.5 mm power bit straight onto both D435i M3 heads (NEON-R3-1, NEON-R4-5).
+        # Pitched roof access ports (starting 6 mm behind the rib so the 3.2 mm net rib and 3.5 mm head+washer clear)
+        # passing a 75 mm+ long-reach 1/4 in. hex 2.5 mm power bit straight onto both D435i M3 heads (NEON-R3-1, NEON-R4-5).
         cutters.append(
             _pitched(
                 b.cylinder(
@@ -393,7 +398,10 @@ def head() -> Assembly:
                 )
         cutters.append(b.through_hole((0.0, y_face, 0.0), (0.0, 1.0, 0.0), 8.0, reach=yoke_reach))
     d435i_stack_note = (
-        f", each on {D435I_SCREW.washer_label} that set how far it enters the camera,"
+        f" (each on {D435I_SCREW.washer_label}, sorted to {D435I_SCREW.length}.0 mm or longer; the {D435I_RIB:g} mm rib "
+        f"leaves {D435I_RIB - D435I_POCKET:g} mm under the {D435I_POCKET:g} mm pocket plus a "
+        f"{b.WASHER_THICKNESS[b.D435I_MOUNT[0]]:g} mm DIN 125 washer so insertion stays within Intel's "
+        f"{b.D435I_MOUNT[1]:g} mm limit and PA12 bearing stays within 25/30 MPa),"
         if D435I_SCREW.washers
         else f" (bare, no washers; the {D435I_RIB:g} mm rib leaves {D435I_RIB - D435I_POCKET:g} mm under the "
         f"{D435I_POCKET:g} mm pocket so insertion stays within Intel's {b.D435I_MOUNT[1]:g} mm limit),"

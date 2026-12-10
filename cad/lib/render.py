@@ -163,30 +163,37 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
         cands = [(d, depth, mid, ax, ctr) for d, depth, mid, ax, ctr in full_holes if abs(d - pilot) < 0.01]
         used_pilots: set[int] = set()
 
-        if n_loc > 0:
-            slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[dia]
-            free_dia = round(dia + b.FREE_PIN_OPEN, 3)
-            # Pair each slot's own two 180° end-arcs individually (sep ≈ LOCATING_SLOT, same axis & height).
-            matching_arcs = [(h, mid, ax) for d, h, mid, ax in half_arcs if abs(d - slot_nom) < 0.005]
-            used_arcs: set[int] = set()
-            slots: list[tuple[np.ndarray, np.ndarray, tuple[float, float, float]]] = []
-            for i in range(len(matching_arcs)):
-                if i in used_arcs:
+        slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[dia]
+        # Pair each slot's own two 180° end-arcs individually (sep ≈ LOCATING_SLOT, same axis & height),
+        # checking even when n_loc == 0 so stray or unpaired slot half-arcs always fail closed (NEON-R17-2, CARBON-R17-2).
+        matching_arcs = [(h, mid, ax) for d, h, mid, ax in half_arcs if abs(d - slot_nom) < 0.005]
+        used_arcs: set[int] = set()
+        slots: list[tuple[np.ndarray, np.ndarray, tuple[float, float, float]]] = []
+        for i in range(len(matching_arcs)):
+            if i in used_arcs:
+                continue
+            h_i, mid_i, ax_i = matching_arcs[i]
+            for j in range(i + 1, len(matching_arcs)):
+                if j in used_arcs:
                     continue
-                h_i, mid_i, ax_i = matching_arcs[i]
-                for j in range(i + 1, len(matching_arcs)):
-                    if j in used_arcs:
-                        continue
-                    h_j, mid_j, ax_j = matching_arcs[j]
-                    if abs(float(ax_i @ ax_j)) < 0.999 or abs(h_i - h_j) > 0.05:
-                        continue
-                    perp, axial = _perp_dist(mid_i, mid_j, ax_i)
-                    if axial <= 0.05 and abs(perp - b.LOCATING_SLOT) < 0.02:
-                        used_arcs.update((i, j))
-                        s_mid = 0.5 * (mid_i + mid_j)
-                        s_ctr = (round(float(s_mid[0]), 2), round(float(s_mid[1]), 2), round(float(s_mid[2]), 2))
-                        slots.append((s_mid, ax_i, s_ctr))
-                        break
+                h_j, mid_j, ax_j = matching_arcs[j]
+                if abs(float(ax_i @ ax_j)) < 0.999 or abs(h_i - h_j) > 0.05:
+                    continue
+                perp, axial = _perp_dist(mid_i, mid_j, ax_i)
+                if axial <= 0.05 and abs(perp - b.LOCATING_SLOT) < 0.02:
+                    used_arcs.update((i, j))
+                    s_mid = 0.5 * (mid_i + mid_j)
+                    s_ctr = (round(float(s_mid[0]), 2), round(float(s_mid[1]), 2), round(float(s_mid[2]), 2))
+                    slots.append((s_mid, ax_i, s_ctr))
+                    break
+        if len(slots) != n_loc or len(matching_arcs) != 2 * n_loc:
+            raise ValueError(
+                f"{part.id}: expected {n_loc} locating slot(s) ({2 * n_loc} half-arcs of width {slot_nom:.3f} mm) "
+                f"in fab_solid, found {len(slots)} slot(s) ({len(matching_arcs)} half-arcs)"
+            )
+
+        if n_loc > 0:
+            free_dia = round(dia + b.FREE_PIN_OPEN, 3)
             free_items = [(mid, ax, ctr) for d, _, mid, ax, ctr in full_holes if abs(d - free_dia) < 0.01]
             # Associate each located slot + free hole with its equilateral-triangle round pilot, leaving any
             # standalone H7 zero-pin pilots (e.g. L01 blind 4 H7, L02 4 H7) untouched.
@@ -213,11 +220,6 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
                             break
                     if matched_pilot is not None:
                         break
-            if len(slots) != n_loc:
-                raise ValueError(
-                    f"{part.id}: expected {n_loc} locating slot(s) of width {slot_nom:.3f} mm in fab_solid, "
-                    f"found {len(slots)}"
-                )
             if len(free_items) != n_loc:
                 raise ValueError(
                     f"{part.id}: expected {n_loc} free pin hole(s) of Ø{free_dia:.2f} mm in fab_solid, "
@@ -310,6 +312,11 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
                     f"{'/'.join(f'{dp:g}' for dp in depths)} mm",
                     ", ".join(str(c) for _, _, c in sorted(leftover)),
                 )
+            )
+        elif leftover:
+            raise ValueError(
+                f"{part.id}: found {len(leftover)} unaccounted Ø{pilot:.2f} mm pilot-sized bore(s) in fab_solid "
+                f"not declared in part.reamed ({sorted(ctr for _, _, ctr in leftover)})"
             )
 
     for dia in sorted(set(part.reamed)):

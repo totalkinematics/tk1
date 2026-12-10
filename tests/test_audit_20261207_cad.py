@@ -733,16 +733,18 @@ def test_wheeled_base_has_anti_rotation_corner_brackets_and_through_bolted_nyloc
 def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> None:
     """tk1-spec-cad-9 & OPUS-R12-1 (W06+W03/W04/W07): wheel hub W06 and all three wheel discs use 3-pin torque
     dowels (dowel_located=False, dowel_fit=(3.0,), 6 total 3 m6 x 26 pins) carrying full 14 N·m RS00 peak torque."""
-    from cad import wheels
+    from cad import c3, wheels
     from spec.actuators import RS00
 
     asm = wheels.build()
     for pid in ("W06", "W03", "W04", "W07"):
         part = next(p for p in asm.parts if p.id == pid)
         assert part.dowel_fit == (RS00.geometry.output_pins.diameter,), pid
-        assert part.dowel_located is False, pid
+        assert part.dowel_located is c3.CONFIG.locate_rs00, pid
+        assert part.dowel_torque is True, pid
     dowel_f = next(f for f in asm.fasteners if "W06" in f.use and "dowel" in f.spec)
-    assert dowel_f.count == 6 and dowel_f.spec.length == 26, f"expected 6x 3 m6 x 26 dowels, got {dowel_f}"
+    want_count = 4 if c3.CONFIG.locate_rs00 else 6
+    assert dowel_f.count == want_count and dowel_f.spec.length == 26, f"expected {want_count}x 3 m6 x 26 dowels, got {dowel_f}"
 
 
 # --- tk1-spec-cad-6, tk1-spec-cad-16, tk1-spec-cad-17, tk1-spec-cad-18-prep: cad/torso.py, spec/robot.py ---
@@ -1586,19 +1588,19 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
         assert not (export.OUT / "dxf" / f"L06_{side}.dxf").exists(), (
             f"Deep-W2 MAJ-3: CNC part L06_{side} must not export a lossy 2D DXF"
         )
-    cnc_step_pilots = {
-        "A02": {3.8: 1},
-        "A11": {2.8: 1},
-        "W06": {2.8: 3},
-        "L01": {3.8: 4},
-        "L02": {3.8: 7, 18.8: 1},
-        "L05": {3.8: 3},
-        "L06": {3.8: 6},
-        "L07": {3.8: 2, 18.8: 2},
-        "L11": {3.8: 1},
-        "L12": {3.8: 3},
-        "L13": {2.8: 3},
-    }
+    from cad import assembly
+
+    extra_reamed_pilots = {"L01": {3.8: 1}, "L02": {3.8: 1, 18.8: 1}, "L07": {3.8: 2, 18.8: 2}, "L11": {3.8: 1}}
+    cnc_step_pilots: dict[str, dict[float, int]] = {}
+    for p, _ in export._unique_parts(assembly.everything().parts):
+        if p.process != "cnc" or not (p.reamed or p.dowel_fit):
+            continue
+        counts = dict(extra_reamed_pilots.get(p.id, {}))
+        for dia, loc in zip(p.dowel_fit, p.dowel_located_flags, strict=True):
+            pilot = round(dia - REAM_STOCK, 3)
+            counts[pilot] = counts.get(pilot, 0) + (1 if loc else 3)
+        cnc_step_pilots[p.id] = counts
+    assert {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L07", "L11", "L12", "L13"} <= set(cnc_step_pilots)
     for pid, expected in cnc_step_pilots.items():
         for side in ("L", "R"):
             shape = cq.importers.importStep(str(export.OUT / "step" / f"{pid}_{side}.step")).val()
@@ -1637,7 +1639,7 @@ def test_fastener_helpers_return_typed_lengths_without_regex_or_assert() -> None
     assert isinstance(head.YOKE_TOP_SCREW, b.FastenerSpec) and head.YOKE_TOP_SCREW.length == 6
     assert isinstance(head.YOKE_BOTTOM_SCREW, b.FastenerSpec) and head.YOKE_BOTTOM_SCREW.length == 6
     assert isinstance(head.H01_PAN_SCREW, b.FastenerSpec) and head.H01_PAN_SCREW.length == 10
-    assert isinstance(head.D435I_SCREW, b.FastenerSpec) and head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 0
+    assert isinstance(head.D435I_SCREW, b.FastenerSpec) and head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 1
     assert isinstance(leg.C9_YAW_ZERO_PIN, b.FastenerSpec) and leg.C9_YAW_ZERO_PIN.length == 40
     assert leg.C9_YAW_ZERO_PIN.length in b.DOWEL_LENGTHS and 36 not in b.DOWEL_LENGTHS
 
@@ -1712,11 +1714,14 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
     import pymupdf
     import yaml
 
-    from cad import export
+    from cad import assembly, c3, export
 
     repo = Path(__file__).resolve().parents[1]
+    unique_parts = {p.id: p for p, _ in export._unique_parts(assembly.everything().parts)}
     dowelled = {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
-    located = {"A02", "A11"}
+    if c3.CONFIG.locate_hip_pitch != c3.CONFIG.locate_knee:
+        dowelled.add("L16")
+    located = {pid for pid in dowelled if any(unique_parts[pid].dowel_located_flags)}
     el05_stack = {"A03", "A07"}
     cnc_tapped = {"L10", "L11", "X12"}
     all_pdf_parts = dowelled | el05_stack | cnc_tapped
@@ -1775,7 +1780,9 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
         if pid in dowelled:
             assert "±0.02" in text, f"CARBON-R4-2: {pdf_name} missing ±0.02 mm tier callout"
             if pid in located:
-                expected_slot = "4.035 ±0.02" if pid == "A02" else "3.030 ±0.02"
+                slot_dia = unique_parts[pid].dowel_fit[0]
+                slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[slot_dia]
+                expected_slot = f"{slot_nom:.3f} ±{slot_tol:.2f}"
                 assert expected_slot in text, f"CARBON-R4-2: {pdf_name} missing slot callout {expected_slot}"
             elif pid in {"W06", "L13"}:
                 assert "2.80" in text and "3 F7" in text, f"OPUS-R12-1: {pdf_name} missing 2.80 mm pilot / 3 F7 callout"
@@ -1814,20 +1821,23 @@ def test_h02_d435i_front_window_has_no_sliver_and_allows_front_insertion() -> No
 
 
 def test_socket_head_on_washers_respects_stack_tol_and_h02_rib_eliminates_washers() -> None:
-    """CARBON-R4-3: socket_head_on_washers must enforce stack_tol + stacked washer tolerance + >=1 full thread pitch
-    past 2P, and H02's thickened D435I_RIB = 4.1 mm must seat bare M3x6 screws (0 washers) with >=2 full pitches."""
+    """CARBON-R4-3 & OPUS-R17-2: socket_head_on_washers must enforce stack_tol + stacked washer tolerance + >=1 full
+    thread pitch past 2P, and H02's D435I_RIB = 3.7 mm (3.2 mm net) + 1 DIN 125 M3 washer seats caliper-sorted M3x6
+    screws (>= 6.0 mm) within Intel's 3.0 mm insertion limit with >= 2.0 full pitches and <= 25 / 30 MPa PA12 bearing."""
     from cad import head
 
     # 1. Old 2.5 mm rib with MJF stack_tol + 3 stacked washers leaves <1 full pitch and must be rejected.
     with pytest.raises(ValueError):
         b.socket_head_on_washers("M3", 2.5, 3.0, min_engagement_diameters=0.5, stack_tol=head.YOKE_MJF_TOL)
 
-    # 2. H02 prints D435I_RIB = 4.1 mm (3.6 mm net under 0.5 mm pocket) -> bare M3x6 (0 washers), >=2 full pitches.
-    assert head.D435I_RIB == pytest.approx(4.1)
-    assert head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 0
-    grip = head.D435I_RIB - head.D435I_POCKET
-    max_in = head.D435I_SCREW.length + b.length_tolerance(6) - (grip - head.YOKE_MJF_TOL)
-    min_full = (head.D435I_SCREW.length - b.length_tolerance(6) - (grip + head.YOKE_MJF_TOL)) - b.POINT_PITCHES * b.PITCH["M3"]
+    # 2. H02 prints D435I_RIB = 3.7 mm (3.2 mm net under 0.5 mm pocket) + 1 DIN 125 M3 washer -> sorted M3x6 (>= 2P).
+    assert head.D435I_RIB == pytest.approx(3.7)
+    assert head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 1
+    assert "sorted to 6.0 mm or longer" in head.D435I_SCREW
+    stack = (head.D435I_RIB - head.D435I_POCKET) + b.WASHER_THICKNESS["M3"]
+    tol = head.YOKE_MJF_TOL + b.WASHER_TOL["M3"]
+    max_in = head.D435I_SCREW.length + b.length_tolerance(6) - (stack - tol)
+    min_full = (head.D435I_SCREW.length - (stack + tol)) - b.POINT_PITCHES * b.PITCH["M3"]
     assert max_in <= b.D435I_MOUNT[1] - b.MIN_BOTTOM_GAP + 1e-6, f"max insertion {max_in:.3f} mm too deep"
     assert min_full >= 2.0 * b.PITCH["M3"] - 1e-6, f"worst-case full engagement {min_full:.3f} mm < 2P"
 
@@ -2221,14 +2231,19 @@ def test_l05_merged_notes_and_plan_md_mass_parity() -> None:
     import csv
     from pathlib import Path
 
-    from cad import assembly, export
+    from cad import assembly, c3, export
 
     with (export.OUT / "parts.csv").open() as handle:
-        l05_row = next(r for r in csv.DictReader(handle) if r["id"] == "L05")
-    assert int(l05_row["qty"]) == 4
-    assert "L02" in l05_row["notes"] and "L06" in l05_row["notes"], (
-        f"NEON-R5-5: L05 merged notes dropped L02 or L06: {l05_row['notes']}"
-    )
+        part_rows = {r["id"]: r for r in csv.DictReader(handle)}
+    l05_row = part_rows["L05"]
+    if c3.CONFIG.locate_hip_pitch == c3.CONFIG.locate_knee:
+        assert int(l05_row["qty"]) == 4
+        assert "L02" in l05_row["notes"] and "L06" in l05_row["notes"], (
+            f"NEON-R5-5: L05 merged notes dropped L02 or L06: {l05_row['notes']}"
+        )
+    else:
+        assert int(l05_row["qty"]) == 2 and "L02" in l05_row["notes"]
+        assert "L16" in part_rows and int(part_rows["L16"]["qty"]) == 2 and "L06" in part_rows["L16"]["notes"]
 
     from spec.robot import STRUCTURE_RESERVE_KG
 
@@ -2268,8 +2283,8 @@ def test_dowels_respect_spacer_engagement_and_capped_flush_clearance() -> None:
         f"Deep-W2 CRIT-1: L12+L06 dowel {l12_pin} worst-case grip in L06 is {l12_outer_grip_wc:.2f} mm (< 2.0 mm)"
     )
 
-    # L05+L02 and L05+L06 spacer dowels must also reach >= 2.0 mm into L02/L06 at worst case.
-    l05_pin = next(f.spec for f in leg.shin().fasteners if "L05 and L06" in f.use)
+    # L05+L02 and L05/L16+L06 spacer dowels must also reach >= 2.0 mm into L02/L06 at worst case.
+    l05_pin = next(f.spec for f in leg.shin().fasteners if ("L05 and L06" in f.use or "L16 and L06" in f.use))
     l05_spacer = leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height
     l05_outer_grip_wc = l05_pin.length - b.DOWEL_LENGTH_TOL - RS03.geometry.output_pins.depth - (l05_spacer + 0.10)
     assert l05_outer_grip_wc >= 2.0 - 1e-6, (
@@ -2570,6 +2585,7 @@ def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> Non
     repo = Path(__file__).resolve().parents[1]
     required_common = {
         "cad/assembly.py",
+        "cad/c3.py",
         "cad/lib/build.py",
         "cad/lib/hardware.py",
         "cad/lib/part.py",
@@ -3477,10 +3493,10 @@ def test_r12_non_actuator_torques_clinch_nuts_and_heat_set_inserts() -> None:
     assert "P04's two M4 pack-fuse DIN-rail screws into its PEM S-M4-0 clinch nuts take the same 1.5 N·m cap" in build_md
 
     # 4. Brass heat-set inserts in printed X02 (PA6-CF M5x5.8) and H02 (MJF PA12 M3x4): explicitly exempt from Loctite 243.
-    assert bench.X02_CLAMP_TORQUE <= 1.5 and phone.H04_CLIP_TORQUE <= 0.4
+    assert bench.X02_CLAMP_TORQUE <= 1.5 and phone.H04_CLIP_TORQUE <= 0.35
     assert "none into a brass heat-set insert in a printed part such as X02 or H02" in build_md
     assert f"X02's two M5x12 bar-clamp screws at most {bench.X02_CLAMP_TORQUE:g} N·m" in build_md
-    assert f"H04's two M3x8 phone end-clip screws into H02 at most {phone.H04_CLIP_TORQUE:g} N·m" in build_md
+    assert f"H04's two M3x8 phone end-clip screws on DIN 125 washers into H02 at most {phone.H04_CLIP_TORQUE:g} N·m" in build_md
 
     # 5. Standoffs, ankle block sides, and M6 idler axles stay <= 0.70x strip at K_strip and are documented in §4/§6.
     st_mf = (leg.STANDOFF_SCREW.length - b.length_tolerance(leg.STANDOFF_SCREW.length)) - (leg.PLATE + waist.plate_tol(leg.PLATE)) - 2 * b.PITCH["M4"]
@@ -3660,14 +3676,17 @@ def test_r13_undowelled_actuator_outputs_hold_joint_torque_limit() -> None:
 
     everything = assembly.everything()
     parts = {p.id: p for p in everything.parts}
-    dowelled_by_3_pins: set[str] = set()
+    dowelled_by_torque_pins: set[str] = set()
     for f in everything.fasteners:
         if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel" and not f.loose:
             per_side = f.count if f.sided else f.count // 2
-            if per_side == 3 and "stopping inside" not in f.use:
+            if per_side in (2, 3) and "stopping inside" not in f.use:
                 for pid in re.findall(r"\b[A-Z]\d\d\b", f.use):
-                    if pid in parts and parts[pid].dowel_fit and not parts[pid].dowel_located:
-                        dowelled_by_3_pins.add(pid)
+                    p = parts.get(pid)
+                    if p is not None and p.dowel_fit and (
+                        p.dowel_torque is True or (p.dowel_torque is None and not all(p.dowel_located_flags))
+                    ):
+                        dowelled_by_torque_pins.add(pid)
 
     # Every RobStride actuator-driven joint mapped to its driven outer part ID and output-screw Fastener use string.
     joint_interfaces = [
@@ -3685,7 +3704,9 @@ def test_r13_undowelled_actuator_outputs_hold_joint_torque_limit() -> None:
         ("wrist_roll", "A07", "A07 to wrist roll output"),
     ]
     all_joints = (*JOINTS, *WHEEL_JOINTS)
-    fasteners_by_use = {f.use: f for f in everything.fasteners}
+    fasteners_by_use = {
+        f.use: f for f in everything.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "screw"
+    }
 
     # Verify every single actuated RobStride joint in spec.robot is covered in joint_interfaces.
     covered_suffixes = {suffix for suffix, _, _ in joint_interfaces}
@@ -3699,7 +3720,7 @@ def test_r13_undowelled_actuator_outputs_hold_joint_torque_limit() -> None:
         act = matching[0].actuator
         max_limit = max(j.torque_limit for j in matching)
         has_fixed_pins = act.geometry.output_pins is not None and act.geometry.output_pins.depth < 0.0
-        has_torque_dowels = has_fixed_pins or driven_pid in dowelled_by_3_pins
+        has_torque_dowels = has_fixed_pins or driven_pid in dowelled_by_torque_pins
         if has_torque_dowels:
             continue
         undowelled_checked.add(driven_pid)
@@ -3715,7 +3736,7 @@ def test_r13_undowelled_actuator_outputs_hold_joint_torque_limit() -> None:
         )
 
     assert undowelled_checked == {"A01", "A02", "A05"}, f"unexpected undowelled set: {undowelled_checked}"
-    assert {"L13", "L14", "W06", "W03", "W04", "W07"} <= dowelled_by_3_pins
+    assert {"L13", "L14", "W06", "W03", "W04", "W07"} <= dowelled_by_torque_pins
 
     # Verify bearing stress of 3x Ø3 mm dowels on 27 mm PCD at 14.0 N·m peak in 3.175 mm 5052-H32 L14 is well below yield.
     from spec.actuators import RS00
@@ -3865,13 +3886,16 @@ def test_r14_bolt_problems_catches_plugged_deep_dowel_and_screw_holes() -> None:
     W06+W03+W04+W07 (21.050 mm), so plugging dowel holes on W03/W04/W07/L14 or output screw holes on W04/W07 fails."""
     from dataclasses import replace
 
-    from cad import assembly, check
+    from cad import assembly, c3, check
 
     w_placed = assembly.place(assembly.lower_modules()["wheels"])
     assert check.bolt_problems(w_placed) == []
+    loc_rs00 = c3.CONFIG.locate_rs00
     for pid in ("W03", "W04", "W07"):
         mut_dowel = tuple(
-            replace(it, solid=b.plug_bores(it.solid, (3.0,))) if (it.part_id == pid and it.link == "left_wheel") else it
+            replace(it, solid=b.plug_bores(it.solid, (3.0,), located=loc_rs00))
+            if (it.part_id == pid and it.link == "left_wheel")
+            else it
             for it in w_placed
         )
         probs = check.bolt_problems(mut_dowel)
@@ -3887,7 +3911,9 @@ def test_r14_bolt_problems_catches_plugged_deep_dowel_and_screw_holes() -> None:
     r_placed = assembly.placed_items()
     assert check.bolt_problems(r_placed) == []
     mut_l14 = tuple(
-        replace(it, solid=b.plug_bores(it.solid, (3.0,))) if (it.part_id == "L14" and it.link == "left_foot") else it
+        replace(it, solid=b.plug_bores(it.solid, (3.0,), located=loc_rs00))
+        if (it.part_id == "L14" and it.link == "left_foot")
+        else it
         for it in r_placed
     )
     probs_l14 = check.bolt_problems(mut_l14)
@@ -4157,20 +4183,40 @@ def test_r17_printed_part_screw_bearing_stress_and_require_washer_guards() -> No
             assert f.spec.washers >= 1, (
                 f"{f.use}: numeric-torque screw bearing on printed plastic must sit on a DIN 125 washer ({f.spec})"
             )
-            assert stress_strip_mpa <= 30.0, (
-                f"{f.use}: printed PA6-CF/PETG bearing stress {stress_strip_mpa:.1f} MPa > 30.0 MPa at K=0.14 ({f.spec})"
+            assert stress_strip_mpa <= b.PRINT_BEARING_ALLOWABLE_STRIP_MPA, (
+                f"{f.use}: printed PA6-CF/PETG bearing stress {stress_strip_mpa:.1f} MPa > "
+                f"{b.PRINT_BEARING_ALLOWABLE_STRIP_MPA:g} MPa at K=0.14 ({f.spec})"
             )
-            assert stress_dry_mpa <= 25.0, (
-                f"{f.use}: printed PA6-CF/PETG bearing stress {stress_dry_mpa:.1f} MPa > 25.0 MPa at K=0.20 ({f.spec})"
+            assert stress_dry_mpa <= b.PRINT_BEARING_ALLOWABLE_DRY_MPA, (
+                f"{f.use}: printed PA6-CF/PETG bearing stress {stress_dry_mpa:.1f} MPa > "
+                f"{b.PRINT_BEARING_ALLOWABLE_DRY_MPA:g} MPa at K=0.20 ({f.spec})"
             )
             # Counterfactual: dropping the washer would push bearing stress well above the 30 MPa PA6-CF limit.
             bare_area = math.pi / 4.0 * (iso4762_dk[thread] ** 2 - hole_d**2)
-            assert preload_strip / bare_area > 30.0, f"{f.use}: expected bare head to exceed 30 MPa"
+            assert preload_strip / bare_area > b.PRINT_BEARING_ALLOWABLE_STRIP_MPA, (
+                f"{f.use}: expected bare head to exceed {b.PRINT_BEARING_ALLOWABLE_STRIP_MPA:g} MPa"
+            )
         else:
             checked_mjf_stacks.add(f.use)
             assert f.threadlocker == "none", f"{f.use}: MJF PA12 numeric-torque joint must be dry"
-            assert stress_dry_mpa <= 46.0, (
-                f"{f.use}: MJF PA12 dry bearing stress {stress_dry_mpa:.1f} MPa > 46.0 MPa ({f.spec})"
+            assert f.spec.washers >= 1, (
+                f"{f.use}: OPUS-R17-2 numeric-torque screw bearing on MJF PA12 must sit on a DIN 125 washer ({f.spec})"
+            )
+            assert stress_strip_mpa <= b.MJF_PA12_BEARING_ALLOWABLE_STRIP_MPA, (
+                f"{f.use}: MJF PA12 bearing stress {stress_strip_mpa:.1f} MPa > "
+                f"{b.MJF_PA12_BEARING_ALLOWABLE_STRIP_MPA:g} MPa at K=0.14 ({f.spec})"
+            )
+            assert stress_dry_mpa <= b.MJF_PA12_BEARING_ALLOWABLE_DRY_MPA, (
+                f"{f.use}: MJF PA12 dry bearing stress {stress_dry_mpa:.1f} MPa > "
+                f"{b.MJF_PA12_BEARING_ALLOWABLE_DRY_MPA:g} MPa at K=0.20 ({f.spec})"
+            )
+            # Sourced PA12 MJF compressive yield (~50 MPa) gives SF >= 2.0 at dry K=0.20 and >= 1.67 at K=0.14.
+            assert b.MJF_PA12_COMPRESSIVE_YIELD_MPA / stress_dry_mpa >= 2.0
+            assert b.MJF_PA12_COMPRESSIVE_YIELD_MPA / stress_strip_mpa >= 1.66
+            # Counterfactual: dropping the DIN 125 washer pushes bare M3 heads past MJF PA12 compressive yield.
+            bare_area = math.pi / 4.0 * (iso4762_dk[thread] ** 2 - hole_d**2)
+            assert preload_strip / bare_area > b.MJF_PA12_COMPRESSIVE_YIELD_MPA, (
+                f"{f.use}: expected bare head to exceed PA12 yield at K=0.14"
             )
 
     assert checked_print_stacks == {
@@ -4384,8 +4430,8 @@ def test_r17_render_callouts_part_fastener_validation_fab_solid_and_stale_prune(
             bad_fastener()
 
     # 3. CARBON-R16-4: Part.fab_solid checks locating slots & free holes even when d in part.reamed (L01/L02).
-    l01 = next(p for p in leg.hip_yaw_link().parts if p.id == "L01")
-    l02 = next(p for p in leg.hip_roll_link().parts if p.id == "L02")
+    l01 = next(p for p in leg.hip_yaw_link(locate_hip_yaw=False).parts if p.id == "L01")
+    l02 = next(p for p in leg.hip_roll_link(locate_hip_roll=False, locate_hip_pitch=False).parts if p.id == "L02")
     with pytest.raises(ValueError, match="locating slot"):
         _ = replace(l01, dowel_located=True).fab_solid
     with pytest.raises(ValueError, match="locating slot"):
@@ -4440,6 +4486,226 @@ def test_r17_render_callouts_part_fastener_validation_fab_solid_and_stale_prune(
     assert not (mini_out / "drawings" / "L16.pdf").exists()
     assert not (mini_out / "drawings" / "L16.png").exists()
     assert (mini_out / "drawings" / "Z9.png").read_bytes() == b"KEEP_ACTIVE"
+
+
+def test_r18_section3_print_settings_table_parity_with_parts_csv() -> None:
+    """NEON-R17-1: docs/build.md Section 3 Print Settings cell must agree with cad/bench.py, cad/out/parts.csv,
+    and docs/build.md Section 1 on every 100% infill part, every PA6-CF / MJF PA12 fallback part (X02, X10, X11),
+    X13's 4-wall/30% override, and the remaining 5-wall/40% gyroid PETG parts."""
+    import csv
+    import re
+
+    from cad import export
+
+    build_md = (export.REPO / "docs" / "build.md").read_text()
+    sec1 = build_md.split("## 1. Regenerate the build files")[1].split("## 2. ")[0]
+    sec3 = build_md.split("## 3. Getting the custom parts made")[1].split("## 4. ")[0]
+    print_row = next(line for line in sec3.splitlines() if line.startswith("| Print |"))
+    cells = [c.strip() for c in print_row.strip("|").split("|")]
+    assert len(cells) == 4, cells
+    settings = cells[3]
+    assert "is the exception" not in settings, "NEON-R17-1: T07 is not the sole 100% infill exception"
+
+    with (export.OUT / "parts.csv").open() as fh:
+        printed = [row for row in csv.DictReader(fh) if row["process"] == "print"]
+    assert printed
+
+    pa6_ids = {row["id"] for row in printed if row["material"] == "PA6-CF"}
+    infill100_ids = {row["id"] for row in printed if "100% infill" in row["notes"]}
+    assert pa6_ids == {"X02", "X10", "X11"}
+    assert infill100_ids == {"X02", "X10", "X11", "T07"}
+
+    sentences = re.split(r"\.\s+", settings)
+    for pid in sorted(pa6_ids):
+        assert re.search(rf"\b{pid}\b", sec1), f"Section 1 missing PA6-CF/MJF part {pid}"
+        assert any(
+            re.search(rf"\b{pid}\b", s) and "PA6-CF" in s and "100% infill" in s and "MJF PA12" in s
+            for s in sentences
+        ), f"NEON-R17-1: Section 3 Print Settings must cover {pid} as PA6-CF 100% infill with MJF PA12 fallback: {settings}"
+
+    for pid in sorted(infill100_ids):
+        assert any(
+            re.search(rf"\b{pid}\b", s) and "100% infill" in s for s in sentences
+        ), f"NEON-R17-1: Section 3 Print Settings missing 100% infill for {pid}: {settings}"
+
+    for row in printed:
+        m = re.search(r"(\d+ walls, \d+% infill)", row["notes"])
+        if m:
+            override = m.group(1)
+            assert any(
+                re.search(rf"\b{row['id']}\b", s) and override in s for s in sentences
+            ), f"NEON-R17-1: Section 3 Print Settings missing {override!r} for {row['id']}: {settings}"
+
+    remaining = {row["id"] for row in printed} - infill100_ids - {"X13"}
+    assert remaining == {"X03", "X06"}
+    for pid in sorted(remaining):
+        assert any(
+            re.search(rf"\b{pid}\b", s) and "5 walls, 40% gyroid" in s for s in sentences
+        ), f"NEON-R17-1: Section 3 Print Settings missing 5 walls, 40% gyroid for {pid}: {settings}"
+
+
+def test_r18_fail_closed_unpaired_half_arcs_pilots_and_tolerance_tier() -> None:
+    """NEON-R17-2, CARBON-R17-2, CARBON-R17-3 & OPUS-R17-3:
+    1. verify_located_dowel_features(), Part.fab_solid, plug_bores(located=True), and render._extract_callout_rows()
+       all fail closed on unpaired 180° locating-slot half-arcs (lone half-arc and wrong-length slot, for both
+       want=0 and want=1).
+    2. undersize_bores() / Part.fab_solid reject pre-existing pilot-sized bores (Ø3.80 mm) for both reamed=()
+       and reamed=(4.0,), and _extract_callout_rows() fails closed on unaccounted leftover pilot bores when
+       dia not in part.reamed as well as stray slots when n_loc == 0.
+    3. Part.__post_init__ rejects tolerance_tier on non-CNC parts and conflicting tolerance_tier on dowel_fit parts."""
+    import math
+
+    import cadquery as cq
+
+    from cad.lib.part import Part
+    from cad.lib.render import _extract_callout_rows
+
+    box = b.box((-25.0, -25.0, 0.0), (25.0, 25.0, 10.0))
+    slot_w = b.LOCATING_SLOT_WIDTH[4.0][0]
+    p0 = (12.0, 0.0)
+    p1 = (-6.0, 12.0 * math.sqrt(3.0) / 2.0)
+    p2 = (-6.0, -12.0 * math.sqrt(3.0) / 2.0)
+
+    slot_plane = cq.Plane(origin=(p1[0], p1[1], -0.5), xDir=(p0[0] - p1[0], p0[1] - p1[1], 0.0), normal=(0, 0, 1))
+    slot_cut = cq.Workplane(slot_plane).slot2D(b.LOCATING_SLOT + slot_w, slot_w).extrude(11.0).val()
+    # Edge-centered cylinder produces an exact 180° concave half-cylinder (span == pi) at diameter slot_w = 4.035 mm.
+    lone_half_arc_cut = b.cylinder((25.0, 0.0, -0.5), (25.0, 0.0, 10.5), slot_w)
+    # Wrong-length slot (sep = 1.0 mm != LOCATING_SLOT = 0.3 mm) produces 2 unpaired 180° half-arcs at 4.035 mm.
+    wrong_slot_plane = cq.Plane(origin=(0.0, -18.0, -0.5), xDir=(1.0, 0.0, 0.0), normal=(0, 0, 1))
+    wrong_slot_cut = cq.Workplane(wrong_slot_plane).slot2D(1.0 + slot_w, slot_w).extrude(11.0).val()
+
+    # 1a. OPUS-R17-3 case 1: want=0 (dowel_located=False) + lone 180° half-arc at 4.035 mm.
+    three_pin_plus_arc = b.cut(
+        box,
+        [
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 4.0),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 4.0),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0),
+            lone_half_arc_cut,
+        ],
+    )
+    three_pin_fab_plus_arc = b.cut(
+        box,
+        [
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+            lone_half_arc_cut,
+        ],
+    )
+    with pytest.raises(ValueError, match=r"half-arcs"):
+        b.verify_located_dowel_features(three_pin_plus_arc, {4.0: 0})
+    p_want0 = Part("Z10", "3-pin plus lone arc", "base", three_pin_plus_arc, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False)
+    with pytest.raises(ValueError, match=r"half-arcs"):
+        _ = p_want0.fab_solid
+    with pytest.raises(ValueError, match=r"half-arcs"):
+        _extract_callout_rows(p_want0, three_pin_fab_plus_arc)
+    # Stray complete slot when n_loc == 0 also fails closed in _extract_callout_rows().
+    three_pin_fab_plus_slot = b.cut(
+        box,
+        [
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+            cq.Workplane(cq.Plane(origin=(0.0, -18.0, -0.5), xDir=(1.0, 0.0, 0.0), normal=(0, 0, 1)))
+            .slot2D(b.LOCATING_SLOT + slot_w, slot_w)
+            .extrude(11.0)
+            .val(),
+        ],
+    )
+    with pytest.raises(ValueError, match=r"expected 0 locating slot"):
+        _extract_callout_rows(p_want0, three_pin_fab_plus_slot)
+
+    # 1b. OPUS-R17-3 case 2 + NEON-R17-2 + CARBON-R17-2: want=1 (valid slot) + stray lone half-arc (3 arcs)
+    #     OR wrong-length slot (4 arcs) — slot_count == 1 == want, so ONLY the half-arc count guard catches it!
+    for label, stray_cut in (("lone_arc", lone_half_arc_cut), ("wrong_len_slot", wrong_slot_cut)):
+        loc_solid = b.cut(
+            box,
+            [
+                slot_cut,
+                b.cylinder((*p0, -0.5), (*p0, 10.5), 4.0),
+                b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0 + b.FREE_PIN_OPEN),
+                stray_cut,
+            ],
+        )
+        loc_fab = b.cut(
+            box,
+            [
+                slot_cut,
+                b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8),
+                b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0 + b.FREE_PIN_OPEN),
+                stray_cut,
+            ],
+        )
+        with pytest.raises(ValueError, match=r"half-arcs"):
+            b.verify_located_dowel_features(loc_solid, {4.0: 1})
+        p_want1 = Part(
+            "Z11", f"Located plus {label}", "base", loc_solid, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=True
+        )
+        with pytest.raises(ValueError, match=r"half-arcs"):
+            _ = p_want1.fab_solid
+        with pytest.raises(ValueError, match=r"half-arcs"):
+            b.plug_bores(loc_solid, (4.0,), expected_counts={4.0: 1}, located=True)
+        with pytest.raises(ValueError, match=r"half-arcs"):
+            b.plug_bores(loc_solid, (4.0,), located=True)
+        with pytest.raises(ValueError, match=r"half-arcs"):
+            _extract_callout_rows(p_want1, loc_fab)
+
+    # 2. CARBON-R17-2 + NEON-R17-2: pre-existing pilot-sized Ø3.80 mm bores in solid & leftover pilots in fab_solid.
+    pre_pilot_3pin = b.cut(
+        box,
+        [
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 4.0),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 4.0),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 4.0),
+            b.cylinder((-18.0, -18.0, -0.5), (-18.0, -18.0, 10.5), 3.8),
+        ],
+    )
+    with pytest.raises(ValueError, match="pre-existing pilot-sized bore"):
+        _ = Part(
+            "Z12A", "Pre-pilot no reamed", "base", pre_pilot_3pin, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False
+        ).fab_solid
+    pre_pilot_reamed = b.cut(
+        pre_pilot_3pin,
+        [b.cylinder((0.0, 18.0, -0.5), (0.0, 18.0, 10.5), 4.0)],
+    )
+    with pytest.raises(ValueError, match="pre-existing pilot-sized bore"):
+        _ = Part(
+            "Z12B",
+            "Pre-pilot with reamed",
+            "base",
+            pre_pilot_reamed,
+            "6061-T6",
+            "cnc",
+            reamed=(4.0,),
+            dowel_fit=(4.0,),
+            dowel_located=False,
+        ).fab_solid
+    fab_extra_pilot = b.cut(
+        box,
+        [
+            b.cylinder((*p0, -0.5), (*p0, 10.5), 3.8),
+            b.cylinder((*p1, -0.5), (*p1, 10.5), 3.8),
+            b.cylinder((*p2, -0.5), (*p2, 10.5), 3.8),
+            b.cylinder((-18.0, -18.0, -0.5), (-18.0, -18.0, 10.5), 3.8),
+        ],
+    )
+    with pytest.raises(ValueError, match="unaccounted"):
+        _extract_callout_rows(
+            Part("Z12C", "Extra pilot", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False),
+            fab_extra_pilot,
+        )
+
+    # 3. NEON-R17-2 + CARBON-R17-3: Part.__post_init__ rejects conflicting tolerance_tier on dowel_fit & non-CNC parts.
+    Part("Z13OK", "Dowelled 0.02 tier", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False, tolerance_tier="±0.02 mm")
+    for bad_tier in ("±0.05 mm", "±0.10 mm"):
+        with pytest.raises(ValueError, match="dowelled CNC part requires"):
+            Part(
+                "Z13A", "Conflicting dowel tier", "base", box, "6061-T6", "cnc", dowel_fit=(4.0,), dowel_located=False, tolerance_tier=bad_tier
+            )
+    for non_cnc_proc, mat in (("laser", "6061-T6"), ("sheet", "5052-H32"), ("mjf", "PA12 MJF"), ("print", "PETG")):
+        with pytest.raises(ValueError, match="only valid on CNC parts"):
+            Part("Z13B", "Non-CNC tier", "base", box, mat, non_cnc_proc, tolerance_tier="±0.05 mm")
 
 
 

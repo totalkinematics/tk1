@@ -145,9 +145,10 @@ def test_the_committed_fastener_list_is_what_the_cad_generates() -> None:
 
 
 def test_the_realsense_screws_are_computed_from_intels_insertion_limit() -> None:
-    """R4-SN / CARBON-R4-3: the D435i's screws are computed from Intel's 3.0 mm insertion limit in cad/lib/build.py.
-    H02 prints D435I_RIB = 4.1 mm (3.6 mm net under the 0.5 mm pocket) so bare M3x6 screws fit with zero loose
-    washers, stay inside Intel's 3 mm limit at +js15 + YOKE_MJF_TOL, and retain >=2 full pitches at -js15 - MJF."""
+    """R4-SN, CARBON-R4-3 & OPUS-R17-2: the D435i's screws are computed from Intel's 3.0 mm insertion limit in
+    cad/lib/build.py. H02 prints D435I_RIB = 3.7 mm (3.2 mm net under the 0.5 mm pocket) under a single 0.5 mm
+    DIN 125 M3 washer so caliper-sorted M3x6 screws (>= 6.0 mm) stay inside Intel's 3 mm limit at +js15 + MJF +
+    washer tolerance, retain >= 2 full pitches at -MJF - washer tolerance, and keep MJF PA12 bearing within 25/30 MPa."""
     from cad import head
     from cad.lib import build as b
 
@@ -159,17 +160,28 @@ def test_the_realsense_screws_are_computed_from_intels_insertion_limit() -> None
     ring = [b.cylinder((back - 6.0, 22.5, height), (back + 2.0, 22.5, height), d) for d in (6.0, 4.0)]
     rib = b.volume(shell.solid.intersect(head._pitched(ring[0].cut(ring[1])))) / (math.pi / 4.0 * (6.0**2 - 4.0**2))
     thread, limit = b.D435I_MOUNT
-    computed = b.socket_head_on_washers(thread, rib, limit, min_engagement_diameters=0.5, stack_tol=head.YOKE_MJF_TOL)
-    assert spec == computed
-    assert computed.washers == 0, f"CARBON-R4-3: 4.1 mm rib should need 0 washers, got {computed!r}"
-    length = computed.length
-    entered = length - rib
-    assert entered >= 0.5 * b.thread_diameter(thread) - 1e-6, f"{spec} enters {entered:.2f} mm"
-    assert entered + b.length_tolerance(length) + head.YOKE_MJF_TOL <= limit - b.MIN_BOTTOM_GAP + 1e-6, (
-        f"the longest {spec} on a thin rib enters past Intel's {limit} mm"
+    computed = b.socket_head(
+        thread,
+        rib,
+        limit,
+        min_engagement_diameters=0.5,
+        stack_tol=head.YOKE_MJF_TOL,
+        min_full_pitches=2.0,
+        sort_length=True,
+        require_washer=True,
     )
-    min_full = (entered - b.length_tolerance(length) - head.YOKE_MJF_TOL) - b.POINT_PITCHES * b.PITCH[thread]
+    assert spec == computed
+    assert computed.washers == 1, f"OPUS-R17-2: 3.7 mm MJF PA12 rib requires 1 DIN 125 washer, got {computed!r}"
+    length = computed.length
+    stack = rib + computed.washers * b.WASHER_THICKNESS[thread]
+    tol = head.YOKE_MJF_TOL + computed.washers * b.WASHER_TOL[thread]
+    entered = length - stack
+    assert entered >= 0.5 * b.thread_diameter(thread) - 1e-6, f"{spec} enters {entered:.2f} mm"
+    assert entered + b.length_tolerance(length) + tol <= limit - b.MIN_BOTTOM_GAP + 1e-6, (
+        f"the longest {spec} on a thin rib+washer enters past Intel's {limit} mm"
+    )
+    min_full = (entered - tol) - b.POINT_PITCHES * b.PITCH[thread]
     assert min_full >= 2.0 * b.PITCH[thread] - 1e-6, f"worst-case full engagement {min_full:.2f} mm < 2P"
     guide = " ".join(_section("### Head (H01, H02)", "### ").split())
-    assert f"{thread}x{length} socket heads" in guide and "no washers" in guide, "the guide names bare M3x6 screws"
-    assert f"{b.D435I_TORQUE} N·m" in guide, "docs/build.md's head section gives Intel's torque for the camera's screws"
+    assert f"{thread}x{length} socket heads on DIN 125 M3 washers" in guide, "the guide names washered M3x6 screws"
+    assert f"{b.D435I_TORQUE} N·m" in guide, "docs/build.md's head section gives the RealSense screw torque"
