@@ -388,6 +388,11 @@ def _setup_frames(full_charge: float, overcurrent: float) -> list[Frame]:
     ]
 
 
+def swapped_low_voltage(volts: float, limit: float = PACK_LOW) -> float | None:
+    """Return the byte-swapped 16-bit centivolt reading when it falls below `limit`, or None."""
+    return _swapped_low_voltage(volts, limit)
+
+
 def _volts_order_explains(volts: float) -> bool:
     """True when `volts` is outside `VOLTS_RANGE` and swapping the two bytes of its 16-bit status encoding lands inside
     `VOLTS_RANGE`.
@@ -754,9 +759,16 @@ def power_on(
                 f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
                 "XT90-S key and charge both packs (docs/build.md section 11)"
             )
-        order_verified = VOLTS_ORDER_VERIFIED if volts_order_verified is None else volts_order_verified
+    if not stops_released():
+        raise StopActive(STOP_ACTIVE)
+    if before is not None:
+        order_verified = (
+            VOLTS_ORDER_VERIFIED or getattr(stops_released, "volts_order_verified", False) is True
+            if volts_order_verified is None
+            else volts_order_verified
+        )
         if not order_verified:
-            swapped = _swapped_low_voltage(before.battery_voltage, PACK_LOW)
+            swapped = swapped_low_voltage(before.battery_voltage, PACK_LOW)
             if swapped is not None:
                 raise PackLow(
                     f"the pack reads {before.battery_voltage:.1f} V, which matches a byte-swapped {swapped:.1f} V "
@@ -782,8 +794,6 @@ def power_on(
                     f"the power board has active fault(s) ({', '.join(trip_faults)}): motor power stays off. "
                     "Resolve the fault and use power-clear if safe"
                 )
-    if not stops_released():
-        raise StopActive(STOP_ACTIVE)
     bus.send(control(motor_power=True, clear_faults=clear_faults, restart=restart))
     sleep(settle)
     return read_status(bus, now, sleep)
@@ -2051,6 +2061,7 @@ class Monitor:
         self._oor_swap_volts = None
         self._pack_valid_since = None
         self._oor_latched_volts = None
+        self._latched_raw_volts = None
         self._clear_bench_confirm_state()
         self._ever_saw_in_range_volts = bool(VOLTS_ORDER_VERIFIED)
         if clear_verify_reads:
@@ -2367,17 +2378,19 @@ class Monitor:
                         and _is_bench_high_swap_alias(status.battery_voltage)
                     ):
                         self._confirm_high_alias_volts = status.battery_voltage
-                    alias_blocks_bench = not self._ever_saw_in_range_volts and (
-                        (
-                            self._confirm_oor_volts is not None
-                            and _volts_order_latch_oor(self._confirm_oor_volts)
-                        )
-                        or self._confirm_high_alias_volts is not None
+                    alias_blocks_oor = (
+                        not self._ever_saw_in_range_volts
+                        and self._confirm_oor_volts is not None
+                        and _volts_order_latch_oor(self._confirm_oor_volts)
                     )
-                    oor_recovering_in_range = self._confirm_oor_volts is not None and (
-                        self.source is PowerSource.PACK
-                        or self._source_refused is not None
-                        or (not self._setup_owed and not alias_blocks_bench)
+                    oor_recovering_in_range = (
+                        self._confirm_oor_volts is not None
+                        and not alias_blocks_oor
+                        and (
+                            self.source is PowerSource.PACK
+                            or self._source_refused is not None
+                            or (not self._setup_owed and self._confirm_high_alias_volts is None)
+                        )
                     )
                     if oor_recovering_in_range:
                         if self._pack_valid_since is None:
@@ -2428,7 +2441,7 @@ class Monitor:
                             elif now - self._live_low_since >= BENCH_REGEN_WINDOW / 2.0 - 1e-9:
                                 self._high_intervals.clear()
                             if self._setup_owed and self._source_refused is None:
-                                if alias_blocks_bench:
+                                if alias_blocks_oor or self._confirm_high_alias_volts is not None:
                                     self._confirm_low_since = None
                                 else:
                                     if self._confirm_low_since is None:

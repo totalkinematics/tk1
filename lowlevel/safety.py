@@ -1153,7 +1153,7 @@ class SafeRobot:
                 bool(board["volts_order_unproven"]) if "volts_order_unproven" in board else reason_str is None
             )
             raw = board.get("latched_raw_volts")
-            latched_raw = raw if isinstance(raw, float) else None
+            latched_raw = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
             return True, reason_str, order_unproven, latched_raw
         return False, None, False, None
 
@@ -1202,19 +1202,20 @@ class SafeRobot:
                         f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, "
                         f"but the cut stays latched because {untrusted_reason})"
                     )
-                swapped = _swapped_volts(battery.volts)
-                assert swapped is not None
-                if swapped < self.supervisor.limits.battery_low:
-                    return (
-                        f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, which could be a "
-                        f"byte-swapped {swapped:.1f} V below {self.supervisor.limits.battery_low:.1f} V before "
-                        "VOLTS_ORDER is confirmed; waiting for a non-alias reading)"
-                    )
-                if swapped <= self.supervisor.limits.battery_max:
-                    return (
-                        f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, in a byte-swap "
-                        "alias band before VOLTS_ORDER is confirmed; waiting for a non-alias reading)"
-                    )
+                if order_unproven:
+                    swapped = _swapped_volts(battery.volts)
+                    assert swapped is not None
+                    if swapped < self.supervisor.limits.battery_low:
+                        return (
+                            f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, which could be a "
+                            f"byte-swapped {swapped:.1f} V below {self.supervisor.limits.battery_low:.1f} V before "
+                            "VOLTS_ORDER is confirmed; waiting for a non-alias reading)"
+                        )
+                    if swapped <= self.supervisor.limits.battery_max:
+                        return (
+                            f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, in a byte-swap "
+                            "alias band before VOLTS_ORDER is confirmed; waiting for a non-alias reading)"
+                        )
                 return (
                     f"{self.supervisor.battery_cut} (currently reads {battery.volts:.1f} V, "
                     "but voltage telemetry is currently untrusted)"
