@@ -150,6 +150,7 @@ def test_a_refused_arm_command_ends_the_check_by_name(capsys) -> None:
 
 
 @pytest.mark.cad
+@pytest.mark.filterwarnings("ignore:warn_ungrouped_named_tokens_in_collection:UserWarning:pyparsing")
 def test_the_jaw_end_reach_aims_with_is_the_so101_fixed_jaws() -> None:
     from cad import arm
 
@@ -945,6 +946,7 @@ def test_check_main_handles_keyboard_interrupt_and_base_exception_teardown(monke
         def close(self) -> None:
             events.append("link")
 
+    real_lazy = vision_mod.LazyCameras
     monkeypatch.setattr(server, "TcpLink", _StubLink)
     monkeypatch.setattr(vision_mod, "LazyCameras", _StubCameras)
     monkeypatch.setattr(phone_mod, "Phone", _StubPhone)
@@ -952,7 +954,10 @@ def test_check_main_handles_keyboard_interrupt_and_base_exception_teardown(monke
     # 1. Subcommand KeyboardInterrupt -> returns 130 (kills mutant C7) and tears down cleanly.
     with monkeypatch.context() as mp:
         mp.setattr(check, "phone_track", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt()))
-        rc = check.main(["phone-track"], out=io.StringIO())
+        try:
+            rc = check.main(["phone-track"], out=io.StringIO())
+        except KeyboardInterrupt:
+            pytest.fail("check.main must catch KeyboardInterrupt and return 130")
     assert rc == 130
     assert server._robot is None
     assert events == ["cameras", "phone", "link"]
@@ -989,3 +994,23 @@ def test_check_main_handles_keyboard_interrupt_and_base_exception_teardown(monke
             check.main(["phone-track"], out=io.StringIO())
     assert server._robot is None
     assert events == ["cameras", "phone", "link"]
+
+    # 5. CARBON-R28-1 witness: KeyboardInterrupt in RealCameras.__init__ wait_for_frames() via `check.main look`
+    #    stops the started RealSense pipeline, tears down owned resources, and returns exit code 130.
+    import sys
+    from unittest import mock
+
+    rs = mock.MagicMock()
+    rs.pipeline.return_value.wait_for_frames.side_effect = KeyboardInterrupt("ctrl-c during RealSense start")
+    events.clear()
+    phone_close_exc[0] = None
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, "pyrealsense2", rs)
+        mp.setitem(sys.modules, "cv2", mock.MagicMock())
+        mp.setattr(vision_mod, "LazyCameras", real_lazy)
+        mp.setattr(server, "_robot", None)
+        rc = check.main(["look", "--camera", "depth"], out=io.StringIO())
+    assert rc == 130
+    assert rs.pipeline.return_value.stop.called
+    assert server._robot is None
+    assert events == ["phone", "link"]

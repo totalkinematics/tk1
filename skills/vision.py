@@ -259,7 +259,6 @@ class RealCameras:
         self._devices: dict[str, int | str] = settings.get(
             "devices", {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
         )
-        self._maps = settings.get("rectification")
         self._stereo_intrinsics = (
             Intrinsics(**settings["intrinsics"])
             if "intrinsics" in settings
@@ -277,9 +276,9 @@ class RealCameras:
             intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
             self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
             self._pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
-        except Exception:
+        except BaseException:
             # Nothing will call close on cameras that never opened, and a started pipeline left running holds the
-            # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3)
+            # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3; NEON-R28-1)
             try:
                 self._pipeline.stop()
             except Exception:
@@ -290,7 +289,6 @@ class RealCameras:
         if device not in self._captures:
             cv2 = self._cv2
             capture = cv2.VideoCapture(self._devices[device], cv2.CAP_V4L2)
-            self._captures[device] = capture
             try:
                 # The format first: the sizes and rates a camera offers depend on it. Left alone OpenCV asks for YUYV,
                 # at which two wrist cameras and the speakerphone do not fit the hub's one USB 2 upstream (P5).
@@ -300,9 +298,14 @@ class RealCameras:
                 capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
                 capture.set(cv2.CAP_PROP_FPS, 30)
                 capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # a driver may not honour it, so _fresh drops a queue too
-            except Exception:
-                self._drop(device)  # released, not kept half set up (Neon re-check 2026-12-02, tk1-skills-5 R5-3)
+            except BaseException:
+                # Released and never cached half set up (Neon re-check 2026-12-02, tk1-skills-5 R5-3; NEON-R28-1)
+                try:
+                    capture.release()
+                except Exception:
+                    pass
                 raise
+            self._captures[device] = capture
         return self._captures[device]
 
     def _fresh(self, device: str) -> np.ndarray:
@@ -315,9 +318,9 @@ class RealCameras:
             ok, frame = capture.read()
             if ok and frame is not None and frame.shape[:2] == (height, width):
                 return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
-        except Exception:
-            # A camera unplugged mid-read can raise rather than return no frame; kept, the broken capture answered
-            # every later look the same (Neon re-check 2026-12-02, tk1-skills-3 F3, tk1-skills-5 R5-3)
+        except BaseException:
+            # A camera unplugged or interrupted mid-read can raise rather than return no frame; kept, the broken
+            # capture answered every later look the same (Neon re-check 2026-12-02, tk1-skills-3 F3, R5-3; NEON-R28-1)
             self._drop(device)
             raise
         self._drop(device)  # opened afresh on the next look, so plugging the camera back in recovers
@@ -349,7 +352,9 @@ class RealCameras:
         return self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
 
     def _drop(self, device: str) -> None:
-        capture = self._captures.pop(device)
+        capture = self._captures.pop(device, None)
+        if capture is None:
+            return
         try:
             capture.release()
         except Exception:
@@ -357,10 +362,25 @@ class RealCameras:
 
     def close(self) -> None:
         """Stop the RealSense and release the UVC cameras, so they can be opened again after a fault. Each on its own:
-        one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02, tk1-skills-3 F3)."""
+        one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02, tk1-skills-3 F3).
+        Regular Exceptions are suppressed; non-Exception BaseExceptions are deferred until every remaining capture and
+        the RealSense pipeline have been closed, then the first is re-raised."""
+        pending: BaseException | None = None
         for device in list(self._captures):
-            self._drop(device)
-        self._pipeline.stop()
+            try:
+                self._drop(device)
+            except BaseException as exc:
+                if pending is None:
+                    pending = exc
+        try:
+            self._pipeline.stop()
+        except Exception:
+            pass
+        except BaseException as exc:
+            if pending is None:
+                pending = exc
+        if pending is not None:
+            raise pending
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         frame = self._frames().get_depth_frame()

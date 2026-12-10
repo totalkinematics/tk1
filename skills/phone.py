@@ -463,16 +463,27 @@ class Phone:
 
     def close(self) -> None:
         """Close any open socket and reject further calls cleanly (idempotent)."""
+        pending: BaseException | None = None
         with self._sock_lock:
             self._closed = True
             if self._socket is not None:
-                with contextlib.suppress(OSError):
+                try:
                     self._socket.shutdown(socket.SHUT_RDWR)
-        self._lock.acquire()
+                except OSError:
+                    pass
+                except BaseException as exc:
+                    pending = exc
         try:
-            self._close_socket()
-        finally:
-            self._lock.release()
+            self._lock.acquire()
+            try:
+                self._close_socket()
+            finally:
+                self._lock.release()
+        except BaseException as exc:
+            if pending is None:
+                pending = exc
+        if pending is not None:
+            raise pending
 
     def _call(
         self,
